@@ -1,33 +1,86 @@
 // The yard: grid occupancy, pieces, terrain height queries, rail graph, machines.
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
-import { CELL, GRID_W, GRID_H, HALF_W, HALF_H, RAIL_Y, PAL, ITEMS, FLAVORS } from '../config.js';
+import { CELL, GRID_W, GRID_H, HALF_W, HALF_H, RAIL_Y, FLAVORS, ITEMS } from '../config.js';
 import { PIECES, buildPieceMesh } from './pieces.js';
-import { toon, addOutlines } from '../render/toon.js';
+import { mergeStaticMeshes } from './batching.js';
+import { railMaterial, railPostMaterial, railSegmentGeometry } from './pieces/skate.js';
+import { MAP } from './map.js';
+import { buildZones, zoneMaterials, activeGates, gateOpenEffect } from './zones.js';
+import { grindOverlay } from './effects.js';
+import { getTerrain } from './terrain.js';
 import { LabelSprite, roundRect } from '../render/labels.js';
-import { createMachineState, machineUpdate } from '../game/machines.js';
+import { createMachineState, normalizeMachine, machineUpdate, machineLabelInfo } from '../game/machines.js';
+import { material, concrete, chainLink, stencil, plywood, hazardStripes } from '../render/textures.js';
 import { FRAME_SIZE, F, FLAG } from '../game/frame.js';
+import {
+  makeOBB, obbAABB, polylineAABB, obbsOverlap, distToPolyline2D, obbSamplePoints,
+  pieceYaw, findSmartSnap, findRailSnap, buildPlinthMesh, PLINTH_MIN_RANGE, PLINTH_MAX_STEP,
+} from './snap.js';
 
 const WALL_H = 99;
+const GRIND_JOIN = 0.35, GRIND_BUCKET = CELL * 2;
+const PIECE_BUCKET = 4;
+const WALL_SUPPORT_H = .8;
+const WALL_SUPPORT_PROBES = [.35, .75, 1].flatMap(r => Array.from({ length: 16 }, (_, k) => {
+  const a = k * Math.PI / 8; return [Math.sin(a) * r, Math.cos(a) * r];
+}));
+const rollerMatrix = new THREE.Matrix4(), rollerRotation = new THREE.Matrix4();
+let fenceBoard = null;
+function fenceBoardTexture() {
+  if (fenceBoard) return fenceBoard;
+  const c = document.createElement('canvas'); c.width = 512; c.height = 256;
+  const g = c.getContext('2d'); g.drawImage(plywood().image, 0, 0, 512, 256);
+  g.drawImage(stencil('KEEP OUT', { color: '#24281f', seed: 72 }).image, 0, 64, 512, 128);
+  fenceBoard = new THREE.CanvasTexture(c); fenceBoard.colorSpace = THREE.SRGBColorSpace;
+  return fenceBoard;
+}
 
 export class World {
   constructor(scene) {
     this.scene = scene;
     this.pieces = new Map();
-    this.occ = new Map();     // cell index -> piece id
-    this.ore = new Set();     // cell indices
+    this.occ = new Map();     // cell index -> piece id (legacy grid occupancy)
+    this._pieceBuckets = new Map(); // 4m spatial hash -> Set<piece>
+    this._freeRailCells = new Set(); // cell indices crossed by freeform rails (for ore mining)
+    this.terrain = getTerrain(); // multi-tier open-air heightfield ({ heightAt, isRampAt, isWaterAt })
+    this.ore = new Map();     // cell index -> ore type
+    this.zones = MAP.zones.map(z => ({ ...z, rect: [...z.rect] }));
+    this._zoneGrid = null;
+    this.nextStaticId = -1;
     this.nextId = 1;
     this.listeners = [];
     this.root = new THREE.Group();
     scene.add(this.root);
+    this.staticGroup = new THREE.Group();
+    this.staticGroup.name = 'Baked factory props';
+    this.root.add(this.staticGroup);
+    this._dirtyStatics = false;
     this.railGroup = new THREE.Group();
     this.root.add(this.railGroup);
     this.oreGroup = new THREE.Group();
     this.root.add(this.oreGroup);
+    this.zoneMaterials = zoneMaterials();
+    this.zoneGroup = new THREE.Group();
+    this.root.add(this.zoneGroup);
+    this.zoneFxGroup = new THREE.Group();
+    this.root.add(this.zoneFxGroup);
+    this.zoneFalls = [];
+    this.grindOverlayGroup = new THREE.Group();
+    this.root.add(this.grindOverlayGroup);
+    this.grindOverlayOn = false;
+    this.rebuildZoneVisuals();
     this.graph = { nodes: [], edges: [] };
+    this._grindBuckets = new Map();
     this.machinePieces = [];
     this._dirtyRails = true;
     this.time = 0;
+    if (typeof window !== 'undefined') {
+      const q = new URLSearchParams(window.location.search);
+      if (q.has('perf')) queueMicrotask(() => import('./perf.js').then(({ attachPerf }) => attachPerf(window.game)));
+      if (q.has('f4')) queueMicrotask(() => import('./f4.js').then(({ runF4 }) => runF4(this, q.get('f4'))));
+      if (q.has('f5')) queueMicrotask(() => import('./f5.js').then(({ runF5 }) => runF5(this, q.get('f5'))));
+    }
   }
 
   onChange(fn) { this.listeners.push(fn); }
@@ -42,9 +95,102 @@ export class World {
     const { i, j } = this.cellOf(x, z);
     return this.inGrid(i, j) ? this.idx(i, j) : -1;
   }
-  railAtCell(c) { const id = this.occ.get(c); return id !== undefined && this.pieces.get(id).type === 'rail'; }
+  railAtCell(c) {
+    if (this._freeRailCells.has(c)) return true;
+    const p = this.pieces.get(this.occ.get(c));
+    return !!p && ['rail', 'railCurve', 'railDown', 'kinkRail', 'rainbowRail'].includes(p.type);
+  }
+  oreAt(cell) { return this.ore.get(cell) ?? null; }
 
-  // ---------- piece transforms ----------
+  // ---------- base terrain & bounds ----------
+  setTerrain(terrain) {
+    this.terrain = terrain || null;
+    this._dirtyRails = true;
+    this.emitChange();
+  }
+  baseHeightAt(x, z) {
+    return this.terrain ? this.terrain.heightAt(x, z) : 0;
+  }
+  /** Terrain banks, rollers, bowls and berms count as ramps for pumping / crest launches. */
+  isRampAt(x, z) { return !!this.terrain?.isRampAt?.(x, z); }
+  /** Plain road grades (ramps between tiers) and stair sets — not launch surfaces. */
+  isSlopeAt(x, z) { return !!this.terrain?.isSlopeAt?.(x, z); }
+  isWaterAt(x, z) { return !!this.terrain?.isWaterAt?.(x, z); }
+  get waterY() { return this.terrain?.waterY ?? -Infinity; }
+  inBounds(x, z) {
+    return x >= -HALF_W && x < HALF_W && z >= -HALF_H && z < HALF_H;
+  }
+  isZoneUnlockedAt(x, z) {
+    if (!this.inBounds(x, z)) return false;
+    const { i, j } = this.cellOf(x, z);
+    return !!this.zoneAtCell(i, j)?.unlocked;
+  }
+
+  // ---------- factory wings ----------
+  zoneAtCell(i, j) {
+    if (!this.inGrid(i, j)) return null;
+    if (!this._zoneGrid) this._buildZoneGrid();
+    const k = this._zoneGrid[i + j * GRID_W];
+    return k ? this.zones[k - 1] : null;
+  }
+  /** Districts are unions of cell rects (`rect` + optional `rects`); first zone listed wins. */
+  _buildZoneGrid() {
+    const grid = new Uint8Array(GRID_W * GRID_H);
+    this.zones.forEach((z, n) => {
+      for (const r of [z.rect, ...(z.rects ?? [])]) {
+        for (let j = Math.max(0, r[1]); j <= Math.min(GRID_H - 1, r[3]); j++) {
+          for (let i = Math.max(0, r[0]); i <= Math.min(GRID_W - 1, r[2]); i++) if (!grid[i + j * GRID_W]) grid[i + j * GRID_W] = n + 1;
+        }
+      }
+    });
+    this._zoneGrid = grid;
+  }
+  isZoneUnlocked(id) { return !!this.zones.find(z => z.id === id)?.unlocked; }
+  zoneCenter(id) {
+    const zone = this.zones.find(z => z.id === id);
+    if (!zone) return null;
+    const [i0, j0, i1, j1] = zone.rect;
+    return { x: -HALF_W + (i0 + i1 + 1) * CELL / 2, z: -HALF_H + (j0 + j1 + 1) * CELL / 2 };
+  }
+  unlockZone(id) {
+    const zone = this.zones.find(z => z.id === id);
+    if (!zone || zone.unlocked) return false;
+    const opening = activeGates(this.zones, MAP.gates).filter(g => g.zone === id);
+    zone.unlocked = true;
+    this.onZoneUnlocked?.(id);
+    const effect = gateOpenEffect(opening, this.zoneMaterials, this);
+    this.zoneFalls.push(effect); this.zoneFxGroup.add(effect.root);
+    this._dirtyRails = true;
+    this.rebuildZoneVisuals();
+    this.emitChange();
+    return true;
+  }
+  rebuildZoneVisuals() {
+    for (const ch of [...this.zoneGroup.children]) { this.zoneGroup.remove(ch); disposeTree(ch); }
+    this.zoneGroup.add(mergeStaticMeshes(buildZones(this.zones, this.zoneMaterials, this, MAP.gates)));
+  }
+
+  /** Regenerate immutable map content before adding starter or saved player pieces. */
+  resetMap(savedZones = null) {
+    this.clear();
+    this.zones = MAP.zones.map(z => ({ ...z, rect: [...z.rect] }));
+    this._zoneGrid = null;
+    for (const zone of this.zones) {
+      const saved = Array.isArray(savedZones) ? savedZones.find(z => z.id === zone.id)?.unlocked : savedZones?.[zone.id];
+      if (saved !== undefined) zone.unlocked = zone.unlocked || !!saved;
+    }
+    for (const p of MAP.statics) this.placeStatic(p.type, p.i, p.j, p.rot);
+    this.bakeStatics();
+    for (const seam of MAP.ore) {
+      const [i0, j0, i1, j1] = seam.rect;
+      for (let j = j0; j <= j1; j++) for (let i = i0; i <= i1; i++) if (this.inGrid(i, j)) this.ore.set(this.idx(i, j), seam.type);
+    }
+    this.buildOreVisuals();
+    this.rebuildZoneVisuals();
+    this.emitChange();
+  }
+
+  // ---------- piece transforms & spatial hash ----------
   dims(type, rot) {
     const d = PIECES[type];
     return rot % 2 === 0 ? { W: d.fw, D: d.fd } : { W: d.fd, D: d.fw };
@@ -59,10 +205,10 @@ export class World {
     const { W, D } = this.dims(type, rot);
     return { x: -HALF_W + (i + W / 2) * CELL, z: -HALF_H + (j + D / 2) * CELL };
   }
-  /** world -> piece local (u,v) */
+  /** world -> piece local (u,v) using continuous yaw (falls back to rot*90deg). */
   toLocal(p, x, z) {
     const def = PIECES[p.type];
-    const phi = (p.rot * Math.PI) / 2;
+    const phi = pieceYaw(p);
     const c = Math.cos(phi), s = Math.sin(phi);
     const dx = x - p.cx, dz = z - p.cz;
     const lx = dx * c - dz * s;
@@ -71,49 +217,288 @@ export class World {
   }
   toWorld(p, u, v) {
     const def = PIECES[p.type];
-    const phi = (p.rot * Math.PI) / 2;
+    const phi = pieceYaw(p);
     const c = Math.cos(phi), s = Math.sin(phi);
     const lx = u - (def.fw * CELL) / 2, lz = v - (def.fd * CELL) / 2;
     return { x: p.cx + lx * c + lz * s, z: p.cz - lx * s + lz * c };
   }
 
-  canPlace(type, i, j, rot) {
+  _indexPiece(p) {
+    if (p.type === 'rail' && p.pts?.length) {
+      p._obb = null;
+      p._aabb = polylineAABB(p.pts, 0.55);
+    } else {
+      p._obb = makeOBB(p.type, p.cx, p.cz, pieceYaw(p));
+      p._aabb = obbAABB(p._obb, 0.05);
+    }
+    const { minX, maxX, minZ, maxZ } = p._aabb;
+    for (let bx = Math.floor(minX / PIECE_BUCKET); bx <= Math.floor(maxX / PIECE_BUCKET); bx++) {
+      for (let bz = Math.floor(minZ / PIECE_BUCKET); bz <= Math.floor(maxZ / PIECE_BUCKET); bz++) {
+        const key = `${bx},${bz}`;
+        let set = this._pieceBuckets.get(key);
+        if (!set) { set = new Set(); this._pieceBuckets.set(key, set); }
+        set.add(p);
+      }
+    }
+  }
+
+  _unindexPiece(p) {
+    if (!p._aabb) return;
+    const { minX, maxX, minZ, maxZ } = p._aabb;
+    for (let bx = Math.floor(minX / PIECE_BUCKET); bx <= Math.floor(maxX / PIECE_BUCKET); bx++) {
+      for (let bz = Math.floor(minZ / PIECE_BUCKET); bz <= Math.floor(maxZ / PIECE_BUCKET); bz++) {
+        const key = `${bx},${bz}`;
+        const set = this._pieceBuckets.get(key);
+        if (set) { set.delete(p); if (!set.size) this._pieceBuckets.delete(key); }
+      }
+    }
+  }
+
+  _piecesInAABB(aabb) {
+    const out = new Set();
+    for (let bx = Math.floor(aabb.minX / PIECE_BUCKET); bx <= Math.floor(aabb.maxX / PIECE_BUCKET); bx++) {
+      for (let bz = Math.floor(aabb.minZ / PIECE_BUCKET); bz <= Math.floor(aabb.maxZ / PIECE_BUCKET); bz++) {
+        const set = this._pieceBuckets.get(`${bx},${bz}`);
+        if (set) for (const p of set) out.add(p);
+      }
+    }
+    return out;
+  }
+
+  _rebuildFreeRailCells() {
+    this._freeRailCells.clear();
+    for (const p of this.pieces.values()) {
+      if (p.type !== 'rail' || !p.pts?.length) continue;
+      for (let k = 0; k < p.pts.length - 1; k++) {
+        const a = p.pts[k], b = p.pts[k + 1];
+        const dist = Math.hypot(b.x - a.x, b.z - a.z);
+        const steps = Math.max(1, Math.ceil(dist / 0.5));
+        for (let s = 0; s <= steps; s++) {
+          const t = s / steps;
+          const ci = this.cellIndexAt(a.x + (b.x - a.x) * t, a.z + (b.z - a.z) * t);
+          if (ci >= 0) this._freeRailCells.add(ci);
+        }
+      }
+    }
+  }
+
+  _pointInPiece(p, x, z, railPad = 0.55) {
+    if (p.type === 'rail' && p.pts?.length) return distToPolyline2D(x, z, p.pts) <= railPad;
+    const { u, v } = this.toLocal(p, x, z);
+    return u >= 0 && u <= p.def.fw * CELL && v >= 0 && v <= p.def.fd * CELL;
+  }
+
+  /**
+   * Evaluate continuous freeform placement: checks bounds, unlocked zones, OBB overlaps,
+   * and curved/sloped terrain support for auto-foundation plinths.
+   */
+  evaluatePlacement(type, x, z, yaw = 0, opts = {}) {
+    const def = PIECES[type];
+    if (!def || !Number.isFinite(x) || !Number.isFinite(z) || !Number.isFinite(yaw)) {
+      return { ok: false, reason: 'invalid', y0: 0, minH: 0, maxH: 0, range: 0, needsPlinth: false };
+    }
+    const obb = makeOBB(type, x, z, yaw);
+    const samples = obbSamplePoints(obb, 0.06);
+    let minH = Infinity, maxH = -Infinity;
+    for (const pt of samples) {
+      if (!this.inBounds(pt.x, pt.z)) {
+        return { ok: false, reason: 'bounds', y0: 0, minH: 0, maxH: 0, range: 0, needsPlinth: false, obb };
+      }
+      if (!opts.ignoreZones && !this.isZoneUnlockedAt(pt.x, pt.z)) {
+        return { ok: false, reason: 'locked', y0: 0, minH: 0, maxH: 0, range: 0, needsPlinth: false, obb };
+      }
+      if (!opts.ignoreZones && this.isWaterAt(pt.x, pt.z)) {
+        return { ok: false, reason: 'water', y0: 0, minH: 0, maxH: 0, range: 0, needsPlinth: false, obb };
+      }
+      const h = this.baseHeightAt(pt.x, pt.z);
+      if (h < minH) minH = h;
+      if (h > maxH) maxH = h;
+    }
+    const range = maxH - minH;
+    const maxStep = opts.maxStep ?? def.maxPlinthStep ?? PLINTH_MAX_STEP;
+    const needsPlinth = !def.static && type !== 'rail' && range > PLINTH_MIN_RANGE;
+    const y0 = opts.y0 ?? maxH;
+    if (!opts.ignoreSlope && range > maxStep) {
+      return { ok: false, reason: 'slope', y0, minH, maxH, range, needsPlinth, obb };
+    }
+    const aabb = obbAABB(obb, 0.1);
+    for (const q of this._piecesInAABB(aabb)) {
+      if (opts.ignoreId != null && q.id === opts.ignoreId) continue;
+      if (q.type === 'rail' && q.pts?.length) {
+        if (type === 'rail') continue;
+        // Check if any sample along a freeform rail cuts through this piece footprint
+        for (let k = 0; k < q.pts.length - 1; k++) {
+          const a = q.pts[k], b = q.pts[k + 1];
+          const steps = Math.max(2, Math.ceil(Math.hypot(b.x - a.x, b.z - a.z) / 0.8));
+          for (let s = 0; s <= steps; s++) {
+            const t = s / steps;
+            const px = a.x + (b.x - a.x) * t, pz = a.z + (b.z - a.z) * t;
+            const dx = px - obb.cx, dz = pz - obb.cz;
+            const lx = dx * obb.uxx + dz * obb.uxz;
+            const lz = dx * obb.uzx + dz * obb.uzz;
+            if (Math.abs(lx) < obb.hw - 0.12 && Math.abs(lz) < obb.hd - 0.12) {
+              return { ok: false, reason: 'overlap', y0, minH, maxH, range, needsPlinth, obb };
+            }
+          }
+        }
+        continue;
+      }
+      if (q._obb && obbsOverlap(obb, q._obb, 0.08)) {
+        return { ok: false, reason: 'overlap', y0, minH, maxH, range, needsPlinth, obb };
+      }
+    }
+    return { ok: true, reason: null, y0, minH, maxH, range, needsPlinth, obb };
+  }
+
+  canPlaceFree(type, x, z, yaw = 0, opts = {}) {
+    return this.evaluatePlacement(type, x, z, yaw, opts).ok;
+  }
+
+  findSnap(type, x, z, yaw) { return findSmartSnap(this, type, x, z, yaw); }
+  findRailSnap(x, z, radius) { return findRailSnap(this, x, z, radius); }
+
+  canPlace(type, i, j, rot = 0) { return this._canPlace(type, i, j, rot, false); }
+
+  _canPlace(type, i, j, rot, ignoreZones) {
+    if (!PIECES[type] || !Number.isInteger(i) || !Number.isInteger(j)) return false;
     for (const c of this.footprint(type, i, j, rot)) {
       if (!this.inGrid(c.i, c.j)) return false;
+      if (!ignoreZones && !this.zoneAtCell(c.i, c.j)?.unlocked) return false;
       if (this.occ.has(this.idx(c.i, c.j))) return false;
+    }
+    const { x: cx, z: cz } = this.pieceCenter(type, i, j, rot);
+    const yaw = (rot * Math.PI) / 2;
+    return this.evaluatePlacement(type, cx, cz, yaw, { ignoreZones, ignoreSlope: ignoreZones }).ok;
+  }
+
+  _setupPieceVisuals(p, def, opts = {}) {
+    if (p.type === 'rail') return;
+    p.mesh = buildPieceMesh(p.type);
+    p.mesh.position.set(p.cx, p.y0, p.cz);
+    p.mesh.rotation.y = pieceYaw(p);
+    p.mesh.userData.pieceId = p.id;
+    if (p.needsPlinth) {
+      p.plinthMesh = buildPlinthMesh(def, p.y0, p.minH);
+      p.mesh.add(p.plinthMesh);
+    }
+    p.animations = [];
+    p.mesh.traverse(o => { if (o.userData.machineMotion) p.animations.push(o); });
+    (p.static ? this.staticGroup : this.root).add(p.mesh);
+    if (p.static) this._dirtyStatics = true;
+    if (def.machine) {
+      p.machine = normalizeMachine(opts.machine ?? createMachineState(def.machine));
+      def.updateContents?.(p.mesh, p.machine.items ?? []);
+      if (def.machine !== 'ship') {
+        p.label = new LabelSprite(512, 224, def.labelW ?? 3.9);
+        p.label.sprite.position.set(p.cx, p.y0 + (def.labelY ?? 4.8), p.cz);
+        this.root.add(p.label.sprite);
+      }
+      this.machinePieces.push(p);
+    }
+  }
+
+  place(type, i, j, rot = 0, opts = {}) {
+    const def = PIECES[type];
+    const ignoreZones = !!def?.static && !!opts.static;
+    if (!def || (def.static && !opts.static) || !this._canPlace(type, i, j, rot, ignoreZones)) return null;
+    const id = opts.id ?? this.nextId++;
+    if (this.pieces.has(id)) return null;
+    this.nextId = Math.max(this.nextId, id + 1);
+    const { x: cx, z: cz } = this.pieceCenter(type, i, j, rot);
+    const yaw = (rot * Math.PI) / 2;
+    const ev = this.evaluatePlacement(type, cx, cz, yaw, { ignoreZones, ignoreSlope: ignoreZones, y0: opts.y0 });
+    const p = {
+      id, type, i, j, rot, cx, cz, yaw, y0: ev.y0, minH: ev.minH, needsPlinth: ev.needsPlinth,
+      free: false, def, static: !!def.static, links: new Set(), axis: opts.axis ?? (rot % 2 === 0 ? 'z' : 'x'),
+    };
+    for (const c of this.footprint(type, i, j, rot)) this.occ.set(this.idx(c.i, c.j), id);
+    this.pieces.set(id, p);
+    this._indexPiece(p);
+    this._setupPieceVisuals(p, def, opts);
+    this._dirtyRails = true;
+    if (!opts.silent) this.emitChange();
+    return p;
+  }
+
+  /** Place any non-rail piece at continuous world (x, z, yaw) with automatic terrain foundation. */
+  placeFree(type, x, z, yaw = 0, opts = {}) {
+    const def = PIECES[type];
+    if (!def || type === 'rail' || (def.static && !opts.static)) return null;
+    const ignoreZones = !!def.static && !!opts.static;
+    const ev = this.evaluatePlacement(type, x, z, yaw, { ignoreZones, y0: opts.y0 });
+    if (!ev.ok) return null;
+    const id = opts.id ?? this.nextId++;
+    if (this.pieces.has(id)) return null;
+    this.nextId = Math.max(this.nextId, id + 1);
+    const cell = this.cellOf(x, z);
+    const rot = ((Math.round(yaw / (Math.PI / 2)) % 4) + 4) % 4;
+    const p = {
+      id, type, i: cell.i, j: cell.j, rot, cx: x, cz: z, yaw,
+      y0: ev.y0, minH: ev.minH, needsPlinth: ev.needsPlinth,
+      free: true, def, static: !!def.static, links: new Set(), axis: rot % 2 === 0 ? 'z' : 'x',
+    };
+    this.pieces.set(id, p);
+    this._indexPiece(p);
+    this._setupPieceVisuals(p, def, opts);
+    this._dirtyRails = true;
+    if (!opts.silent) this.emitChange();
+    return p;
+  }
+
+  canPlaceFreeRail(pts, opts = {}) {
+    if (!Array.isArray(pts) || pts.length < 2) return false;
+    for (const raw of pts) {
+      const x = Array.isArray(raw) ? raw[0] : raw.x;
+      const z = Array.isArray(raw) ? raw[2] : raw.z;
+      if (!Number.isFinite(x) || !Number.isFinite(z)) return false;
+      if (!this.inBounds(x, z)) return false;
+      if (!opts.ignoreZones && !this.isZoneUnlockedAt(x, z)) return false;
     }
     return true;
   }
 
-  place(type, i, j, rot = 0, opts = {}) {
-    if (!this.canPlace(type, i, j, rot)) return null;
-    const def = PIECES[type];
+  /** Place a freeform polyline rail (diagonal, sloped, or terrain-following) that welds into the 3D rail graph. */
+  placeFreeRail(pts, opts = {}) {
+    if (!this.canPlaceFreeRail(pts, opts)) return null;
+    const def = PIECES.rail;
+    const norm = pts.map((raw) => Array.isArray(raw)
+      ? { x: raw[0], y: raw[1], z: raw[2] }
+      : { x: raw.x, y: raw.y ?? (this.baseHeightAt(raw.x, raw.z) + RAIL_Y), z: raw.z });
     const id = opts.id ?? this.nextId++;
+    if (this.pieces.has(id)) return null;
     this.nextId = Math.max(this.nextId, id + 1);
-    const { x: cx, z: cz } = this.pieceCenter(type, i, j, rot);
-    const p = { id, type, i, j, rot, cx, cz, def, links: new Set(), axis: opts.axis ?? (rot % 2 === 0 ? 'z' : 'x') };
-    for (const c of this.footprint(type, i, j, rot)) this.occ.set(this.idx(c.i, c.j), id);
+    const mid = norm[Math.floor(norm.length / 2)];
+    const a = norm[0], b = norm[norm.length - 1];
+    const yaw = Math.atan2(b.x - a.x, b.z - a.z);
+    const cell = this.cellOf(mid.x, mid.z);
+    const p = {
+      id, type: 'rail', i: cell.i, j: cell.j, rot: 0,
+      cx: mid.x, cz: mid.z, y0: mid.y - RAIL_Y, yaw,
+      free: true, pts: norm, def, static: false, links: new Set(), axis: 'free',
+    };
     this.pieces.set(id, p);
-    if (type !== 'rail') {
-      p.mesh = buildPieceMesh(type);
-      p.mesh.position.set(cx, 0, cz);
-      p.mesh.rotation.y = (rot * Math.PI) / 2;
-      p.mesh.userData.pieceId = id;
-      this.root.add(p.mesh);
-      if (def.machine) {
-        p.machine = opts.machine ?? createMachineState(def.machine);
-        if (def.machine !== 'ship') {
-          p.label = new LabelSprite(256, 150, 3.4);
-          p.label.sprite.position.set(cx, 6.4, cz);
-          this.root.add(p.label.sprite);
-        }
-        this.machinePieces.push(p);
-      }
-    } else {
-      this._dirtyRails = true;
-    }
+    this._indexPiece(p);
+    this._rebuildFreeRailCells();
+    this._dirtyRails = true;
     if (!opts.silent) this.emitChange();
     return p;
+  }
+
+  placeStatic(type, i, j, rot = 0) {
+    if (!PIECES[type]?.static) return null;
+    const p = this.place(type, i, j, rot, { id: this.nextStaticId, static: true, silent: true });
+    if (p) { this.nextStaticId--; this.emitChange(); }
+    return p;
+  }
+
+  /** Meshes are disposable views; occupancy, heights and grind paths stay on the pieces. */
+  bakeStatics() {
+    if (!this._dirtyStatics) return;
+    mergeStaticMeshes(this.staticGroup);
+    for (const p of this.pieces.values()) if (p.static && p.mesh) {
+      p.mesh.removeFromParent(); p.mesh = null;
+    }
+    this._dirtyStatics = false;
   }
 
   /** Lay a path of rail cells (from a drag), linking consecutive cells. */
@@ -132,7 +517,7 @@ export class World {
         const next = cells[k + 1] ?? cells[k - 1];
         const axis = next ? (next.i !== c.i ? 'x' : 'z') : c.axis ?? 'z';
         p = this.place('rail', c.i, c.j, axis === 'x' ? 1 : 0, { axis, silent: true });
-        placed++;
+        if (p) placed++;
       }
       if (p && prev) this.linkRails(prev, p);
       prev = p;
@@ -160,7 +545,7 @@ export class World {
   linkRails(a, b) {
     if (a === b) return;
     if (Math.abs(a.i - b.i) + Math.abs(a.j - b.j) !== 1) return;
-    a.links.add(b.id); b.links.add(a.id);
+    a.links.add(b.id); b.links.add(a.id); this._dirtyRails = true;
   }
 
   pieceAtCell(i, j) {
@@ -168,51 +553,120 @@ export class World {
     const id = this.occ.get(this.idx(i, j));
     return id === undefined ? null : this.pieces.get(id);
   }
-  pieceAt(x, z) { const { i, j } = this.cellOf(x, z); return this.pieceAtCell(i, j); }
 
-  remove(id, silent = false) {
+  piecesAt(x, z, includeRails = true) {
+    const bx = Math.floor(x / PIECE_BUCKET), bz = Math.floor(z / PIECE_BUCKET);
+    const set = this._pieceBuckets.get(`${bx},${bz}`);
+    if (!set) return [];
+    const out = [];
+    for (const p of set) {
+      if (!includeRails && p.type === 'rail') continue;
+      if (this._pointInPiece(p, x, z)) out.push(p);
+    }
+    return out;
+  }
+
+  pieceAt(x, z) {
+    const hits = this.piecesAt(x, z, true);
+    if (hits.length) {
+      // Prefer non-rail pieces (machines, ramps, landmarks) over overlapping rails
+      let best = null, bestH = -Infinity;
+      for (const p of hits) {
+        if (p.type === 'rail') continue;
+        const { u, v } = this.toLocal(p, x, z);
+        const h = (p.y0 ?? 0) + p.def.height(u, v);
+        if (!best || h > bestH) { best = p; bestH = h; }
+      }
+      if (best) return best;
+      // Among rails, pick the one closest to the cursor point
+      let bestRail = hits[0], bestDist = Infinity;
+      for (const r of hits) {
+        const d = r.pts?.length ? distToPolyline2D(x, z, r.pts) : Math.hypot(x - r.cx, z - r.cz);
+        if (d < bestDist) { bestDist = d; bestRail = r; }
+      }
+      return bestRail;
+    }
+    const { i, j } = this.cellOf(x, z);
+    return this.pieceAtCell(i, j);
+  }
+
+  remove(id, silent = false) { return this._remove(id, silent, false); }
+
+  _remove(id, silent, includeStatic) {
     const p = this.pieces.get(id);
-    if (!p) return;
-    for (const c of this.footprint(p.type, p.i, p.j, p.rot)) this.occ.delete(this.idx(c.i, c.j));
+    if (!p || (p.static && !includeStatic)) return false;
+    if (!p.free) {
+      for (const c of this.footprint(p.type, p.i, p.j, p.rot)) {
+        if (this.occ.get(this.idx(c.i, c.j)) === id) this.occ.delete(this.idx(c.i, c.j));
+      }
+    }
+    this._unindexPiece(p);
     if (p.type === 'rail') {
       for (const lid of p.links) this.pieces.get(lid)?.links.delete(id);
       this._dirtyRails = true;
     }
-    if (p.mesh) { this.root.remove(p.mesh); disposeTree(p.mesh); }
-    if (p.label) { this.root.remove(p.label.sprite); p.label.tex.dispose(); }
+    if (p.mesh) { p.mesh.removeFromParent(); disposeTree(p.mesh); }
+    if (p.label) { this.root.remove(p.label.sprite); p.label.tex.dispose(); p.label.sprite.material.dispose(); }
     this.machinePieces = this.machinePieces.filter((m) => m !== p);
     this.pieces.delete(id);
+    if (p.pts) this._rebuildFreeRailCells();
+    this._dirtyRails = true;
     if (!silent) this.emitChange();
+    return true;
   }
 
   clear() {
-    for (const id of [...this.pieces.keys()]) this.remove(id, true);
-    this.nextId = 1;
+    for (const effect of this.zoneFalls) { effect.root.removeFromParent(); disposeTree(effect.root); }
+    this.zoneFalls.length = 0;
+    this.clearGrindOverlay();
+    for (const id of [...this.pieces.keys()]) this._remove(id, true, true);
+    this._pieceBuckets.clear();
+    this._freeRailCells.clear();
+    this.nextId = 1; this.nextStaticId = -1;
+    for (const ch of [...this.staticGroup.children]) { ch.removeFromParent(); disposeTree(ch); }
+    this._dirtyStatics = false;
+    this.ore.clear();
+    this.buildOreVisuals();
     this._dirtyRails = true;
     this.emitChange();
   }
 
   // ---------- terrain ----------
   heightAt(x, z) {
-    if (x < -HALF_W || x > HALF_W || z < -HALF_H || z > HALF_H) return WALL_H;
-    const p = this.pieceAt(x, z);
-    if (!p || p.type === 'rail') return 0;
-    const { u, v } = this.toLocal(p, x, z);
-    return p.def.height(u, v);
-  }
-
-  /** Height with an extra hypothetical piece (for placement previews). */
-  heightAtWith(x, z, cand) {
-    if (cand) {
-      const { i, j } = this.cellOf(x, z);
-      const { W, D } = this.dims(cand.type, cand.rot);
-      if (i >= cand.i && i < cand.i + W && j >= cand.j && j < cand.j + D) {
-        if (cand.type === 'rail') return 0;
-        const { u, v } = this.toLocal(cand, x, z);
-        return PIECES[cand.type].height(u, v);
+    if (!this.inBounds(x, z)) return WALL_H;
+    if (!this.isZoneUnlockedAt(x, z)) return WALL_H;
+    let h = this.baseHeightAt(x, z);
+    const bx = Math.floor(x / PIECE_BUCKET), bz = Math.floor(z / PIECE_BUCKET);
+    const set = this._pieceBuckets.get(`${bx},${bz}`);
+    if (set) {
+      for (const p of set) {
+        if (p.type === 'rail') continue;
+        const { u, v } = this.toLocal(p, x, z);
+        if (u < 0 || u > p.def.fw * CELL || v < 0 || v > p.def.fd * CELL) continue;
+        const ph = (p.y0 ?? 0) + p.def.height(u, v);
+        if (p.def.carve) h = ph;
+        else if (ph > h) h = ph;
       }
     }
-    return this.heightAt(x, z);
+    return h;
+  }
+
+  /** Height with an extra hypothetical piece (supports both grid and freeform candidates). */
+  heightAtWith(x, z, cand) {
+    if (!this.inBounds(x, z) || !this.isZoneUnlockedAt(x, z)) return WALL_H;
+    let h = this.heightAt(x, z);
+    if (cand && cand.type !== 'rail') {
+      const def = PIECES[cand.type];
+      if (def) {
+        const { u, v } = this.toLocal(cand, x, z);
+        if (u >= 0 && u <= def.fw * CELL && v >= 0 && v <= def.fd * CELL) {
+          const ph = (cand.y0 ?? 0) + def.height(u, v);
+          if (def.carve) h = ph;
+          else if (ph > h) h = ph;
+        }
+      }
+    }
+    return h;
   }
 
   machinesAt(x, y, z) {
@@ -227,64 +681,134 @@ export class World {
     for (const m of cand) {
       const zn = m.def.zone;
       const { u, v } = this.toLocal(m, x, z);
-      if (u >= zn.u0 && u <= zn.u1 && v >= zn.v0 && v <= zn.v1 && y >= zn.y0 && y <= zn.y1) out.push(m);
+      const ly = y - (m.y0 ?? 0);
+      if (u >= zn.u0 && u <= zn.u1 && v >= zn.v0 && v <= zn.v1 && ly >= zn.y0 && ly <= zn.y1) out.push(m);
     }
     return out;
   }
 
   // ---------- rail graph ----------
   rebuildGraph() {
-    const nodes = [], edges = [];
-    const centerNode = new Map();
-    const addNode = (x, y, z, isEnd, cell) => { nodes.push({ p: new THREE.Vector3(x, y, z), edges: [], isEnd, cell }); return nodes.length - 1; };
-    const addEdge = (a, b, kind, piece) => {
-      const e = { a, b, kind, piece, len: nodes[a].p.distanceTo(nodes[b].p) };
-      edges.push(e);
-      nodes[a].edges.push(edges.length - 1);
-      nodes[b].edges.push(edges.length - 1);
+    let nodes = [], edges = [];
+    const ends = [], centerNode = new Map();
+    const available = [...this.pieces.values()].filter(p =>
+      p.pts ? this.isZoneUnlockedAt(p.pts[0].x, p.pts[0].z)
+        : p.free ? this.isZoneUnlockedAt(p.cx, p.cz)
+          : this.zoneAtCell(p.i, p.j)?.unlocked
+    );
+    const addNode = (x, y, z, cell, owner, endpoint = false) => {
+      const id = nodes.length;
+      nodes.push({ p: new THREE.Vector3(x, y, z), edges: [], isEnd: endpoint, cell });
+      if (endpoint) ends.push({ id, owner });
+      return id;
     };
-    const rails = [...this.pieces.values()].filter((p) => p.type === 'rail');
-    for (const r of rails) {
-      const c = this.cellCenter(r.i, r.j);
-      centerNode.set(r.id, addNode(c.x, RAIL_Y, c.z, false, this.idx(r.i, r.j)));
+    const addEdge = (a, b, kind, piece) => {
+      if (a === undefined || b === undefined || a === b) return;
+      const len = nodes[a].p.distanceTo(nodes[b].p);
+      if (len > 0.001) edges.push({ a, b, kind, piece, len });
+    };
+    const rails = available.filter(p => p.type === 'rail');
+    const gridRails = rails.filter(p => !p.pts);
+    const freeRails = rails.filter(p => p.pts?.length >= 2);
+    for (const r of gridRails) {
+      const ry = (r.y0 ?? 0) + RAIL_Y;
+      centerNode.set(r.id, addNode(r.cx, ry, r.cz, this.idx(r.i, r.j), r.id));
     }
-    for (const r of rails) {
-      const a = centerNode.get(r.id);
-      for (const lid of r.links) if (lid > r.id) addEdge(a, centerNode.get(lid), 'rail', r);
-      // stubs to the cell edge where the rail is open
-      const linkDirs = [...r.links].map((lid) => { const q = this.pieces.get(lid); return [q.i - r.i, q.j - r.j]; });
-      let stubDirs = [];
-      if (linkDirs.length === 0) stubDirs = r.axis === 'x' ? [[1, 0], [-1, 0]] : [[0, 1], [0, -1]];
-      else if (linkDirs.length === 1) stubDirs = [[-linkDirs[0][0], -linkDirs[0][1]]];
-      const c = this.cellCenter(r.i, r.j);
-      for (const [di, dj] of stubDirs) {
-        const e = addNode(c.x + di * CELL * 0.5, RAIL_Y, c.z + dj * CELL * 0.5, true, this.idx(r.i, r.j));
-        addEdge(a, e, 'rail', r);
+    for (const r of gridRails) {
+      const ry = (r.y0 ?? 0) + RAIL_Y;
+      const a = centerNode.get(r.id), links = [...r.links].filter(id => centerNode.has(id));
+      for (const lid of links) if (lid > r.id) addEdge(a, centerNode.get(lid), 'rail', r);
+      const dirs = links.map(id => { const q = this.pieces.get(id); return [q.i - r.i, q.j - r.j]; });
+      const stubs = dirs.length === 0 ? (r.axis === 'x' ? [[1, 0], [-1, 0]] : [[0, 1], [0, -1]]) : dirs.length === 1 ? [[-dirs[0][0], -dirs[0][1]]] : [];
+      for (const [di, dj] of stubs) {
+        const b = addNode(r.cx + di * CELL / 2, ry, r.cz + dj * CELL / 2, this.idx(r.i, r.j), r.id, true);
+        addEdge(a, b, 'rail', r);
       }
     }
-    // ledges
-    for (const p of this.pieces.values()) {
-      if (!p.def.grind) continue;
-      for (const g of p.def.grind) {
-        const w0 = this.toWorld(p, g.u0, g.v0), w1 = this.toWorld(p, g.u1, g.v1);
-        const a = addNode(w0.x, g.y, w0.z, true, -1), b = addNode(w1.x, g.y, w1.z, true, -1);
-        addEdge(a, b, 'ledge', p);
+    for (const r of freeRails) {
+      let prev;
+      for (let k = 0; k < r.pts.length; k++) {
+        const pt = r.pts[k];
+        const n = addNode(pt.x, pt.y, pt.z, this.cellIndexAt(pt.x, pt.z), r.id, k === 0 || k === r.pts.length - 1);
+        if (prev !== undefined) addEdge(prev, n, 'rail', r);
+        prev = n;
       }
     }
+    for (const p of available) {
+      if (p.type === 'rail') continue;
+      const y0 = p.y0 ?? 0;
+      for (const path of p.def.grind ?? []) {
+        let prev;
+        for (let k = 0; k < path.pts.length; k++) {
+          const [u, v, y] = path.pts[k], w = this.toWorld(p, u, v);
+          const n = addNode(w.x, y0 + y, w.z, this.cellIndexAt(w.x, w.z), p.id, k === 0 || k === path.pts.length - 1);
+          if (prev !== undefined) addEdge(prev, n, path.kind ?? 'ledge', p);
+          prev = n;
+        }
+      }
+    }
+    // Weld nearby path endpoints in 3D. Interior samples retain their exact curve.
+    const parent = nodes.map((_, i) => i), buckets = new Map();
+    const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
+    for (const end of ends) {
+      const p = nodes[end.id].p, bx = Math.floor(p.x / GRIND_JOIN), by = Math.floor(p.y / GRIND_JOIN), bz = Math.floor(p.z / GRIND_JOIN);
+      for (let x = bx - 1; x <= bx + 1; x++) for (let y = by - 1; y <= by + 1; y++) for (let z = bz - 1; z <= bz + 1; z++) {
+        for (const q of buckets.get(`${x},${y},${z}`) ?? []) {
+          const dist = p.distanceTo(nodes[q.id].p);
+          if (dist <= GRIND_JOIN && (q.owner !== end.owner || dist < 0.01)) parent[find(end.id)] = find(q.id);
+        }
+      }
+      const key = `${bx},${by},${bz}`;
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(end);
+    }
+    const rootIndices = new Map();
+    nodes = nodes.filter((_, k) => find(k) === k);
+    const oldRoots = parent.map((_, k) => find(k));
+    let index = 0;
+    for (let k = 0; k < parent.length; k++) if (oldRoots[k] === k) rootIndices.set(k, index++);
+    edges = edges.map(e => ({ ...e, a: rootIndices.get(oldRoots[e.a]), b: rootIndices.get(oldRoots[e.b]) })).filter(e => e.a !== e.b);
+    nodes.forEach(n => { n.edges = []; });
+    edges = edges.filter(e => { e.len = nodes[e.a].p.distanceTo(nodes[e.b].p); return e.len > 0.001; });
+    edges.forEach((e, k) => { nodes[e.a].edges.push(k); nodes[e.b].edges.push(k); });
+    nodes.forEach(n => { n.isEnd = n.edges.length < 2; });
     this.graph = { nodes, edges };
+    this._grindBuckets.clear();
+    edges.forEach((e, k) => {
+      const a = nodes[e.a].p, b = nodes[e.b].p;
+      for (let i = Math.floor(Math.min(a.x, b.x) / GRIND_BUCKET); i <= Math.floor(Math.max(a.x, b.x) / GRIND_BUCKET); i++) {
+        for (let j = Math.floor(Math.min(a.z, b.z) / GRIND_BUCKET); j <= Math.floor(Math.max(a.z, b.z) / GRIND_BUCKET); j++) {
+          const key = `${i},${j}`;
+          if (!this._grindBuckets.has(key)) this._grindBuckets.set(key, []);
+          this._grindBuckets.get(key).push(k);
+        }
+      }
+    });
     this.buildRailMesh(rails, edges, nodes);
     this._dirtyRails = false;
+    if (this.grindOverlayOn) this.rebuildGrindOverlay();
   }
 
   ensureGraph() { if (this._dirtyRails) this.rebuildGraph(); }
 
   /** Nearest point on any grindable edge. */
   nearestGrind(x, y, z, maxH = 1.4, yBelow = 1.4, yAbove = 2.6) {
+    return this._nearestGrind(x, y, z, maxH, yBelow, yAbove);
+  }
+
+  _nearestGrind(x, y, z, maxH, yBelow, yAbove, kind = null) {
     this.ensureGraph();
     const { nodes, edges } = this.graph;
     let best = null;
-    for (let k = 0; k < edges.length; k++) {
+    const candidates = new Set();
+    for (let i = Math.floor((x - maxH) / GRIND_BUCKET); i <= Math.floor((x + maxH) / GRIND_BUCKET); i++) {
+      for (let j = Math.floor((z - maxH) / GRIND_BUCKET); j <= Math.floor((z + maxH) / GRIND_BUCKET); j++) {
+        for (const k of this._grindBuckets.get(`${i},${j}`) ?? []) candidates.add(k);
+      }
+    }
+    for (const k of candidates) {
       const e = edges[k];
+      if (kind && e.kind !== kind) continue;
       const A = nodes[e.a].p, B = nodes[e.b].p;
       const abx = B.x - A.x, abz = B.z - A.z;
       const L2 = abx * abx + abz * abz;
@@ -302,134 +826,189 @@ export class World {
   }
 
   // ---------- visuals ----------
+  setGrindOverlay(on) {
+    this.grindOverlayOn = !!on;
+    this.ensureGraph();
+    if (this.grindOverlayOn) this.rebuildGrindOverlay(); else this.clearGrindOverlay();
+  }
+  clearGrindOverlay() {
+    for (const ch of [...this.grindOverlayGroup.children]) { ch.removeFromParent(); disposeTree(ch); }
+  }
+  rebuildGrindOverlay() {
+    this.clearGrindOverlay();
+    if (this.graph.edges.length) this.grindOverlayGroup.add(grindOverlay(this.graph));
+  }
+
   buildRailMesh(rails, edges, nodes) {
     for (const ch of [...this.railGroup.children]) { this.railGroup.remove(ch); disposeTree(ch); }
     if (!rails.length) return;
     const geos = [];
-    const up = new THREE.Vector3(0, 1, 0);
     for (const e of edges) {
-      if (e.kind !== 'rail') continue;
+      if (e.piece?.type !== 'rail') continue;
       const A = nodes[e.a].p, B = nodes[e.b].p;
-      const len = A.distanceTo(B);
-      const g = new THREE.CylinderGeometry(0.1, 0.1, len + 0.08, 8, 1);
-      const dir = new THREE.Vector3().subVectors(B, A).normalize();
-      const q = new THREE.Quaternion().setFromUnitVectors(up, dir);
-      g.applyQuaternion(q);
-      g.translate((A.x + B.x) / 2, RAIL_Y, (A.z + B.z) / 2);
-      geos.push(g);
+      geos.push(railSegmentGeometry(A, B));
     }
     const postGeos = [];
-    for (const r of rails) {
-      const c = this.cellCenter(r.i, r.j);
-      const g = new THREE.CylinderGeometry(0.06, 0.06, RAIL_Y, 6);
-      g.translate(c.x, RAIL_Y / 2, c.z);
+    const addPost = (x, topY, z) => {
+      const baseH = this.baseHeightAt(x, z);
+      const h = Math.max(0.15, topY - baseH);
+      const g = new THREE.CylinderGeometry(0.06, 0.06, h, 6);
+      g.translate(x, baseH + h / 2, z);
       postGeos.push(g);
       const b = new THREE.BoxGeometry(0.4, 0.06, 0.4);
-      b.translate(c.x, 0.03, c.z);
+      b.translate(x, baseH + 0.03, z);
       postGeos.push(b);
+    };
+    for (const r of rails) {
+      if (r.pts?.length >= 2) {
+        addPost(r.pts[0].x, r.pts[0].y, r.pts[0].z);
+        let acc = 0;
+        for (let k = 0; k < r.pts.length - 1; k++) {
+          const a = r.pts[k], b = r.pts[k + 1];
+          const seg = Math.hypot(b.x - a.x, b.z - a.z);
+          acc += seg;
+          if (acc >= 2.2 && k < r.pts.length - 2) {
+            addPost(b.x, b.y, b.z);
+            acc = 0;
+          }
+        }
+        const last = r.pts[r.pts.length - 1];
+        addPost(last.x, last.y, last.z);
+      } else {
+        const c = this.cellCenter(r.i, r.j);
+        addPost(c.x, (r.y0 ?? 0) + RAIL_Y, c.z);
+      }
     }
-    const railMesh = new THREE.Mesh(mergeGeometries(geos), toon(PAL.yellow, { emissive: PAL.yellow, emissiveIntensity: 0.15 }));
-    railMesh.castShadow = true;
-    const postMesh = new THREE.Mesh(mergeGeometries(postGeos), toon(0x5a2d8a));
-    postMesh.castShadow = true;
-    const g = new THREE.Group();
-    g.add(railMesh, postMesh);
-    addOutlines(g, 0.035);
-    this.railGroup.add(g);
+    const grp = new THREE.Group();
+    if (geos.length) {
+      const railMesh = new THREE.Mesh(mergeGeometries(geos), railMaterial());
+      geos.forEach(g => g.dispose());
+      railMesh.castShadow = true;
+      grp.add(railMesh);
+    }
+    if (postGeos.length) {
+      const postMesh = new THREE.Mesh(mergeGeometries(postGeos), railPostMaterial());
+      postGeos.forEach(g => g.dispose());
+      postMesh.castShadow = true;
+      grp.add(postMesh);
+    }
+    if (grp.children.length) this.railGroup.add(grp);
   }
 
   buildOreVisuals() {
     for (const ch of [...this.oreGroup.children]) { this.oreGroup.remove(ch); disposeTree(ch); }
-    const crystalGeo = new THREE.OctahedronGeometry(0.22, 0);
-    const n = this.ore.size * 3;
-    const crystals = new THREE.InstancedMesh(crystalGeo, toon(0xff3bd0, { emissive: 0xff3bd0, emissiveIntensity: 0.55 }), n);
-    const decalGeo = new THREE.PlaneGeometry(CELL * 0.98, CELL * 0.98);
-    const decals = new THREE.InstancedMesh(decalGeo, new THREE.MeshBasicMaterial({ color: 0x8a1a8a, transparent: true, opacity: 0.55, depthWrite: false }), this.ore.size);
     const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), pos = new THREE.Vector3();
-    let k = 0, d = 0;
     let seed = 11;
-    const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
-    for (const ci of this.ore) {
-      const i = ci % GRID_W, j = Math.floor(ci / GRID_W);
-      const c = this.cellCenter(i, j);
-      m.compose(pos.set(c.x, 0.012, c.z), q.setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0)), s.set(1, 1, 1));
-      decals.setMatrixAt(d++, m);
-      for (let a = 0; a < 3; a++) {
-        const ang = rnd() * Math.PI * 2, rr = 0.35 + rnd() * 0.45;
-        const sc = 0.7 + rnd() * 0.9;
-        m.compose(
-          pos.set(c.x + Math.cos(ang) * rr, 0.15 * sc, c.z + Math.sin(ang) * rr),
-          q.setFromEuler(new THREE.Euler(rnd() * 0.5, rnd() * 3, rnd() * 0.5)),
-          s.set(sc * 0.8, sc * 1.5, sc * 0.8),
-        );
-        crystals.setMatrixAt(k++, m);
+    const rnd = () => { seed = seed * 16807 % 2147483647; return seed / 2147483647; };
+    for (const type of ['ore', 'copper']) {
+      const cells = [...this.ore].filter(([, t]) => t === type).map(([ci]) => ci);
+      if (!cells.length) continue;
+      const col = type === 'copper' ? 0x548f7f : 0xad6284, stain = type === 'copper' ? 0x3e5148 : 0x5c4848;
+      const crystals = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.19), material('metal', { color: col, emissive: col, emissiveIntensity: .5, roughness: .65, metalness: .22, wear: .12 }), cells.length * 3);
+      const decals = new THREE.InstancedMesh(new THREE.PlaneGeometry(CELL * 0.98, CELL * 0.98), new THREE.MeshBasicMaterial({ map: concrete({ seed: type === 'copper' ? 45 : 44, stains: true, cracks: false }), color: stain, transparent: true, opacity: .72, depthWrite: false }), cells.length);
+      decals.userData.ownedMaterial = true;
+      let k = 0, d = 0;
+      for (const ci of cells) {
+        const c = this.cellCenter(ci % GRID_W, Math.floor(ci / GRID_W));
+        const by = this.baseHeightAt(c.x, c.z);
+        m.compose(pos.set(c.x, by + 0.03, c.z), q.setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0)), s.set(1, 1, 1)); decals.setMatrixAt(d++, m);
+        for (let a = 0; a < 3; a++) {
+          const ang = rnd() * Math.PI * 2, rr = 0.35 + rnd() * 0.45, sc = 0.7 + rnd() * 0.9;
+          m.compose(pos.set(c.x + Math.cos(ang) * rr, by + 0.15 * sc, c.z + Math.sin(ang) * rr), q.setFromEuler(new THREE.Euler(rnd() * 0.5, rnd() * 3, rnd() * 0.5)), s.set(sc * .85, sc * 1.2, sc * .85));
+          crystals.setMatrixAt(k++, m);
+        }
       }
+      crystals.userData.oreType = type;
+      this.oreGroup.add(decals, crystals);
     }
-    crystals.castShadow = true;
-    this.oreGroup.add(decals, crystals);
   }
 
   update(dt, stats, fx) {
     this.time += dt;
+    this.bakeStatics();
     this.ensureGraph();
+    for (let k = this.zoneFalls.length - 1; k >= 0; k--) if (this.zoneFalls[k].update(dt)) {
+      const effect = this.zoneFalls.splice(k, 1)[0]; effect.root.removeFromParent(); disposeTree(effect.root);
+      this.rebuildZoneVisuals();
+    }
     for (const p of this.machinePieces) {
       const m = p.machine;
       if (machineUpdate(m, dt, stats)) fx?.craftBurst(p);
-      // animate
-      if (p.mesh) {
-        const ring = p.mesh.getObjectByName('ring');
-        if (ring) ring.rotation.z += dt * (m.busy ? 6 : 0.6);
-        const ring2 = p.mesh.getObjectByName('ring2');
-        if (ring2) { ring2.rotation.y += dt * (m.busy ? 7 : 0.8); ring2.rotation.x += dt * (m.busy ? 3 : 0.2); }
-        const film = p.mesh.getObjectByName('film');
-        if (film) film.material.opacity = 0.12 + (m.busy ? 0.12 + 0.08 * Math.sin(this.time * 14) : 0) + (m.pulse ?? 0) * 0.3;
-        const piston = p.mesh.getObjectByName('piston');
-        if (piston) piston.position.y = m.busy ? 1.2 + Math.abs(Math.sin(this.time * 7)) * 2.2 : 3.2;
+      p.def.updateContents?.(p.mesh, m.items ?? []);
+      if (m.kind === 'ship') m.pulse = Math.max(0, (m.pulse ?? 0) - dt * 2);
+      const running = m.busy || (m.kind === 'ship' && m.pulse > .05);
+      for (const part of p.animations ?? []) {
+        const motion = part.userData.machineMotion;
+        if (motion.kind === 'rotate') part.rotation[motion.axis] += dt * (running ? motion.speed : motion.idle ?? 0);
+        if (motion.kind === 'stroke') part.position[motion.axis] = motion.base + (running ? motion.travel * (.5 + .5 * Math.sin(this.time * motion.speed)) : 0);
+        if (motion.kind === 'glow') part.material.emissiveIntensity = motion.idle + (running ? motion.busy * (.8 + .2 * Math.sin(this.time * 9)) : 0) + (m.pulse ?? 0) * .5;
+        if (motion.kind === 'rollers' && running) {
+          motion.angle += dt * motion.speed; rollerRotation.makeRotationX(motion.angle);
+          motion.positions.forEach((pos, k) => part.setMatrixAt(k, rollerMatrix.makeTranslation(...pos).multiply(rollerRotation)));
+          part.instanceMatrix.needsUpdate = true;
+        }
       }
       if (p.label) this.drawLabel(p);
     }
   }
 
   drawLabel(p) {
-    const m = p.machine;
-    const r = m.recipe;
-    const key = `${m.inBuf}|${m.outBuf}|${Object.values(m.energy).map((e) => e.toFixed(0)).join(',')}|${m.busy ? Math.floor(m.progress * 12) : -1}`;
+    const info = machineLabelInfo(p.machine);
+    const starve = info.status.starve;
+    const key = `${info.inputs.map(i => `${i.item}:${i.have}/${i.need}`).join('|')}|${info.output.item}:${info.output.have}|${info.energy.map(e => Math.floor(e.have)).join(',')}|${info.busy ? Math.floor(info.progress * 30) : -1}|${info.status.text}|${starve?.kind}:${Math.floor(starve?.seconds ?? 0)}|${info.contents?.map(i => `${i.item}:${i.have}`).join(',')}`;
     p.label.draw(key, (g, w, h) => {
-      g.fillStyle = 'rgba(20,6,31,0.82)';
-      roundRect(g, 4, 4, w - 8, h - 8, 18); g.fill();
-      g.strokeStyle = PIECES[p.type].color; g.lineWidth = 5;
-      roundRect(g, 4, 4, w - 8, h - 8, 18); g.stroke();
-      g.font = '900 24px "Bungee", Impact, sans-serif';
-      g.textBaseline = 'middle';
-      g.textAlign = 'left';
-      g.fillStyle = ITEMS[r.input].css;
-      g.fillText(`${r.input.toUpperCase()} ${m.inBuf}`, 18, 34, w / 2 - 34);
-      g.fillStyle = '#fff'; g.textAlign = 'center'; g.fillText('→', w / 2 + 6, 34);
-      g.textAlign = 'right';
-      g.fillStyle = ITEMS[r.output].css;
-      g.fillText(`${m.outBuf} ${r.output.toUpperCase()}`, w - 18, 34, w / 2 - 34);
-      // energy bars
-      const fl = Object.entries(r.energy);
-      const bw = (w - 40) / fl.length;
-      fl.forEach(([f, need], k) => {
-        const x = 20 + k * bw;
-        g.fillStyle = 'rgba(255,255,255,0.12)';
-        roundRect(g, x, 66, bw - 10, 26, 10); g.fill();
-        const frac = Math.min(1, m.energy[f] / (need * 4));
-        g.fillStyle = FLAVORS[f].color;
-        roundRect(g, x, 66, Math.max(12, (bw - 10) * frac), 26, 10); g.fill();
-        g.font = '900 18px "Bungee", Impact, sans-serif';
-        g.textAlign = 'center';
-        g.fillStyle = '#14061f';
-        g.fillText(`${FLAVORS[f].label} ${m.energy[f].toFixed(0)}/${need}`, x + (bw - 10) / 2, 80, bw - 22);
-      });
-      // progress
-      g.fillStyle = 'rgba(255,255,255,0.15)';
-      roundRect(g, 20, 106, w - 40, 22, 10); g.fill();
-      if (m.busy) {
-        g.fillStyle = '#ffe23b';
-        roundRect(g, 20, 106, Math.max(14, (w - 40) * m.progress), 22, 10); g.fill();
+      g.fillStyle = 'rgba(22,28,26,.97)'; roundRect(g, 3, 3, w - 6, h - 6, 5); g.fill();
+      g.strokeStyle = '#8d8975'; g.lineWidth = 2; g.stroke();
+      g.save(); g.beginPath(); g.rect(8, 8, w - 16, 8); g.clip();
+      const pattern = g.createPattern(hazardStripes().image, 'repeat');
+      g.fillStyle = pattern ?? '#c2aa64'; g.fillRect(8, 8, w - 16, 8); g.restore();
+      // Rivets, a stenciled title, and a quiet dark plate keep the recipe readable.
+      g.fillStyle = '#acaa91';
+      for (const x of [12, w - 12]) for (const y of [25, h - 13]) { g.beginPath(); g.arc(x, y, 2.2, 0, Math.PI * 2); g.fill(); }
+      g.textBaseline = 'middle'; g.textAlign = 'left'; g.font = '900 23px Impact, "Arial Narrow", sans-serif';
+      g.fillStyle = p.def.color; g.fillText(p.def.name.toUpperCase(), 22, 34, w - 110);
+      g.font = '700 15px monospace'; g.textAlign = 'right'; g.fillStyle = info.busy ? '#a8e89b' : '#a4b99f';
+      g.fillText(info.busy ? 'RUNNING' : info.contents ? `${info.fill}/${info.cap}` : 'STANDBY', w - 22, 34); g.textAlign = 'left';
+      if (info.contents) {
+        g.font = '700 22px "Arial Narrow", sans-serif';
+        let x = 22, y = 68;
+        for (const c of info.contents) {
+          const text = `${c.item.toUpperCase()} ${c.have}`, width = g.measureText(text).width + 22;
+          if (x > 22 && x + width > w - 22) { x = 22; y += 27; }
+          g.fillStyle = new THREE.Color(ITEMS[c.item]?.color ?? 0xe0d4b6).lerp(new THREE.Color(0xf3ead5), .4).getStyle(); g.fillText(text, x, y); x += width;
+        }
+        if (!info.fill) { g.fillStyle = '#d1d6bf'; g.fillText('EMPTY — READY FOR CARGO', 22, 76, w - 44); }
+        g.fillStyle = '#354038'; g.fillRect(22, 153, w - 44, 12);
+        g.fillStyle = info.fill >= info.cap ? '#e6ab68' : p.def.color; g.fillRect(22, 153, (w - 44) * info.fill / info.cap, 12);
+        g.font = '700 21px "Arial Narrow", sans-serif'; g.fillStyle = '#e0e0c6';
+        g.fillText('GRIND: STASH  /  ROLL: GRAB OLDEST', 22, 190, w - 44);
+        return;
       }
+      const recipe = `${info.inputs.map(i => `${i.item.toUpperCase()} ${i.have}/${i.need}`).join(' + ')} → ${(info.output.item ?? '—').toUpperCase()} ${info.output.have}`;
+      g.font = `700 ${info.inputs.length > 1 ? 23 : 26}px "Arial Narrow", sans-serif`;
+      g.fillStyle = '#f0e6cf'; g.fillText(recipe, 22, 73, w - 44);
+      const bw = (w - 44) / Math.max(1, info.energy.length);
+      info.energy.forEach((e, k) => {
+        const x = 22 + k * bw, width = bw - 9;
+        g.fillStyle = '#36413a'; g.fillRect(x, 103, width, 10);
+        g.fillStyle = FLAVORS[e.f]?.color ?? '#c5b588'; g.fillRect(x, 103, width * Math.min(1, e.have / Math.max(1, e.need * 4)), 10);
+        g.font = '700 17px "Arial Narrow", sans-serif'; g.fillStyle = '#dbd8c2';
+        g.fillText(`${FLAVORS[e.f]?.label ?? e.f.toUpperCase()} ${Math.floor(e.have)}/${e.need}`, x, 128, width);
+      });
+      g.fillStyle = '#354038'; g.fillRect(22, 153, w - 44, 9);
+      if (info.busy) { g.fillStyle = p.def.color; g.fillRect(22, 153, (w - 44) * Math.min(1, info.progress), 9); }
+      let status = info.busy ? 'RUNNING' : info.status.text, color = info.busy ? '#a8e89b' : '#b9bdac';
+      if (starve) {
+        const seconds = `${Math.floor(starve.seconds)}s`;
+        if (starve.kind === 'input') { status = `NEEDS ${starve.items.map(it => it.toUpperCase()).join(' + ')} · ${seconds}`; color = '#ff9b88'; }
+        if (starve.kind === 'energy') {
+          status = `LOW ${info.energy.filter(e => starve.flavors.includes(e.f)).map(e => `${e.f.toUpperCase()} ${Math.floor(e.have)}/${e.need}`).join(' + ')} · ${seconds}`;
+          color = '#ffce7a';
+        }
+        if (starve.kind === 'output') { status = `OUTPUT FULL — PICK UP · ${seconds}`; color = '#ff9b88'; }
+      }
+      g.fillStyle = 'rgba(0,0,0,.25)'; g.fillRect(17, 171, w - 34, 38);
+      g.fillStyle = color; g.font = '900 25px "Arial Narrow", sans-serif'; g.fillText(status, 22, 190, w - 44);
     });
   }
 
@@ -437,17 +1016,23 @@ export class World {
   /** Returns index of first frame that no longer fits the world, or -1 if the whole line is skateable. */
   validateFrames(frames, cand = null) {
     const n = frames.length / FRAME_SIZE;
-    for (let k = 0; k < n; k += 2) {
+    for (let k = 0; k < n; k++) {
       const o = k * FRAME_SIZE;
       const flags = frames[o + F.flags];
+      // Brief plants/stalls can fall between the usual every-other-frame samples.
+      if (k % 2 && !(flags & (FLAG.wall | FLAG.lip))) continue;
       if (flags & FLAG.blend) continue;
       const x = frames[o + F.x], y = frames[o + F.y], z = frames[o + F.z];
       if (cand && !this._nearCand(x, z, cand)) continue;
       const h = this.heightAtWith(x, z, cand);
       if (h >= WALL_H) return k;
-      if (flags & FLAG.grinding) {
+      if (flags & FLAG.wall) {
+        const supported = WALL_SUPPORT_PROBES.some(([dx, dz]) => this.heightAtWith(x + dx, z + dz, cand) >= y + WALL_SUPPORT_H);
+        if (!supported) return k;
+      }
+      if (flags & (FLAG.grinding | FLAG.lip)) {
         if (cand) continue;
-        const g = this.nearestGrind(x, y, z, 0.8, 0.6, 0.6);
+        const g = this._nearestGrind(x, y, z, 0.8, 0.6, 0.6, flags & FLAG.lip ? 'coping' : null);
         if (!g) return k;
       } else if (flags & FLAG.airborne) {
         if (h > y + 0.45) return k;
@@ -459,46 +1044,93 @@ export class World {
   }
 
   _nearCand(x, z, cand) {
-    const { W, D } = this.dims(cand.type, cand.rot);
-    const x0 = -HALF_W + cand.i * CELL, z0 = -HALF_H + cand.j * CELL;
-    return x >= x0 - 0.1 && x <= x0 + W * CELL + 0.1 && z >= z0 - 0.1 && z <= z0 + D * CELL + 0.1;
+    const aabb = cand._aabb ?? obbAABB(makeOBB(cand.type, cand.cx, cand.cz, pieceYaw(cand)), 0.15);
+    return x >= aabb.minX && x <= aabb.maxX && z >= aabb.minZ && z <= aabb.maxZ;
   }
 
   // ---------- persistence ----------
   serialize() {
     return {
+      mapVersion: MAP_VERSION,
       ore: [...this.ore],
-      pieces: [...this.pieces.values()].map((p) => ({
-        id: p.id, type: p.type, i: p.i, j: p.j, rot: p.rot, axis: p.axis, links: [...p.links],
-        machine: p.machine ? JSON.parse(JSON.stringify({ ...p.machine, recipe: undefined })) : undefined,
-      })),
+      zones: this.zones.map(z => ({ id: z.id, unlocked: z.unlocked })),
+      pieces: [...this.pieces.values()].filter(p => !p.static).map((p) => {
+        const machine = p.machine ? JSON.parse(JSON.stringify({ ...p.machine, recipe: undefined })) : undefined;
+        if (p.type === 'rail' && p.pts?.length) {
+          return {
+            id: p.id, type: 'rail', free: true,
+            pts: p.pts.map((pt) => [pt.x, pt.y, pt.z]),
+          };
+        }
+        if (p.free) {
+          return {
+            id: p.id, type: p.type, free: true,
+            cx: p.cx, cz: p.cz, y0: p.y0 ?? 0, yaw: p.yaw ?? 0,
+            i: p.i, j: p.j, rot: p.rot,
+            machine,
+          };
+        }
+        return {
+          id: p.id, type: p.type, i: p.i, j: p.j, rot: p.rot, axis: p.axis, links: [...p.links],
+          y0: p.y0 || undefined,
+          machine,
+        };
+      }),
     };
   }
 
   load(data) {
-    this.clear();
-    this.ore = new Set(data.ore);
+    this.resetMap(data.zones);
+    // Saves from the old 128 m indoor yard: shift the old Loading Dock onto the Harbor Plaza
+    // (same relative starter layout), re-seat heights on the new terrain, and re-seed the ore.
+    const legacy = (data.mapVersion ?? 1) < MAP_VERSION;
+    if (data.ore && !legacy) this.ore = new Map(data.ore.map(c => Array.isArray(c) ? c : [c, 'ore']));
     this.buildOreVisuals();
-    for (const s of data.pieces) {
+    const pieces = legacy ? (data.pieces ?? []).map(migrateLegacyPiece) : (data.pieces ?? []);
+    for (const s of pieces) {
       let machine;
       if (s.machine) {
         machine = createMachineState(s.machine.kind);
         Object.assign(machine, s.machine);
-        if (machine.kind !== 'ship') machine.recipe = createMachineState(s.machine.kind).recipe;
+        if (machine.kind !== 'ship' && machine.kind !== 'stash') machine.recipe = createMachineState(s.machine.kind).recipe;
+        normalizeMachine(machine);
       }
-      const p = this.place(s.type, s.i, s.j, s.rot, { id: s.id, axis: s.axis, machine, silent: true });
+      if (s.type === 'rail' && Array.isArray(s.pts) && s.pts.length >= 2) {
+        this.placeFreeRail(s.pts, { id: s.id, silent: true });
+        continue;
+      }
+      if (s.free && Number.isFinite(s.cx) && Number.isFinite(s.cz)) {
+        this.placeFree(s.type, s.cx, s.cz, s.yaw ?? 0, { id: s.id, y0: s.y0, machine, silent: true });
+        continue;
+      }
+      const p = this.place(s.type, s.i, s.j, s.rot, { id: s.id, axis: s.axis, y0: s.y0, machine, silent: true });
       if (p) p._links = s.links;
     }
     for (const p of this.pieces.values()) {
-      if (p._links) { for (const l of p._links) if (this.pieces.has(l)) p.links.add(l); delete p._links; }
+      if (p._links) { for (const l of p._links) { const q = this.pieces.get(l); if (p.type === 'rail' && q?.type === 'rail') this.linkRails(p, q); } delete p._links; }
     }
     this._dirtyRails = true;
     this.emitChange();
   }
 }
 
+const MAP_VERSION = 2;
+const LEGACY_DI = 50, LEGACY_DJ = 87;  // old dock (i0 20, j0 24) → harbor starter (70, 111)
+function migrateLegacyPiece(s) {
+  const dx = LEGACY_DI * CELL, dz = LEGACY_DJ * CELL;
+  const out = { ...s, y0: undefined };
+  if (Array.isArray(s.pts)) out.pts = s.pts.map(([x, , z]) => ({ x: x + dx, z: z + dz }));
+  if (Number.isFinite(s.cx)) { out.cx = s.cx + dx; out.cz = s.cz + dz; }
+  if (Number.isInteger(s.i)) { out.i = s.i + LEGACY_DI; out.j = s.j + LEGACY_DJ; }
+  return out;
+}
+
 export function disposeTree(o) {
+  const materials = new Set();
   o.traverse((c) => {
-    if (c.isMesh && !c.userData.isOutline) c.geometry?.dispose?.();
+    if ((c.isMesh || c.isLine || c.isPoints) && (!c.userData.isOutline || c.userData.ownedGeometry)) c.geometry?.dispose?.();
+    if (c.isInstancedMesh) c.dispose();
+    if (c.userData.ownedMaterial) materials.add(c.material);
   });
+  for (const m of materials) m?.dispose?.();
 }

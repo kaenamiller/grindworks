@@ -1,8 +1,8 @@
 // Global tuning + palette. Everything gameplay-feel related lives here so it can be tweaked in one place.
 
 export const CELL = 2;            // world units per grid cell
-export const GRID_W = 40;         // yard size in cells
-export const GRID_H = 40;
+export const GRID_W = 160;        // world size in cells (320 x 320 m open-air waterfront)
+export const GRID_H = 160;
 export const HALF_W = (GRID_W * CELL) / 2;
 export const HALF_H = (GRID_H * CELL) / 2;
 
@@ -32,6 +32,23 @@ export const PHYS = {
   chargeSteer: 0.3,     // steering multiplier while crouched
   lipWindow: 0.18,      // release this close to a ramp lip for the launch bonus
   lipBonus: 0.75,       // extra pop at a lip at full charge (x ollieVel)
+  manualMinSpeed: 1.5,  // need at least this much roll to start a manual; dropping below ends it cleanly
+};
+
+// Grind / manual balance meter (needle in -1..1, past either edge = bail)
+export const BALANCE = {
+  tip: 1.6,             // how hard the needle falls away from center (x sensitivity)
+  sensRamp: 0.22,       // sensitivity gained per second held
+  sensMax: 4,           // sensitivity cap (~14s in)
+  drift: 0.9,           // base strength of the irregular drift
+  driftRamp: 0.12,      // drift strength gained per second held
+  biasAmt: 0.35,        // constant lean toward one edge (side swaps randomly)
+  kick: 0.9,            // random shove strength
+  kickEvery: [1.6, 0.45], // seconds between shoves: fresh → max sensitivity
+  control: 5.5,         // stick correction strength
+  damping: 2.2,
+  startOffset: 0.08,    // needle starts slightly off center
+  carryOver: 0.5,       // fraction of balance time already spent this combo that the next grind/manual starts with
 };
 
 export const RECORD_HZ = 60;
@@ -61,17 +78,50 @@ export const PAL = {
 
 // Trick energy "flavors"
 export const FLAVORS = {
-  heat: { label: 'HEAT', icon: '🔥', color: '#ff7a1a', desc: 'grinds' },
-  spin: { label: 'SPIN', icon: '🌀', color: '#19e6ff', desc: 'flips + spins' },
-  lift: { label: 'LIFT', icon: '⬆', color: '#b6ff3b', desc: 'grabs + air' },
-  pressure: { label: 'PRESS', icon: '🔩', color: '#ff4fd8', desc: 'manuals' },
+  heat: { label: 'HEAT', icon: '🔥', color: '#d06a28', desc: 'grinds' },
+  spin: { label: 'SPIN', icon: '🌀', color: '#3a9aab', desc: 'flips + spins' },
+  lift: { label: 'LIFT', icon: '⬆', color: '#8a9a3a', desc: 'grabs + air' },
+  pressure: { label: 'PRESS', icon: '🔩', color: '#b85a7a', desc: 'manuals' },
 };
 
 export const ITEMS = {
-  ore: { label: 'Ore', color: 0xff3bd0, css: '#ff3bd0' },
-  ingot: { label: 'Ingot', color: 0xff8a1a, css: '#ff8a1a' },
-  plate: { label: 'Plate', color: 0x19e6ff, css: '#19e6ff' },
-  gear: { label: 'Gear', color: 0xffe23b, css: '#ffe23b' },
+  ore: { label: 'Ore', color: 0xc45a8a, css: '#c45a8a', value: 1 },
+  scrap: { label: 'Scrap', color: 0xa85a32, css: '#a85a32', value: 1 },
+  copper: { label: 'Copper', color: 0x3d8a7a, css: '#3d8a7a', value: 2 },
+  ingot: { label: 'Ingot', color: 0xb8743c, css: '#b8743c', value: 4 },
+  plate: { label: 'Plate', color: 0x6e7c86, css: '#6e7c86', value: 7 },
+  gear: { label: 'Gear', color: 0x9a8648, css: '#9a8648', value: 12 },
+  steel: { label: 'Steel', color: 0x6a7078, css: '#6a7078', value: 12 },
+  wire: { label: 'Wire', color: 0x4a8a82, css: '#4a8a82', value: 8 },
+  bearing: { label: 'Bearing', color: 0x8a7a62, css: '#8a7a62', value: 30 },
+  motor: { label: 'Motor', color: 0x5a6a42, css: '#5a6a42', value: 30 },
+  truck: { label: 'Truck', color: 0x4a5560, css: '#4a5560', value: 55 },
+};
+
+export const ECONOMY = {
+  bagStart: 6,
+  bagStep: 2,
+  bagMax: 12,
+  stokeBonus: 0.25, // extra CRED per combo step above ×1
 };
 
 export const GHOST_COLORS = [0x19e6ff, 0xb6ff3b, 0xffe23b, 0xff7a1a, 0xff4fd8, 0x9d7bff, 0x00ffa8, 0xff5555];
+
+// Background playlist (AAC in /music/; WAV masters kept alongside)
+export const BGM_TRACKS = [
+  'I Mine Ore at the Factory.m4a',
+  'One More Try.m4a',
+  'Your Five-Year Plan Can\'t.m4a',
+  'Nobody Picked Us.m4a',
+  'Every Dead End.m4a',
+  'Somewhere to Go.m4a',
+];
+
+// Ghost-vs-ghost collisions: touching ghosts glitch out, freeze, then restart their loop from the top
+export const GHOST_HIT = {
+  radius: 0.9,          // horizontal distance that counts as a hit
+  height: 1.2,          // max vertical gap (so a ghost grinding over another's head still hits, one airborne way above doesn't)
+  glitchTime: 1.2,      // seconds spent glitching before the reset
+  glitchJitter: 0.5,    // extra random delay so two ghosts sharing a start point don't re-collide in lockstep
+  grace: 1.0,           // seconds of no-collide after a reset
+};

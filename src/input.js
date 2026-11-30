@@ -21,6 +21,11 @@ const KEYMAP = {
   menu: ['Escape'],
   help: ['KeyH'],
   respawn: ['KeyT'],
+  shop: ['KeyG'],
+  goals: ['Backquote'],
+  rewind: ['KeyZ'],  // 1.5s VHS rewind while recording
+  rush: ['KeyF'],    // skate: trigger banked Freight Rush · build: filter Stash Crate
+  undo: ['KeyU'],    // build mode undo
 };
 
 // standard mapping indices
@@ -38,6 +43,9 @@ const PAD = {
   rotCamR: [5],
   del: [1],
   menu: [16],
+  goals: [11], // right-stick click — collapse contracts
+  rewind: [4],     // LB while recording
+  rush: [10],      // left-stick click in skate mode
 };
 
 export class Input {
@@ -51,6 +59,7 @@ export class Input {
     this.axes = [0, 0, 0, 0];
     this.lastDevice = 'keyboard';
     this.enabled = true;
+    this._suppress = new Set();
     window.addEventListener('keydown', (e) => {
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
       if (e.code === 'Tab' || e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
@@ -86,10 +95,28 @@ export class Input {
       this.padButtons = [];
       this.axes = [0, 0, 0, 0];
     }
+    // release only once the key is up AND its press has been swallowed (a tap can go down+up inside one frame)
+    for (const a of [...this._suppress]) {
+      const tapped = KEYMAP[a]?.some((k) => this.framePressed?.has(k)) || PAD[a]?.some((i) => this.padButtons[i] && !this.prevPadButtons[i]);
+      if (!this._rawHeld(a) && !tapped) this._suppress.delete(a);
+    }
+  }
+
+  /** Swallow these actions until each is released (overlay close must not leak into skate). */
+  suppress(actions) {
+    const list = Array.isArray(actions) ? actions : [actions];
+    for (const a of list) if (a) this._suppress.add(a);
+  }
+
+  _rawHeld(action) {
+    if (KEYMAP[action]?.some((k) => this.keys.has(k))) return true;
+    if (PAD[action]?.some((i) => this.padButtons[i])) return true;
+    return false;
   }
 
   held(action) {
     if (!this.enabled) return false;
+    if (this._suppress.has(action)) return false;
     if (KEYMAP[action]?.some((k) => this.keys.has(k))) return true;
     if (PAD[action]?.some((i) => this.padButtons[i])) return true;
     return false;
@@ -97,6 +124,7 @@ export class Input {
 
   pressed(action) {
     if (!this.enabled) return false;
+    if (this._suppress.has(action)) return false;
     if (KEYMAP[action]?.some((k) => this.framePressed?.has(k))) return true;
     if (PAD[action]?.some((i) => this.padButtons[i] && !this.prevPadButtons[i])) return true;
     return false;

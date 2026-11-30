@@ -1,0 +1,820 @@
+import * as THREE from 'three';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
+import { CELL } from '../../config.js';
+import { toon, neon } from '../../render/toon.js';
+import { material } from '../../render/textures.js';
+import { onFontsReady } from '../../render/labels.js';
+import { heightField, Kit, nextInkId, chamferBox, tiers, lathe, sweep } from './geometry.js';
+import { railSegmentGeometry } from './skate.js';
+
+const path = (pts, kind = 'ledge') => ({ pts, kind });
+const LADLE_W = 6 * CELL, LADLE_D = 10 * CELL, LADLE_R = 3.5, LADLE_LIP = 3.5;
+const POND_W = 10 * CELL, POND_D = 8 * CELL;
+const CRUSH_W = 8 * CELL, CRUSH_D = 10 * CELL;
+const SPUR_W = 6 * CELL, SPUR_D = 18 * CELL, TRACK_Y = 0.25, CAR_Y = 3.2;
+const CARS = [
+  { u0: 0.4, v0: 0.4, u1: 3.1, v1: 3.2, h: 0.45 },
+  { u0: 0.5, v0: 3.5, u1: 3.2, v1: 6.4, h: 0.95 },
+  { u0: 0.35, v0: 6.7, u1: 3.3, v1: 9.6, h: 1.45 },
+  { u0: 0.5, v0: 9.9, u1: 3.15, v1: 12.8, h: 1.9 },
+  { u0: 0.45, v0: 13.1, u1: 3.2, v1: 16.2, h: 1.15 },
+];
+const BOOM = { u0: 4.2, v0: 1.2, y0: 0.22, u1: CRUSH_W - 0.6, v1: CRUSH_D - 0.8, y1: 2.5 };
+
+// ---------- Daylight street-plaza palette (matches src/style.css HUD) ----------
+const P = {
+  white: '#f4f1ea', cream: '#e2ddd2', slate: '#7f8fb0', slateD: '#5a6a90', ink: '#1b1230', paper: '#fff6e0',
+  cyan: '#18d8ff', yellow: '#ffd624', coral: '#ff3b7f', lime: '#a6f226', cobalt: '#2e6bff',
+  tang: '#ff7a1a', violet: '#8a4bff', turq: '#3ee0b0',
+};
+const DISPLAY = '"Stardos Stencil", Impact, sans-serif';
+
+const M = {
+  concrete: material('concrete', { seed: 3 }),
+  white: toon(P.white, { grime: 0.08 }),
+  cream: toon(P.cream, { grime: 0.1 }),
+  slate: toon(P.slate, { grime: 0.08 }),
+  slateD: toon(P.slateD, { grime: 0.08 }),
+  ink: toon(P.ink, { grime: 0 }),
+  chrome: toon('#eef2fb', { grime: 0.03 }),
+  coral: toon(P.coral, { grime: 0.05 }),
+  yellow: toon(P.yellow, { grime: 0.05 }),
+  cobalt: toon(P.cobalt, { grime: 0.05 }),
+  tang: toon(P.tang, { grime: 0.05 }),
+  cyan: toon(P.cyan, { grime: 0.05 }),
+  lime: toon(P.lime, { grime: 0.05 }),
+};
+
+// Unlit, tone-map-exempt accents that catch the bloom pass ("glowing rim" LEDs).
+const glowCache = new Map();
+function glow(color, k = 1.7) {
+  const key = `${color}|${k}`;
+  if (!glowCache.has(key)) glowCache.set(key, neon(color, k));
+  return glowCache.get(key);
+}
+
+const texCache = new Map();
+function canvasTex(key, w, h, draw, { wrap = true, repeat = null } = {}) {
+  if (texCache.has(key)) return texCache.get(key);
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  draw(c.getContext('2d'), w, h);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 8;
+  if (wrap) t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  if (repeat) t.repeat.set(repeat[0], repeat[1]);
+  texCache.set(key, t);
+  return t;
+}
+function rng(seed) {
+  let s = seed >>> 0 || 1;
+  return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+}
+function shade(hex, k) {
+  return new THREE.Color(hex).offsetHSL(0, 0, k).getStyle();
+}
+/** Seamless 45° supergraphic stripes on a square tile. */
+function diagStripes(g, S, stripes) {
+  g.lineCap = 'butt';
+  for (const s of stripes) {
+    g.strokeStyle = s.color; g.lineWidth = s.width;
+    for (const shift of [-S, 0, S, 2 * S]) {
+      const k = s.at + shift;
+      g.beginPath(); g.moveTo(k + S, -S); g.lineTo(k - 2 * S, 2 * S); g.stroke();
+    }
+  }
+}
+
+// ---------- Signage ----------
+let signMat;
+const SIGN_LABELS = ['DOCK LEDGE', 'THE LADLE', 'COOLING POND', 'CRUSHER ROW', 'THE SPUR'];
+const SIGN_ACCENTS = [P.yellow, P.coral, P.turq, P.tang, P.cyan];
+function drawSigns(ctx, W) {
+  const H = 256;
+  SIGN_LABELS.forEach((t, i) => {
+    const y = i * H, acc = SIGN_ACCENTS[i];
+    ctx.fillStyle = P.paper; ctx.fillRect(0, y, W, H);
+    // Slanted accent tab with chevrons, HUD-style.
+    ctx.fillStyle = acc;
+    ctx.beginPath(); ctx.moveTo(0, y); ctx.lineTo(236, y); ctx.lineTo(186, y + H); ctx.lineTo(0, y + H); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = P.ink;
+    ctx.beginPath(); ctx.moveTo(236, y); ctx.lineTo(252, y); ctx.lineTo(202, y + H); ctx.lineTo(186, y + H); ctx.closePath(); ctx.fill();
+    ctx.lineWidth = 18; ctx.strokeStyle = P.ink; ctx.lineJoin = 'miter';
+    for (const dx of [0, 54]) {
+      ctx.beginPath(); ctx.moveTo(46 + dx, y + 74); ctx.lineTo(92 + dx, y + 128); ctx.lineTo(46 + dx, y + 182); ctx.stroke();
+    }
+    // Pinstripes top/bottom.
+    ctx.fillStyle = P.ink; ctx.fillRect(252, y + 14, W - 252, 6); ctx.fillRect(202, y + H - 20, W - 202, 6);
+    ctx.fillStyle = acc; ctx.fillRect(244, y + H - 34, W - 244, 10);
+    // Ink title with a hard offset accent drop, like the HUD's --ink-ring titles.
+    ctx.font = `700 150px ${DISPLAY}`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    const cx = 252 + (W - 252) / 2, maxW = W - 310;
+    ctx.fillStyle = acc; ctx.fillText(t, cx + 7, y + 132, maxW);
+    ctx.fillStyle = P.ink; ctx.fillText(t, cx, y + 125, maxW);
+  });
+}
+function signMaterial() {
+  if (signMat) return signMat;
+  const c = document.createElement('canvas'); c.width = 1024; c.height = 1280;
+  const ctx = c.getContext('2d');
+  drawSigns(ctx, 1024);
+  const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+  onFontsReady(() => { ctx.clearRect(0, 0, c.width, c.height); drawSigns(ctx, 1024); tex.needsUpdate = true; });
+  signMat = toon(0xffffff, { map: tex, roughness: 0.88, wear: 0, grime: 0 });
+  return signMat;
+}
+
+function signBoard(g, index, x, y, z, ry = 0, both = false) {
+  const h = 2.55, w = 8.6;
+  add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.slateD, x - w * 0.42, (y + h / 2) / 2, z, 0, ry, 0);
+  add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.slateD, x + w * 0.42, (y + h / 2) / 2, z, 0, ry, 0);
+  add(g, new THREE.BoxGeometry(w, h, 0.16), M.ink, x, y, z, 0, ry, 0);
+  const geo = new THREE.PlaneGeometry(w - 0.28, h - 0.32);
+  const uv = geo.attributes.uv;
+  const n = SIGN_LABELS.length;
+  for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - (index + 1 - uv.getY(i)) / n);
+  const m = add(g, geo, signMaterial(), x, y, z + 0.1, 0, ry, 0);
+  m.castShadow = false; m.userData.noOutline = true;
+  if (both) {
+    const back = add(g, geo.clone(), signMaterial(), x, y, z - .1, 0, ry + Math.PI, 0);
+    back.castShadow = false; back.userData.noOutline = true;
+  }
+}
+
+function add(g, geo, mat, x, y, z, rx = 0, ry = 0, rz = 0) {
+  const m = new THREE.Mesh(geo, mat);
+  m.position.set(x, y, z); m.rotation.set(rx, ry, rz);
+  m.castShadow = m.receiveShadow = true; g.add(m); return m;
+}
+function addGlow(g, geo, color, x, y, z, rx = 0, ry = 0, rz = 0, k = 1.7) {
+  const m = add(g, geo, glow(color, k), x, y, z, rx, ry, rz);
+  m.castShadow = false; m.receiveShadow = false; m.userData.noOutline = true;
+  return m;
+}
+
+/** Merge a kit into the group as one draw on the shared kit cel material (Surface-ID ink). */
+function kitDone(g, K) { const m = K.mesh(); if (m) g.add(m); return m; }
+/** Rooftop HVAC unit: chamfered casing, louvered side, fan shroud + grille on top. */
+function hvac(K, x, y, z, ry = 0, color = P.white) {
+  const id = nextInkId(), rot = [0, ry, 0];
+  K.add(chamferBox(1.5, .8, 1.0, .12), { color, ink: id, at: [x, y + .4, z], rot });
+  K.add(new THREE.BoxGeometry(1.2, .45, .04).translate(0, 0, .52), { color: '#eef1f8', trim: 'louver', scale: .5, ink: id, at: [x, y + .38, z], rot });
+  K.add(new THREE.CylinderGeometry(.36, .36, .12, 16).translate(.3, .86, 0), { color: P.slateD, at: [x, y, z], rot });
+  K.add(new THREE.CylinderGeometry(.3, .3, .02, 16).translate(.3, .93, 0), { color: P.cream, trim: 'grille', scale: .5, at: [x, y, z], rot });
+}
+/** Satellite dish on a short mast. */
+function dish(K, x, y, z, ry = 0) {
+  K.add(new THREE.CylinderGeometry(.06, .06, .7, 8), { color: P.slateD, at: [x, y + .35, z] });
+  const d = lathe([[.02, 0], [.3, .05], [.55, .2], [.58, .22]], 18); d.rotateX(-1.0); d.rotateY(ry);
+  K.add(d, { color: P.white, at: [x, y + .75, z] });
+}
+
+function localPt(def, u, v, y) {
+  return new THREE.Vector3(u - def.fw * CELL / 2, y, v - def.fd * CELL / 2);
+}
+
+function grindTubes(g, def, mat = M.chrome, radius = 0.07) {
+  const geos = [];
+  for (const p of def.grind ?? []) for (let k = 1; k < p.pts.length; k++) {
+    const [u0, v0, y0] = p.pts[k - 1], [u1, v1, y1] = p.pts[k];
+    const a = localPt(def, u0, v0, y0), b = localPt(def, u1, v1, y1);
+    if (a.distanceTo(b) < 0.001) continue;
+    geos.push(railSegmentGeometry(a, b, radius));
+  }
+  if (!geos.length) return;
+  const m = new THREE.Mesh(mergeGeometries(geos), mat); geos.forEach(x => x.dispose());
+  m.castShadow = true; g.add(m);
+}
+
+// ---------- The Ladle: white-and-coral half-pipe monument ----------
+export function ladleH(u, v) {
+  const x = Math.abs(u - LADLE_W / 2), inner = LADLE_W / 2 - LADLE_R;
+  if (x <= inner) return 0;
+  const t = Math.min(LADLE_R, x - inner);
+  return Math.min(LADLE_LIP, LADLE_R - Math.sqrt(Math.max(0, LADLE_R ** 2 - t ** 2)));
+}
+
+// Arc samples and analytic normals keep the half-pipe smooth right up to vertical.
+function ladleProfile(radius = LADLE_R) {
+  const points = [], inner = LADLE_W / 2 - LADLE_R, n = 128;
+  for (const side of [-1, 1]) for (let k = 0; k <= n; k++) {
+    const a = (side < 0 ? n - k : k) / n * Math.PI / 2;
+    points.push({ x: side * (inner + radius * Math.sin(a)), y: LADLE_LIP - radius * Math.cos(a), nx: -side * Math.sin(a), ny: Math.cos(a), arc: a * radius });
+  }
+  return points;
+}
+function ladleSurface(profile, outside = false) {
+  const pos = [], uv = [], normals = [], idx = [], hd = LADLE_D / 2;
+  for (const p of profile) for (const z of [-hd, hd]) {
+    pos.push(p.x, p.y, z); uv.push((p.x + p.arc * .25) * .2, (z + hd) * .2);
+    normals.push(p.nx * (outside ? -1 : 1), p.ny * (outside ? -1 : 1), 0);
+  }
+  for (let k = 0; k < profile.length - 1; k++) {
+    const a = k * 2, b = a + 2, c = a + 1, d = b + 1;
+    idx.push(...(outside ? [a, b, c, b, d, c] : [a, c, b, b, c, d]));
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); geo.setIndex(idx);
+  return geo;
+}
+function ladleEnd(inner, outer, z, flip) {
+  const pos = [], uv = [], idx = [];
+  for (let k = 0; k < inner.length; k++) {
+    for (const p of [inner[k], outer[k]]) { pos.push(p.x, p.y, z); uv.push(p.x * .2, p.y * .2); }
+  }
+  for (let k = 0; k < inner.length - 1; k++) {
+    const a = k * 2, b = a + 2, c = a + 1, d = b + 1;
+    idx.push(...(flip ? [a, c, b, b, c, d] : [a, b, c, b, d, c]));
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); geo.setIndex(idx); geo.computeVertexNormals();
+  return geo;
+}
+/** Thin bands that wrap the outside of the U (proud of the shell by a few cm). */
+function ladleBands(zs, half, radius) {
+  const geos = zs.map(z => {
+    const geo = ladleSurface(ladleProfile(radius), true), pos = geo.attributes.position;
+    for (let k = 0; k < pos.count; k++) pos.setZ(k, z + (k % 2 ? half : -half));
+    return geo;
+  });
+  const merged = mergeGeometries(geos); geos.forEach(geo => geo.dispose());
+  return merged;
+}
+
+// Interior skin: clean white panels with a bold coral centre band and cobalt/cyan end bands.
+// uv.y spans (z + hd) * .2 = 0..4 over the length, so repeat.y = .25 maps the whole ramp once.
+function ladleInteriorTex() {
+  return canvasTex('ladle-in', 256, 1024, (g, W, H) => {
+    g.fillStyle = P.white; g.fillRect(0, 0, W, H);
+    g.fillStyle = 'rgba(127,143,176,.28)';
+    for (const x of [0, W / 2]) g.fillRect(x, 0, 3, H);
+    for (let y = 0; y < H; y += H / 8) g.fillRect(0, y, W, 2);
+    const band = (f0, f1, c) => { g.fillStyle = c; g.fillRect(0, f0 * H, W, (f1 - f0) * H); };
+    band(0.425, 0.575, P.coral);
+    band(0.405, 0.415, P.yellow); band(0.585, 0.595, P.yellow);
+    band(0.455, 0.462, P.white); band(0.538, 0.545, P.white);
+    for (const f of [0.1, 0.86]) { band(f, f + 0.035, P.cobalt); band(f + 0.045, f + 0.053, P.cyan); band(f - 0.018, f - 0.01, P.cyan); }
+  }, { repeat: [1, 0.25] });
+}
+function ladleEndTex() {
+  return canvasTex('ladle-end', 512, 512, (g, S) => {
+    g.fillStyle = P.white; g.fillRect(0, 0, S, S);
+    diagStripes(g, S, [
+      { at: 120, width: 110, color: P.coral },
+      { at: 226, width: 40, color: P.yellow },
+      { at: 290, width: 24, color: P.cobalt },
+      { at: 330, width: 10, color: P.ink },
+    ]);
+  });
+}
+
+let ladleInterior, ladleEndMat;
+function buildLadle(def) {
+  const g = new THREE.Group(), hw = LADLE_W / 2, hd = LADLE_D / 2;
+  const inner = ladleProfile(), outer = ladleProfile(LADLE_R + .18);
+  ladleInterior ??= toon(0xffffff, { map: ladleInteriorTex(), grime: 0.05 });
+  ladleEndMat ??= toon(0xffffff, { map: ladleEndTex(), grime: 0.04 });
+  const skin = add(g, ladleSurface(inner), ladleInterior, 0, 0, 0);
+  skin.name = 'Ladle smooth interior'; skin.userData.ladleInterior = true;
+  add(g, ladleSurface(outer, true), M.white, 0, 0, 0);
+  // Bold coral hoops with cobalt pinstripes wrap the white shell.
+  add(g, ladleBands([-7.2, 0, 7.2], .45, LADLE_R + .22), M.coral, 0, 0, 0);
+  add(g, ladleBands([-7.2 - .72, -7.2 + .72, -.72, .72, 7.2 - .72, 7.2 + .72], .07, LADLE_R + .21), M.cobalt, 0, 0, 0);
+  add(g, ladleEnd(inner, outer, -hd, false), ladleEndMat, 0, 0, 0);
+  add(g, ladleEnd(inner, outer, hd, true), ladleEndMat, 0, 0, 0);
+  // Coral rolled shoulders with cyan LED studs and a glowing rim strip outside the coping.
+  const studs = [];
+  for (const x of [-hw - .13, hw + .13]) {
+    const a = new THREE.Vector3(x, LADLE_LIP - .05, -hd), b = new THREE.Vector3(x, LADLE_LIP - .05, hd);
+    add(g, railSegmentGeometry(a, b, .18), M.coral, 0, 0, 0);
+    for (let k = 0; k < 12; k++) studs.push(new THREE.CylinderGeometry(.05, .05, .07, 6).translate(x, LADLE_LIP + .12, -hd + .7 + k * (LADLE_D - 1.4) / 11));
+    const sx = x + Math.sign(x) * .2;
+    addGlow(g, new THREE.BoxGeometry(.04, .07, LADLE_D - .3), P.cyan, sx, LADLE_LIP - .1, 0);
+    addGlow(g, new THREE.BoxGeometry(.04, .05, LADLE_D - .3), P.coral, sx, LADLE_LIP - .32, 0, 0, 0, 0, 1.5);
+  }
+  addGlow(g, mergeGeometries(studs), P.cyan, 0, 0, 0); studs.forEach(s => s.dispose());
+  grindTubes(g, def, M.chrome, .1);
+  // Flush entry decks sit on the existing flat floor; service ladders stay outside the skate surface.
+  for (const side of [-1, 1]) {
+    const z = side * (hd - .55), x = side * (hw + .24);
+    add(g, new THREE.BoxGeometry(3.8, .035, 1.1), M.slate, 0, .0175, z);
+    add(g, new THREE.BoxGeometry(3.8, .012, .12), M.yellow, 0, .041, z - side * .48);
+    for (const dz of [-.3, .3]) add(g, new THREE.CylinderGeometry(.045, .045, LADLE_LIP + .35, 8), M.slateD, x, (LADLE_LIP + .35) / 2, z + dz);
+    for (let k = 0; k < 11; k++) add(g, new THREE.CylinderGeometry(.035, .035, .6, 8), M.yellow, x, .18 + k * .32, z, Math.PI / 2);
+    // A small cantilevered maintenance landing on each end of the rolled rim.
+    add(g, new THREE.BoxGeometry(.6, .12, 1.1), M.slate, x + side * .24, LADLE_LIP - .06, z);
+  }
+  // Rear power pod + nozzle, flanked by two monument pylons with glowing tips.
+  const podZ = -hd - 1.15;
+  add(g, new THREE.BoxGeometry(3.2, .85, 1.9), M.white, 0, LADLE_LIP * .42, podZ);
+  add(g, new THREE.BoxGeometry(3.24, .2, 1.94), M.coral, 0, LADLE_LIP * .42 + .2, podZ);
+  add(g, new THREE.CylinderGeometry(.35, 1.05, 2.4, 8), M.cobalt, 0, LADLE_LIP * .38, -hd - 2.2, 0, 0, Math.PI / 2);
+  addGlow(g, new THREE.CylinderGeometry(.28, .28, .05, 12), P.cyan, -1.23, LADLE_LIP * .38, -hd - 2.2, 0, 0, Math.PI / 2);
+  for (const x of [-2.6, 2.6]) {
+    add(g, new THREE.BoxGeometry(.62, .5, .62), M.slateD, x, .25, podZ);
+    add(g, new THREE.BoxGeometry(.46, 5.6, .46), M.white, x, 3.3, podZ);
+    add(g, new THREE.BoxGeometry(.5, .5, .5), M.coral, x, 4.6, podZ);
+    add(g, new THREE.BoxGeometry(.5, .14, .5), M.yellow, x, 5.0, podZ);
+    addGlow(g, new THREE.BoxGeometry(.5, .4, .5), P.cyan, x, 6.3, podZ);
+  }
+  // Power-pod detail: rooftop HVAC + dish, chamfered pylon crowns, feed pipes into the shell.
+  const K = new Kit();
+  hvac(K, -.7, LADLE_LIP * .42 + .425, podZ, 0, P.cream);
+  dish(K, .95, LADLE_LIP * .42 + .425, podZ + .3, 0.6);
+  for (const x of [-2.6, 2.6]) {
+    K.add(chamferBox(.72, .34, .72, .16), { color: P.cobalt, at: [x, 5.82, podZ] });
+    K.add(tiers([[.16, .5], [.08, .9]], 8), { color: P.slateD, at: [x, 6.5, podZ] });
+  }
+  for (const [x, r] of [[-1.15, .14], [1.15, .14], [1.5, .1]]) {
+    K.add(sweep([[x, .55, podZ + .9], [x, .55, -hd - .1], [x * .8, 1.25, -hd + .05]], r, 10), { color: x > 1.3 ? P.yellow : P.slate });
+  }
+  for (const x of [-1.15, 1.15]) K.add(new THREE.CylinderGeometry(.2, .2, .1, 12).rotateX(Math.PI / 2), { color: P.coral, at: [x, .55, -hd - .5] });
+  kitDone(g, K);
+  signBoard(g, 1, 0, 3.6, hd + 2.6, 0, true);
+  return g;
+}
+
+// ---------- Cooling Pond: tiled sunken plaza bowl ----------
+export function kidneyE(u, v) {
+  const x = u / POND_W, z = v / POND_D;
+  return Math.min(Math.hypot((x - 0.37) / 0.34, (z - 0.48) / 0.42), Math.hypot((x - 0.64) / 0.33, (z - 0.52) / 0.40));
+}
+
+export function pondWall(v) { return 1.15 + 1.65 * Math.max(0, Math.min(1, v / POND_D)); }
+
+export function pondH(u, v) {
+  const e = kidneyE(u, v), inner = 0.52;
+  if (e > 1 || e <= inner) return 0;
+  const t = (e - inner) / (1 - inner), wall = pondWall(v);
+  return wall * (1 - Math.sqrt(Math.max(0, 1 - t * t)));
+}
+
+/** Smallest r along a ray from the piece center where kidneyE >= eTarget (first exit). */
+function rayKidney(a, eTarget) {
+  const cx = POND_W / 2, cz = POND_D / 2, dx = Math.cos(a), dz = Math.sin(a);
+  const eAt = r => kidneyE(cx + dx * r, cz + dz * r);
+  const maxR = Math.hypot(POND_W, POND_D);
+  let hi = 0.04;
+  while (hi < maxR && eAt(hi) < eTarget) hi *= 1.5;
+  let lo = hi / 1.5;
+  for (let i = 0; i < 24; i++) {
+    const mid = (lo + hi) / 2;
+    if (eAt(mid) < eTarget) lo = mid; else hi = mid;
+  }
+  const r = (lo + hi) / 2;
+  return [cx + dx * r, cz + dz * r];
+}
+
+function pondRim(n = 48) {
+  return Array.from({ length: n + 1 }, (_, k) => {
+    const [u, v] = rayKidney(k / n * Math.PI * 2, 1);
+    return [u, v, pondWall(v)];
+  });
+}
+
+const TILE_M = 0.6, WALL_TEX_M = 16 * TILE_M, PAVER_TEX_M = 2.4;
+function tileGrid(g, x0, y0, cols, rows, size, colorAt, grout = '#eefaff', gw = 3) {
+  for (let r = 0; r < rows; r++) for (let c = 0; c < cols; c++) {
+    const x = x0 + c * size, y = y0 + r * size;
+    g.fillStyle = grout; g.fillRect(x, y, size, size);
+    g.fillStyle = colorAt(c, r); g.fillRect(x + gw / 2, y + gw / 2, size - gw, size - gw);
+    g.fillStyle = 'rgba(255,255,255,.22)'; g.fillRect(x + gw / 2 + 3, y + gw / 2 + 3, size - gw - 6, 4);
+  }
+}
+// Wall: rim at canvas top (cobalt waterline mosaic), sky-blue fading to turquoise down the wall.
+function pondWallTex() {
+  return canvasTex('pond-wall', 256, 1024, (g, W, H) => {
+    const r = rng(41), cell = H / 16;
+    const sky = new THREE.Color('#6fd6ff'), deep = new THREE.Color('#29c3cf');
+    tileGrid(g, 0, 0, 4, 16, cell, (c, row) => {
+      const col = sky.clone().lerp(deep, Math.min(1, row / 7));
+      if (r() < 0.07) col.set(P.turq);
+      return col.offsetHSL(0, 0, (r() - 0.5) * 0.06).getStyle();
+    });
+    // waterline course directly under the coping
+    tileGrid(g, 0, 0, 16, 2, 16, () => (r() < 0.2 ? '#4f86ff' : P.cobalt), '#eefaff', 2);
+    g.fillStyle = P.white; g.fillRect(0, 32, W, 5);
+    g.fillStyle = P.yellow; g.fillRect(0, 37, W, 3);
+  });
+}
+function pondFloorTex() {
+  return canvasTex('pond-floor', 256, 256, (g) => {
+    const r = rng(77);
+    tileGrid(g, 0, 0, 4, 4, 64, () => shade(r() < 0.12 ? P.turq : '#2ec9d6', (r() - 0.5) * 0.06));
+  });
+}
+function pondDeckTex() {
+  return canvasTex('pond-deck', 256, 256, (g) => {
+    const r = rng(9);
+    tileGrid(g, 0, 0, 2, 2, 128, () => shade(P.white, (r() - 0.5) * 0.04), P.slate, 4);
+  });
+}
+
+/** Polar bowl: each ring is a lerp of first-hit inner/rim samples so the lip is the coping.
+ *  Three meshes: flat floor (planar tile UVs), wall (along-surface tile UVs), outer deck. */
+function pondBowlMesh(mats, nAng = 72, nRad = 10) {
+  const INNER = 0.52, hw = POND_W / 2, hd = POND_D / 2, cx = POND_W / 2, cz = POND_D / 2;
+  const inner = [], rim = [];
+  for (let j = 0; j <= nAng; j++) {
+    const a = j / nAng * Math.PI * 2;
+    inner.push(rayKidney(a, INNER));
+    rim.push(rayKidney(a, 1));
+  }
+  const ring = (j, i) => {
+    const t = i / nRad;
+    const u = inner[j][0] + (rim[j][0] - inner[j][0]) * t;
+    const v = inner[j][1] + (rim[j][1] - inner[j][1]) * t;
+    if (t <= 0) return [u, v, 0.04];
+    if (t >= 1) return [u, v, pondWall(v)];
+    const e = Math.min(1, kidneyE(u, v));
+    if (e <= INNER) return [u, v, 0.04];
+    const te = (e - INNER) / (1 - INNER);
+    return [u, v, pondWall(v) * (1 - Math.sqrt(Math.max(0, 1 - te * te)))];
+  };
+  const G = [];
+  for (let j = 0; j <= nAng; j++) {
+    const row = [];
+    for (let i = 0; i <= nRad; i++) { const [u, v, y] = ring(j, i); row.push([u - hw, i === 0 ? 0.04 : y, v - hd]); }
+    G.push(row);
+  }
+  let perim = 0;
+  for (let j = 0; j < nAng; j++) perim += Math.hypot(rim[j + 1][0] - rim[j][0], rim[j + 1][1] - rim[j][1]);
+  const NA = Math.max(4, Math.round(perim / (4 * TILE_M)));
+  const ND = Math.max(4, Math.round(perim / PAVER_TEX_M));
+
+  const pos = [], uv = [], idx = [], col = nRad + 1;
+  // floor fan
+  let fcu = 0, fcv = 0;
+  for (let j = 0; j < nAng; j++) { fcu += inner[j][0]; fcv += inner[j][1]; }
+  fcu /= nAng; fcv /= nAng;
+  const F = 4 * TILE_M;
+  pos.push(fcu - hw, 0.04, fcv - hd); uv.push(fcu / F, fcv / F);
+  for (let j = 0; j <= nAng; j++) { const p = G[j][0]; pos.push(...p); uv.push((p[0] + hw) / F, (p[2] + hd) / F); }
+  for (let j = 0; j < nAng; j++) idx.push(0, 1 + j + 1, 1 + j);
+  const floorCount = idx.length;
+  // walls, UVs measured along the surface down from the rim so tiles never smear
+  const w0 = pos.length / 3;
+  for (let j = 0; j <= nAng; j++) {
+    const d = new Array(col).fill(0);
+    for (let i = nRad - 1; i >= 0; i--) {
+      const a = G[j][i], b = G[j][i + 1];
+      d[i] = d[i + 1] + Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]);
+    }
+    for (let i = 0; i <= nRad; i++) { pos.push(...G[j][i]); uv.push(j / nAng * NA, 1 - d[i] / WALL_TEX_M); }
+  }
+  for (let j = 0; j < nAng; j++) for (let i = 0; i < nRad; i++) {
+    const a = w0 + j * col + i, b = a + 1, c = w0 + (j + 1) * col + i, d = c + 1;
+    idx.push(a, b, c, b, d, c);
+  }
+  const wallCount = idx.length - floorCount;
+  // outer deck + skirt
+  const DECK = 1.15, deck0 = pos.length / 3;
+  for (let j = 0; j <= nAng; j++) {
+    const [u, v] = rim[j], wall = pondWall(v);
+    const ox = u - cx, oz = v - cz, ol = Math.hypot(ox, oz) || 1;
+    const dx = ox / ol * DECK, dz = oz / ol * DECK, su = j / nAng * ND;
+    pos.push(u - hw, wall, v - hd, u + dx - hw, wall, v + dz - hd, u + dx - hw, 0.05, v + dz - hd);
+    uv.push(su, 0, su, DECK / PAVER_TEX_M, su, (DECK + wall - 0.05) / PAVER_TEX_M);
+  }
+  for (let j = 0; j < nAng; j++) {
+    const a = deck0 + j * 3, b = a + 3;
+    idx.push(a, a + 1, b, a + 1, b + 1, b, a + 1, a + 2, b + 1, a + 2, b + 2, b + 1);
+  }
+  // Fix winding once (from the floor centre normal), then split into one mesh per material:
+  // piece batching (geometry.js batchMeshes) only keeps single-material meshes.
+  const probe = new THREE.BufferGeometry();
+  probe.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  probe.setIndex(idx.slice(0, floorCount)); probe.computeVertexNormals();
+  if (probe.attributes.normal.getY(0) < 0) {
+    for (let i = 0; i < idx.length; i += 3) { const t = idx[i]; idx[i] = idx[i + 1]; idx[i + 1] = t; }
+  }
+  probe.dispose();
+  const parts = [[0, floorCount], [floorCount, floorCount + wallCount], [floorCount + wallCount, idx.length]];
+  const meshes = parts.map(([a, b], k) => {
+    const geo = new THREE.BufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    geo.setIndex(idx.slice(a, b)); geo.computeVertexNormals();
+    const m = new THREE.Mesh(geo, mats[k]); m.castShadow = true; m.receiveShadow = true;
+    return m;
+  });
+  return { meshes, center: [fcu - hw, fcv - hd] };
+}
+
+let pondMats, decalMats;
+function pondMaterials() {
+  pondMats ??= [
+    toon(0xffffff, { map: pondFloorTex(), grime: 0.04, side: THREE.DoubleSide }),
+    toon(0xffffff, { map: pondWallTex(), grime: 0.04, side: THREE.DoubleSide }),
+    toon(0xffffff, { map: pondDeckTex(), grime: 0.06, side: THREE.DoubleSide }),
+  ];
+  return pondMats;
+}
+/** Flat painted floor graphics; polygon offset keeps them crisp on the tiles. */
+function decalMat(color) {
+  decalMats ??= new Map();
+  if (!decalMats.has(color)) {
+    const m = toon(color, { noCache: true, grime: 0 });
+    m.polygonOffset = true; m.polygonOffsetFactor = -2; m.polygonOffsetUnits = -2;
+    decalMats.set(color, m);
+  }
+  return decalMats.get(color);
+}
+
+// ---------- Crusher Row: stacked retro-futuristic street pods ----------
+export function crushH(u, v) {
+  let h = 0;
+  for (const c of CARS) if (u >= c.u0 && u <= c.u1 && v >= c.v0 && v <= c.v1) h = Math.max(h, c.h);
+  return h;
+}
+
+function podMaterial(color) {
+  const tex = canvasTex(`pod:${color}`, 256, 256, (g, S) => {
+    g.fillStyle = color; g.fillRect(0, 0, S, S);
+    g.fillStyle = shade(color, 0.12); g.fillRect(0, 0, S, 22);
+    g.fillStyle = P.slateD; g.fillRect(0, S - 34, S, 34);
+    g.fillStyle = P.ink; g.fillRect(0, S - 40, S, 6);
+    g.fillStyle = P.white; g.fillRect(0, S * 0.6, S, 22);
+    // rounded porthole window with cyan glare
+    const x = 26, y = 44, w = S - 52, h = 78, r = 30;
+    g.fillStyle = P.ink;
+    g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+    g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); g.fill();
+    g.save(); g.clip();
+    g.fillStyle = 'rgba(24,216,255,.75)';
+    for (const ox of [40, 70]) { g.beginPath(); g.moveTo(x + ox, y); g.lineTo(x + ox + 22, y); g.lineTo(x + ox - 18, y + h); g.lineTo(x + ox - 40, y + h); g.fill(); }
+    g.restore();
+    g.fillStyle = P.ink;
+    for (let k = 0; k < 5; k++) g.fillRect(36 + k * 16, S * 0.6 + 40, 8, 26);
+    g.fillStyle = P.yellow; g.beginPath(); g.arc(S - 52, S * 0.6 + 54, 12, 0, Math.PI * 2); g.fill();
+  }, { wrap: false });
+  return toon(0xffffff, { map: tex, grime: 0.05 });
+}
+const POD_COLORS = [[P.coral], [P.yellow], [P.cobalt, P.cyan], [P.violet, P.turq], [P.tang, P.lime]];
+
+function rotBox(u, v, cx, cz, w, d, ang, h) {
+  const du = u - cx, dv = v - cz, c = Math.cos(-ang), s = Math.sin(-ang);
+  const lu = du * c - dv * s, lv = du * s + dv * c;
+  return Math.abs(lu) < w / 2 && Math.abs(lv) < d / 2 ? h : 0;
+}
+
+// ---------- The Spur: cyber-transit guideway ----------
+const kickLen = 2 * CELL;
+const spurKick = v => 1.35 * Math.pow(Math.max(0, Math.min(kickLen, v - (SPUR_D - kickLen))) / kickLen, 1.7);
+
+export function spurH(u, v) {
+  const ramp = u > 6.2 && u < SPUR_W - 0.15 && v < 7.5 ? Math.min(CAR_Y, v / 7.5 * CAR_Y) : 0;
+  const kick = u > 0.4 && u < 5.4 ? spurKick(v) : 0;
+  return Math.max(ramp, kick,
+    rotBox(u, v, 8.4, 11.2, 2.3, 8.2, 0.28, CAR_Y),
+    rotBox(u, v, 9.6, 15.4, 2.3, 7.4, -0.22, CAR_Y));
+}
+
+function roofEdges(cx, cz, w, d, ang, y) {
+  const c = Math.cos(ang), s = Math.sin(ang);
+  const pt = (lu, lv) => [cx + lu * c - lv * s, cz + lu * s + lv * c, y];
+  return [
+    path([pt(-w / 2, -d / 2), pt(-w / 2, d / 2)], 'ledge'),
+    path([pt(w / 2, -d / 2), pt(w / 2, d / 2)], 'ledge'),
+  ];
+}
+
+function trackPts(u) {
+  const n = 19, pts = [];
+  for (let k = 0; k < n; k++) pts.push([u, k * (SPUR_D - kickLen) / (n - 1), TRACK_Y]);
+  return pts;
+}
+
+/** Transit-car livery as horizontal bands so it reads on every box face. */
+function liveryMaterial(main, accent) {
+  const tex = canvasTex(`livery:${main}:${accent}`, 512, 256, (g, W, H) => {
+    const band = (f0, f1, c) => { g.fillStyle = c; g.fillRect(0, H * (1 - f1), W, H * (f1 - f0)); };
+    band(0, 1, P.white);
+    band(0, 0.1, P.slateD);
+    band(0.1, 0.13, P.ink);
+    band(0.3, 0.44, main);
+    band(0.44, 0.47, accent);
+    // window strip with mullions + glare
+    band(0.5, 0.78, P.ink);
+    g.save(); g.beginPath(); g.rect(0, H * 0.22, W, H * 0.28); g.clip();
+    g.fillStyle = 'rgba(24,216,255,.7)';
+    for (let x = 0; x < W; x += 128) { g.beginPath(); g.moveTo(x + 30, H * 0.22); g.lineTo(x + 58, H * 0.22); g.lineTo(x + 26, H * 0.5); g.lineTo(x - 2, H * 0.5); g.fill(); }
+    g.restore();
+    g.fillStyle = P.white; for (let x = 0; x < W; x += 64) g.fillRect(x, H * 0.22, 6, H * 0.28);
+    band(0.82, 0.86, main);
+    band(0.86, 0.88, accent);
+    // speed chevrons in the lower white field
+    g.fillStyle = main;
+    for (let x = 24; x < W; x += 170) {
+      g.beginPath(); g.moveTo(x, H * 0.75); g.lineTo(x + 26, H * 0.75); g.lineTo(x + 46, H * 0.8); g.lineTo(x + 26, H * 0.85); g.lineTo(x, H * 0.85); g.lineTo(x + 20, H * 0.8); g.fill();
+    }
+  }, { wrap: false });
+  return toon(0xffffff, { map: tex, grime: 0.04 });
+}
+
+export const LANDMARK_PIECES = {
+  starterSpot: {
+    name: 'Dock Manual', fw: 2, fd: 3, category: 'skate', static: true,
+    blurb: 'Low pad and a tiny ledge — the first line off spawn.',
+    height: (u, v) => u >= 2 * CELL - 0.55 ? 0.55 : 0.32,
+    grind: [
+      path([[0.08, 0.08, 0.32], [2 * CELL - 0.62, 0.08, 0.32], [2 * CELL - 0.62, 3 * CELL - 0.08, 0.32], [0.08, 3 * CELL - 0.08, 0.32], [0.08, 0.08, 0.32]]),
+      path([[2 * CELL - 0.08, 0.08, 0.55], [2 * CELL - 0.08, 3 * CELL - 0.08, 0.55]]),
+    ],
+    build() {
+      const g = new THREE.Group(), def = LANDMARK_PIECES.starterSpot;
+      add(g, new THREE.BoxGeometry(2 * CELL - 0.55, 0.32, 3 * CELL), M.concrete, -0.275, 0.16, 0);
+      add(g, new THREE.BoxGeometry(0.55, 0.55, 3 * CELL), M.cream, CELL - 0.275, 0.275, 0);
+      add(g, new THREE.BoxGeometry(0.57, 0.1, 3 * CELL + 0.02), M.cyan, CELL - 0.275, 0.12, 0);
+      grindTubes(g, def, M.yellow, 0.04);
+      // Pad trim: tread-plate nosing on the low pad front, glowing kick strip, end bollards.
+      const K = new Kit();
+      K.add(new THREE.BoxGeometry(2 * CELL - 0.6, 0.05, 0.3), { color: P.cream, trim: 'tread', scale: .5, at: [-0.3, 0.3, -1.5 * CELL + 0.16] });
+      K.add(new THREE.BoxGeometry(0.05, 0.06, 3 * CELL - 0.4), { color: P.cyan, glow: 1.5, at: [CELL - 0.58, 0.42, 0] });
+      for (const z of [-1.5 * CELL - .35, 1.5 * CELL + .35]) {
+        K.add(chamferBox(.26, .8, .26, .07), { color: P.yellow, at: [CELL - .27, .4, z] });
+        K.add(new THREE.BoxGeometry(.27, .08, .27), { color: P.ink, at: [CELL - .27, .62, z] });
+      }
+      kitDone(g, K);
+      signBoard(g, 0, 0, 2.15, -3.4);
+      return g;
+    },
+  },
+  ladle: {
+    name: 'The Ladle', fw: 6, fd: 10, category: 'skate', static: true, vert: true, wallride: true,
+    blurb: 'Cracked steel half-pipe. Vert walls, coping on both lips.',
+    height: (u, v) => ladleH(u, v),
+    grind: [
+      path([[0.1, 0.2, LADLE_LIP], [0.1, LADLE_D - 0.2, LADLE_LIP]], 'coping'),
+      path([[LADLE_W - 0.1, 0.2, LADLE_LIP], [LADLE_W - 0.1, LADLE_D - 0.2, LADLE_LIP]], 'coping'),
+    ],
+    build() { return buildLadle(this); },
+  },
+  coolingPond: {
+    name: 'Cooling Pond', fw: 10, fd: 8, category: 'skate', static: true, vert: true,
+    blurb: 'Drained kidney bowl. Shallow to deep, coping all around, a pipe over the deep end.',
+    height: (u, v) => pondH(u, v),
+    grind: [
+      path(pondRim(), 'coping'),
+      path([[POND_W * 0.22, POND_D * 0.72, 2.15], [POND_W * 0.5, POND_D * 0.72, 3.45], [POND_W * 0.78, POND_D * 0.72, 2.15]], 'pipe'),
+    ],
+    build() {
+      const g = new THREE.Group(), def = LANDMARK_PIECES.coolingPond;
+      const { meshes, center } = pondBowlMesh(pondMaterials());
+      for (const m of meshes) g.add(m);
+      // Painted target on the flat floor (bowl floor sits at y = 0.04).
+      const ring = add(g, new THREE.RingGeometry(1.25, 1.6, 48), decalMat(P.yellow), center[0], 0.042, center[1], -Math.PI / 2);
+      const dot = add(g, new THREE.CircleGeometry(0.55, 32), decalMat(P.coral), center[0], 0.042, center[1], -Math.PI / 2);
+      for (const m of [ring, dot]) { m.castShadow = false; m.userData.noOutline = true; }
+      grindTubes(g, { ...def, grind: [def.grind[0]] }, M.yellow, 0.08);
+      grindTubes(g, { ...def, grind: [def.grind[1]] }, M.coral, 0.09);
+      signBoard(g, 2, 0, 2.4, -POND_D / 2 - 1.6);
+      add(g, new THREE.BoxGeometry(1.1, 0.18, 0.4), M.white, POND_W / 2 - 1.2, 0.1, -POND_D / 2 + 0.6);
+      add(g, new THREE.BoxGeometry(1.12, 0.05, 0.42), M.cobalt, POND_W / 2 - 1.2, 0.03, -POND_D / 2 + 0.6);
+      // Corner planters with puffy cel shrubs, a pump-house kiosk with roof HVAC, and lamp masts.
+      const K = new Kit();
+      for (const [x, z] of [[-POND_W / 2 + .7, -POND_D / 2 + .7], [POND_W / 2 - .7, POND_D / 2 - .7]]) {
+        K.add(chamferBox(1.0, .5, 1.0, .18), { color: P.white, at: [x, .25, z] });
+        K.add(new THREE.BoxGeometry(1.04, .1, 1.04), { color: P.turq, at: [x, .45, z] });
+        const leaf = nextInkId();
+        for (const [dx, dy, dz, r] of [[0, .78, 0, .42], [.22, .7, .18, .3], [-.2, .68, -.16, .3], [.05, 1.02, -.05, .26]]) {
+          K.add(new THREE.IcosahedronGeometry(r, 1), { color: dy > .9 ? '#8fe07a' : '#4cc46a', ink: leaf, at: [x + dx, dy, z + dz] });
+        }
+      }
+      const kx = -POND_W / 2 + .75, kz = POND_D / 2 - .85;
+      K.add(chamferBox(1.2, 1.9, 1.3, .2), { color: P.turq, at: [kx, .95, kz] });
+      K.add(new THREE.BoxGeometry(.9, 1.3, .04), { color: '#eef1f8', trim: 'shutter', scale: .5, at: [kx, .75, kz - .67] });
+      K.add(new THREE.BoxGeometry(1.5, .12, 1.6), { color: P.white, at: [kx, 1.96, kz] });
+      K.add(new THREE.BoxGeometry(1.5, .06, .3), { color: P.yellow, at: [kx, 1.88, kz - .82] });
+      hvac(K, kx, 2.02, kz, Math.PI / 2, P.cream);
+      for (const [x, z] of [[POND_W / 2 - .45, -POND_D / 2 + .45], [-POND_W / 2 + .45, -POND_D / 2 + .45]]) {
+        K.add(new THREE.CylinderGeometry(.07, .1, 4.2, 8), { color: P.white, at: [x, 2.1, z] });
+        K.add(new THREE.BoxGeometry(.9, .14, .3), { color: P.slateD, at: [x + Math.sign(-x) * .35, 4.2, z] });
+        K.add(new THREE.BoxGeometry(.7, .05, .22), { color: P.cyan, glow: 1.5, at: [x + Math.sign(-x) * .4, 4.11, z] });
+      }
+      kitDone(g, K);
+      return g;
+    },
+  },
+  crusherRow: {
+    name: 'Crusher Row', fw: 8, fd: 10, category: 'skate', static: true, yields: 'scrap',
+    blurb: 'Cubed cars for manuals, a fallen crane boom for a long slope grind.',
+    height: (u, v) => crushH(u, v),
+    grind: [path([[BOOM.u0, BOOM.v0, BOOM.y0], [BOOM.u1, BOOM.v1, BOOM.y1]], 'rail')],
+    build() {
+      const g = new THREE.Group(), def = LANDMARK_PIECES.crusherRow, K = new Kit();
+      CARS.forEach((c, i) => {
+        const w = c.u1 - c.u0, d = c.v1 - c.v0, x = c.u0 + w / 2 - CRUSH_W / 2, z = c.v0 + d / 2 - CRUSH_D / 2;
+        const cols = POD_COLORS[i % POD_COLORS.length], cap = 0.06, body = c.h - cap;
+        const layers = cols.length > 1 ? [body * 0.55, body * 0.45] : [body];
+        let y = 0;
+        layers.forEach((lh, k) => { add(g, new THREE.BoxGeometry(w, lh, d), podMaterial(cols[k]), x, y + lh / 2, z); y += lh; });
+        // White roof cap: its top is exactly crushH() so manuals stay flush.
+        add(g, new THREE.BoxGeometry(w, cap, d), M.white, x, c.h - cap / 2, z);
+        add(g, new THREE.BoxGeometry(w * 0.7, 0.012, 0.1), M.lime, x, c.h + 0.006, z);
+        // Crushed-pod detail on the vertical faces only (tops stay flush manual pads).
+        const t = Math.min(0.18, c.h * 0.3);
+        K.add(new THREE.BoxGeometry(w * 0.9, t, 0.14), { color: P.ink, at: [x, t / 2 + 0.03, z - d / 2 - 0.05] });
+        K.add(new THREE.BoxGeometry(w * 0.9, t, 0.14), { color: P.ink, at: [x, t / 2 + 0.03, z + d / 2 + 0.05] });
+        for (const s of [-1, 1]) {
+          K.add(new THREE.BoxGeometry(0.18, Math.min(0.12, c.h * .2), 0.04), { color: '#fff3c0', glow: 1.5, at: [x + s * w * 0.32, Math.min(c.h - .1, .3), z - d / 2 - 0.13] });
+          for (const dz of [-d * .3, d * .3]) K.add(new THREE.CylinderGeometry(.26, .26, .12, 14).rotateZ(Math.PI / 2), { color: P.slateD, at: [x + s * (w / 2 + .03), .24, z + dz] });
+        }
+      });
+      const A = localPt(def, BOOM.u0, BOOM.v0, BOOM.y0), B = localPt(def, BOOM.u1, BOOM.v1, BOOM.y1);
+      const boom = new THREE.Mesh(railSegmentGeometry(A, B, 0.16), M.tang);
+      boom.castShadow = true; g.add(boom);
+      grindTubes(g, def, M.yellow, 0.08);
+      // Yellow hazard sleeves along the painted boom.
+      const sleeves = [], at = t => A.clone().lerp(B, t);
+      for (let k = 0; k < 9; k++) { const t = 0.06 + k * 0.11; sleeves.push(railSegmentGeometry(at(t), at(t + 0.035), 0.175)); }
+      const sl = new THREE.Mesh(mergeGeometries(sleeves), M.yellow); sleeves.forEach(s => s.dispose());
+      sl.castShadow = true; g.add(sl);
+      for (const t of [0.15, 0.5, 0.85]) {
+        const x = A.x + (B.x - A.x) * t, y = A.y + (B.y - A.y) * t, z = A.z + (B.z - A.z) * t;
+        add(g, new THREE.BoxGeometry(0.7, 0.08, 0.18), M.cobalt, x, y + 0.12, z);
+      }
+      addGlow(g, new THREE.SphereGeometry(0.14, 10, 6), P.coral, B.x, B.y + 0.12, B.z);
+      // Fallen crane's cab: the boom rests across its roof near the high end.
+      const C = A.clone().lerp(B, 0.82), dir = B.clone().sub(A), yaw = Math.atan2(dir.x, dir.z);
+      K.add(chamferBox(1.5, 1.9, 1.7, .25), { color: P.tang, at: [C.x, .95, C.z], rot: [0, yaw, 0] });
+      K.add(new THREE.BoxGeometry(1.2, .55, .05).translate(0, 0, -.86), { color: P.cyan, trim: 'glass', scale: .5, at: [C.x, 1.3, C.z], rot: [0, yaw, 0] });
+      K.add(new THREE.BoxGeometry(1.56, .16, 1.76), { color: P.ink, at: [C.x, .08, C.z], rot: [0, yaw, 0] });
+      K.add(new THREE.BoxGeometry(1.6, .14, 1.8), { color: P.yellow, at: [C.x, 1.84, C.z], rot: [0, yaw, 0] });
+      kitDone(g, K);
+      signBoard(g, 3, -CRUSH_W / 2 + 3.2, 2.8, -CRUSH_D / 2 - 0.4);
+      return g;
+    },
+  },
+  theSpur: {
+    name: 'The Spur', fw: 6, fd: 18, category: 'skate', static: true,
+    blurb: 'Derailed boxcars, double tracks, and a bumper kicker at the stop.',
+    height: (u, v) => spurH(u, v),
+    grind: [
+      path(trackPts(1.35), 'rail'), path(trackPts(3.55), 'rail'),
+      ...roofEdges(8.4, 11.2, 2.3, 8.2, 0.28, CAR_Y),
+      ...roofEdges(9.6, 15.4, 2.3, 7.4, -0.22, CAR_Y),
+      path([[0.2, SPUR_D - 0.05, 1.35], [5.2, SPUR_D - 0.05, 1.35]], 'coping'),
+    ],
+    build() {
+      const g = new THREE.Group(), def = LANDMARK_PIECES.theSpur, K = new Kit();
+      const ties = [];
+      for (let k = 0; k < 34; k++) {
+        const z = -SPUR_D / 2 + 0.4 + k * (SPUR_D - kickLen - 0.6) / 33;
+        ties.push(new THREE.BoxGeometry(4.6, 0.12, 0.22).translate(-SPUR_W / 2 + 2.45, 0.06, z));
+      }
+      const tie = new THREE.Mesh(mergeGeometries(ties), M.white); ties.forEach(x => x.dispose());
+      tie.castShadow = tie.receiveShadow = true; g.add(tie);
+      // Slate guideway beams carry each rail; a cyan maglev strip runs between them.
+      const trackLen = SPUR_D - kickLen, trackZ = -SPUR_D / 2 + trackLen / 2;
+      for (const u of [1.35, 3.55]) add(g, new THREE.BoxGeometry(0.16, 0.19, trackLen), M.slateD, u - SPUR_W / 2, 0.095, trackZ);
+      addGlow(g, new THREE.BoxGeometry(0.14, 0.02, trackLen - 0.2), P.cyan, 2.45 - SPUR_W / 2, 0.13, trackZ);
+      grindTubes(g, { ...def, grind: def.grind.slice(0, 2) }, M.chrome, 0.07);
+      const car = (cx, cz, ang, mat) => {
+        const x = cx - SPUR_W / 2, z = cz - SPUR_D / 2;
+        const m = add(g, new THREE.BoxGeometry(2.3, CAR_Y, 8), mat, x, CAR_Y / 2, z, 0, ang, 0);
+        add(g, new THREE.BoxGeometry(2.4, 0.08, 8.1), M.white, x, CAR_Y + 0.02, z, 0, ang, 0);
+        addGlow(g, new THREE.BoxGeometry(2.34, 0.06, 8.04), P.cyan, x, 0.36, z, 0, ang, 0);
+        // Bogies, end ladders and a sliding-door rail on the car body (vertical faces only).
+        const rot = [0, ang, 0];
+        for (const dz of [-2.8, 2.8]) K.add(new THREE.BoxGeometry(2.0, .3, 1.4).translate(0, 0, dz), { color: P.slateD, at: [x, .15, z], rot });
+        for (const s of [-1, 1]) {
+          const ld = nextInkId();
+          for (const dx of [-.3, .3]) K.add(new THREE.BoxGeometry(.06, 2.6, .06).translate(dx, 0, s * 4.06), { color: P.yellow, ink: ld, at: [x, 1.6, z], rot });
+          for (let k = 0; k < 6; k++) K.add(new THREE.BoxGeometry(.6, .05, .05).translate(0, -1.1 + k * .42, s * 4.06), { color: P.yellow, ink: ld, at: [x, 1.6, z], rot });
+          K.add(new THREE.BoxGeometry(.05, .1, 3.2).translate(s * 1.18, 0, 0), { color: P.ink, at: [x, 2.55, z], rot });
+        }
+        return m;
+      };
+      car(8.4, 11.2, 0.28, liveryMaterial(P.coral, P.yellow));
+      car(9.6, 15.4, -0.22, liveryMaterial(P.cobalt, P.cyan));
+      const ramp = heightField(SPUR_W - 6.2, 7.5, (u, v) => Math.min(CAR_Y, v / 7.5 * CAR_Y), 4, 8, M.cream);
+      ramp.position.set(3.1, 0, -SPUR_D / 2 + 3.75); g.add(ramp);
+      const kick = heightField(5, kickLen, (u, v) => 1.35 * Math.pow(Math.min(1, v / kickLen), 1.7), 4, 8, M.coral);
+      kick.position.set(-SPUR_W / 2 + 2.7, 0, SPUR_D / 2 - kickLen / 2); g.add(kick);
+      grindTubes(g, { ...def, grind: def.grind.slice(2) }, M.chrome, 0.06);
+      signBoard(g, 4, -1.4, 4.2, 1.2);
+      for (const x of [-SPUR_W / 2 + 0.4, -SPUR_W / 2 + 5]) {
+        add(g, new THREE.BoxGeometry(0.35, 1.6, 0.35), M.yellow, x, 0.8, SPUR_D / 2 - 0.3);
+        addGlow(g, new THREE.BoxGeometry(0.36, 0.12, 0.36), P.coral, x, 1.66, SPUR_D / 2 - 0.3);
+      }
+      // Signal gantry spanning both tracks: I-section posts, a truss beam and lamp heads.
+      const gz = -SPUR_D / 2 + 1.2, gx0 = -SPUR_W / 2 + .12, gx1 = -SPUR_W / 2 + 4.85;
+      for (const x of [gx0, gx1]) {
+        K.add(chamferBox(.24, 4.6, .24, .06), { color: P.white, at: [x, 2.3, gz] });
+        K.add(new THREE.BoxGeometry(.4, .2, .4), { color: P.slateD, at: [x, .1, gz] });
+      }
+      K.add(new THREE.BoxGeometry(gx1 - gx0 + .3, .3, .36), { color: P.cobalt, at: [(gx0 + gx1) / 2, 4.55, gz] });
+      K.add(new THREE.BoxGeometry(gx1 - gx0 - .2, .1, .2), { color: P.cream, trim: 'grate', scale: .5, at: [(gx0 + gx1) / 2, 4.36, gz] });
+      for (const [u, col] of [[1.35, P.lime], [3.55, P.coral]]) {
+        K.add(chamferBox(.42, .8, .3, .1), { color: P.ink, at: [u - SPUR_W / 2, 4.0, gz] });
+        K.add(new THREE.CylinderGeometry(.11, .11, .05, 12).rotateX(Math.PI / 2), { color: col, glow: 2, at: [u - SPUR_W / 2, 4.15, gz - .17] });
+        K.add(new THREE.CylinderGeometry(.11, .11, .05, 12).rotateX(Math.PI / 2), { color: P.yellow, glow: 1, at: [u - SPUR_W / 2, 3.85, gz - .17] });
+      }
+      kitDone(g, K);
+      return g;
+    },
+  },
+};

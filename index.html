@@ -3,85 +3,147 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>GRINDWORKS — prototype</title>
+    <title>GRINDWORKS</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Bungee&family=Bungee+Shade&family=Rubik:wght@500;700;900&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@500;700;900&family=Stardos+Stencil:wght@700&family=Special+Elite&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
     <div id="app"></div>
 
     <div id="hud" class="hidden">
-      <div id="score-box" class="sticker">
-        <div class="label">SCORE</div>
-        <div id="score">0</div>
-        <div id="shipped"></div>
+      <div id="hud-left">
+        <div id="score-box" class="sticker">
+          <div class="label">SCORE</div>
+          <div id="score">0</div>
+          <div id="cred-row"><span class="label">CRED</span> <span id="cred">0</span><span id="cred-stamp" class="hidden"></span></div>
+          <div id="shipped"></div>
+        </div>
+        <button type="button" id="rush-widget" class="empty" title="Freight Rush"></button>
+        <div id="coach" class="hidden">
+          <div class="coach-card">
+            <span class="tape"></span>
+            <div id="coach-step"></div>
+            <div id="coach-line"></div>
+            <div id="coach-keys"></div>
+            <div id="coach-why"></div>
+            <button type="button" class="coach-skip" data-coach="skip">SKIP TUTORIAL</button>
+          </div>
+        </div>
       </div>
 
       <div id="mode-badge" class="sticker"></div>
       <div id="rec" class="sticker hidden"></div>
 
-      <div id="goals" class="panel">
-        <div class="panel-title">GOALS <span id="goals-count"></span></div>
-        <ul id="goal-list"></ul>
+      <div id="goals" class="panel contracts-panel">
+        <div class="panel-title">CONTRACTS <span id="goals-count"></span> <small class="collapse-hint">~ / RS</small></div>
+        <div id="panel-tabs">
+          <button type="button" data-tab="contracts" class="on">JOBS</button>
+          <button type="button" data-tab="bounties">BOUNTIES</button>
+        </div>
+        <div id="contract-list"></div>
+        <div id="bounty-list"></div>
+        <ul id="goal-list" class="sr-only"></ul>
+      </div>
+
+      <div id="unlock-banner" class="hidden">
+        <div id="unlock-banner-title">UNLOCKED</div>
+        <div id="unlock-banner-name"></div>
+        <div id="zone-stamp" class="hidden"></div>
+        <div id="unlock-banner-chips"></div>
+      </div>
+
+      <div id="recipe-book" class="hidden">
+        <button class="book-close" type="button">CLOSE</button>
+        <div id="recipe-book-body"></div>
+      </div>
+
+      <div id="skate-shop" class="hidden">
+        <button class="book-close" type="button">CLOSE</button>
+        <div id="skate-shop-body"></div>
       </div>
 
       <div id="combo">
         <div id="combo-names"></div>
         <div id="combo-score"></div>
+        <div id="special" class="hidden"><div id="special-fill"></div><span id="special-label">SPECIAL</span></div>
       </div>
       <div id="tally"></div>
       <div id="bag-wrap"><div class="label">BAG</div><div id="bag"></div></div>
       <div id="charge"><div id="charge-fill"></div><span>POP</span></div>
+      <div id="balance"><div class="zone a"></div><div class="zone b"></div><div class="mid"></div><div id="balance-needle"></div></div>
       <div id="speed"></div>
       <div id="hints"></div>
       <div id="toasts"></div>
 
       <div id="build-ui" class="hidden">
-        <div id="hotbar"></div>
-        <div id="piece-info" class="panel"></div>
+        <div id="build-bottom">
+          <div id="piece-info" class="panel"></div>
+          <div id="hotbar"></div>
+        </div>
         <div id="ghost-panel" class="panel">
-          <div class="panel-title">GHOST CREW</div>
+          <div class="panel-title">CREW</div>
+          <div class="panel-tabs" id="crew-tabs">
+            <button type="button" class="on" data-crew="ghosts">GHOSTS</button>
+            <button type="button" data-crew="factory">FACTORY</button>
+          </div>
+          <div id="factory-totals" class="factory-totals hidden"></div>
           <div id="ghost-list"></div>
+          <div id="factory-list" class="hidden"></div>
+          <div class="crew-hint">Pad: LT tab · D-pad pick/phase · X on/off · START find</div>
         </div>
       </div>
       <div id="tooltip" class="hidden"></div>
+      <div id="vhs-rewind" class="hidden" aria-hidden="true"><span class="vhs-label">◀◀ REWIND</span></div>
+      <div id="retake-modal" class="hidden" role="dialog" aria-label="Retake result"></div>
+      <div id="world-mark" class="hidden"><span class="wm-ring"></span><span class="wm-arrow"></span></div>
     </div>
 
     <div id="title">
       <div class="title-inner">
-        <div class="logo"><span>GRIND</span><span>WORKS</span></div>
+        <div class="poster">
+          <div class="logo"><span>GRIND</span><span>WORKS</span></div>
+        </div>
         <div class="tag">your best run becomes the machine</div>
+        <p class="premise">Abandoned factory. Trick energy feeds the gates. Finish contracts, unlock the yard, and record a Ghost that keeps the line running after you drop out.</p>
         <div class="cards">
           <div class="card c1">
             <h3>SKATE</h3>
             <p><b>W</b> push · <b>S</b> brake · <b>A/D</b> steer &amp; spin</p>
-            <p><b>SPACE</b> hold to crouch, release to ollie (longer = higher; steering is limited while crouched) · <b>J</b> flip · <b>K</b> grab (hold) · <b>L</b> grind · <b>SHIFT</b> manual</p>
-            <p>Hold a direction while tricking for variants</p>
-            <p><b>R</b> record a Ghost loop · <b>T</b> respawn</p>
+            <p><b>SPACE</b> hold crouch, release ollie · <b>J</b> flip · <b>K</b> grab · <b>L</b> grind · <b>SHIFT</b> tap manual</p>
+            <p>Balance: <b>A/D</b> on rails, <b>W/S</b> in manuals. Hold a direction for trick variants.</p>
+            <p><b>R</b> record Ghost · <b>T</b> respawn / retry · <b>Z</b> rewind (while recording) · <b>F</b> Freight Rush · <b>B</b> recipe book · <b>G</b> skate shop · <b>ESC</b> menu</p>
           </div>
           <div class="card c2">
-            <h3>BUILD</h3>
-            <p><b>TAB</b> switch modes anytime</p>
-            <p><b>1–7</b> pick piece · <b>R</b> rotate · <b>LMB</b> place (drag rails)</p>
-            <p><b>RMB / X</b> delete · <b>WASD</b> pan · <b>Q/E</b> turn · wheel zoom</p>
+            <h3>WALLS</h3>
+            <p>Hold <b>L</b> / pad <b>Y</b> while airborne, approaching a wall at an angle to <b>Wallride</b>.</p>
+            <p><b>SPACE</b> / pad <b>A</b> during the ride to <b>Wallie</b> off, or steer away to drop.</p>
+            <p>Approach a wall steeply and press <b>SPACE</b> / pad <b>A</b> for a <b>Wallplant</b>.</p>
+            <p>Vert landings auto-<b>Revert</b>. Tap <b>SHIFT</b> / pad <b>RT</b> just before another landing to revert, then tap again to start a manual.</p>
           </div>
           <div class="card c3">
+            <h3>BUILD</h3>
+            <p><b>TAB</b> skate / build. Contracts in the top-right unlock pieces and zones.</p>
+            <p><b>C</b> skate / factory · <b>1–9</b> pick · <b>V</b> snap (Smart / Grid / Free) · hold <b>ALT</b> freeform.</p>
+            <p><b>R</b> rotate 15° (<b>Shift+Wheel</b> fine) · <b>LMB</b> place (drag freeform rails) · <b>RMB / X</b> delete</p>
+            <p><b>WASD</b> pan · <b>Q/E</b> turn · <b>F</b> filter crate · <b>U / Ctrl+Z</b> undo · <b>B</b> recipes</p>
+          </div>
+          <div class="card c4">
             <h3>PAD</h3>
-            <p><b>A</b> hold/release ollie · <b>X</b> flip · <b>B</b> grab · <b>Y</b> grind · <b>RT</b> manual</p>
-            <p><b>START</b> record · <b>SELECT</b> build mode</p>
-            <p>Build: stick moves cursor · <b>A</b> place · <b>B</b> delete · <b>Y</b> rotate · <b>LB/RB</b> piece</p>
+            <p><b>A</b> ollie / wallie / plant · <b>X</b> flip · <b>B</b> grab · <b>Y</b> grind / wallride · <b>RT</b> manual / revert</p>
+            <p><b>START</b> record · <b>SELECT</b> build</p>
+            <p>Build: stick cursor · <b>A</b> place · <b>B</b> delete · <b>Y</b> rotate · <b>LB/RB</b> piece · <b>LS</b> category</p>
           </div>
         </div>
         <div class="loop-explainer">
-          <span class="chip ore">ORE</span> grind rails on the pink seam →
-          <span class="chip heat">HEAT</span> from grinding powers the
-          <span class="chip ingot">SMELTER</span> → skate it all to the
-          <span class="chip plate">SHIP LEDGE</span>. Then hit <b>R</b> and let a Ghost do it forever.
+          <span class="chip ore">ORE</span> grind the pink seam →
+          <span class="chip heat">HEAT</span> feeds the
+          <span class="chip ingot">SMELTER</span> → ship at the
+          <span class="chip plate">LEDGE</span>. Clear <b>CONTRACTS</b>, hit <b>B</b> for recipes, <b>R</b> for a Ghost that loops forever.
         </div>
         <button id="start-btn">DROP IN</button>
-        <div class="small">click or press any pad button · progress autosaves in this browser</div>
+        <div class="small">click, press <b>A</b>, or any pad button · progress autosaves in this browser</div>
       </div>
     </div>
 
@@ -89,8 +151,11 @@
       <div class="menu-inner panel">
         <div class="panel-title big">PAUSED</div>
         <button data-act="resume">RESUME</button>
+        <button data-act="shop">SKATE SHOP</button>
         <button data-act="sfx">SOUND: ON</button>
         <button data-act="ghostpops">GHOST POPUPS: ON</button>
+        <button data-act="skip-tut">SKIP TUTORIAL</button>
+        <button data-act="replay-tut">REPLAY TUTORIAL</button>
         <button data-act="controls">CONTROLS</button>
         <button data-act="reset" class="danger">RESET YARD</button>
       </div>

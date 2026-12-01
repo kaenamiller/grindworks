@@ -2,7 +2,8 @@
 // the procedural IK rig below, plus an instant procedural look for frame 0 and headless pose checks.
 //
 //   driver rig (Groups, animated by applyPose)  ->  bone = rootInv * driverWorld * inverse(driverBind)
-//   - live rider: THREE.SkinnedMesh (detached bind, identity bind matrix), cel materials, 3 draw calls
+//   - live rider: THREE.SkinnedMesh (detached bind, identity bind matrix), cel materials, 4 draw calls
+//     (Body vertex colours with baked AO, Grip, DeckBottom graphic, emissive Visor)
 //   - ghosts:     one plain Mesh, ghostJoint/ghostWeight attributes in the spray shader, 1 draw call
 // The GLB is modelled in the driver's bind pose, so Blender bone orientation never matters and the
 // 9-float ghost frames (semantic poses, not bones) stay 100% compatible.
@@ -10,18 +11,20 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { RoundedBoxGeometry } from 'three/examples/jsm/geometries/RoundedBoxGeometry.js';
 import { toon, addOutlines } from './toon.js';
-import { ITEMS } from '../config.js';
+import { ITEMS, WALK_POSE } from '../config.js';
 import { POSE } from '../game/frame.js';
 
-const LOOK = { hoodie: 0xc8ff1a, denim: 0x1e2740, skin: 0xc99272, hair: 0x1a1d26,
-  deck: 0xff4f2b, black: 0x1a1e29, canvas: 0x2268f6, cream: 0xf7f9ff, accent: 0xff3b5c, wheel: 0xffe033,
-  hem: 0x9fd400, pocket: 0x2a3556, ink: 0x23283a, lens: 0x19e6ff, beanie: 0xff3b5c, beanieCuff: 0xd92a4a,
-  canvas2: 0x184dc4, neon: 0xd8ff3b, crate: 0x2a3348, metal: 0xb0b8c4, upper: 0xe9ecf5, tongue: 0xff6f86, mouth: 0x8a4b45 };
+// Direction G "industrial transit-skater" palette (keep PAL in scripts/build_skater.py in sync).
+// Mid-value cool slates (never near-black) so the 2-tone cel shader keeps readable lit/shadow bands.
+const LOOK = { jacket: 0x3d485e, pants: 0x465672, skin: 0xc99272, hair: 0x1a1d26, deck: 0xf26438,
+  white: 0xf3f1ea, shell: 0xf4f6f9, coral: 0xf26438, char: 0x323a4a, char2: 0x2a3140, tread: 0x262a33,
+  lens: 0x36e2ff, metal: 0xc8d0db, wheel: 0xf2ead8, cuff: 0xe8e6de, knee: 0x354259, pocket: 0x354259,
+  grey: 0xc9ced8, mouth: 0x7d4640 };
 // Joint layout shared with scripts/build_skater.py (bind pose: hips yaw 0, limbs straight, arms A-posed).
-// Stylised ~5.5-head proportions: long legs, short torso, big head, oversized garments.
+// Athletic ~6-head stylisation: long legs, broad shoulders, tapered waist, compact helmeted head.
 const RIG = { hip: 1.09, thigh: 0.445, shin: 0.445, upperArm: 0.305, forearm: 0.305, board: 0.16,
-  hipX: 0.14, shoulderX: 0.235, shoulderY: 0.44, headY: 0.70, armA: 0.22, stance: 1.12,
-  hood: [0, 0.49, -0.13], rack: [0, 0.065, -0.46], noseZ: 0.36, truckZ: 0.30, truckY: -0.037 };
+  hipX: 0.14, shoulderX: 0.245, shoulderY: 0.44, headY: 0.68, armA: 0.22, stance: 1.12,
+  hood: [0, 0.475, -0.105], rack: [0, 0.115, -0.225], noseZ: 0.36, truckZ: 0.30, truckY: -0.037 };
 const TAU = Math.PI * 2;
 const DOWN = new THREE.Vector3(0, -1, 0), Z = new THREE.Vector3(0, 0, 1);
 const IDENTITY = new THREE.Matrix4();
@@ -38,15 +41,24 @@ function texture(kind) {
   const g = c.getContext('2d');
   let seed = 1257;
   const rand = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-  g.fillStyle = kind === 'grip' ? '#1c1f28' : kind === 'deck' ? '#ff4d2e' : kind === 'band' ? '#181c26' : '#eef0f4';
+  g.fillStyle = kind === 'grip' ? '#1c1f28' : kind === 'deck' ? '#2b303b' : kind === 'band' ? '#181c26' : '#eef0f4';
   g.fillRect(0, 0, c.width, c.height);
-  if (kind === 'deck' || kind === 'band') {
-    g.fillStyle = kind === 'deck' ? '#d4ff2a' : '#ff3b5c';
-    g.save(); g.translate(64, kind === 'deck' ? 116 : 55); g.rotate(-0.13);
+  if (kind === 'deck') {
+    // Direction G stock deck: charcoal ply, white transit chevrons, safety-coral band + wordmark.
+    g.fillStyle = '#ff6a52'; g.fillRect(0, 96, 128, 46);
+    g.fillStyle = '#eef1f5';
+    for (const y of [26, 50, 182, 206]) { g.beginPath(); g.moveTo(14, y + 16); g.lineTo(64, y); g.lineTo(114, y + 16); g.lineTo(114, y + 26); g.lineTo(64, y + 10); g.lineTo(14, y + 26); g.fill(); }
+    g.fillStyle = '#1b1e25'; g.fillRect(0, 92, 128, 4); g.fillRect(0, 142, 128, 4);
+    g.save(); g.translate(64, 119); g.fillStyle = '#1b1e25'; g.font = 'bold 15px sans-serif'; g.textAlign = 'center';
+    g.fillText('GRINDWORKS', 0, 5); g.restore();
+    g.strokeStyle = 'rgba(238,241,245,.55)'; g.lineWidth = 2; g.strokeRect(9, 9, 110, c.height - 18);
+  } else if (kind === 'band') {
+    g.fillStyle = '#ff6a52';
+    g.save(); g.translate(64, 55); g.rotate(-0.13);
     g.fillRect(-38, -7, 76, 14); g.rotate(Math.PI / 2); g.fillRect(-38, -7, 76, 14); g.restore();
-    g.strokeStyle = kind === 'deck' ? '#181c26' : '#d4ff2a'; g.lineWidth = 3; g.strokeRect(17, 19, 94, c.height - 38);
+    g.strokeStyle = '#eef1f5'; g.lineWidth = 3; g.strokeRect(17, 19, 94, c.height - 38);
     g.fillStyle = '#fff9ee'; g.font = 'bold 14px sans-serif'; g.textAlign = 'center';
-    g.fillText('NO SHIFT', 64, kind === 'deck' ? 209 : 109);
+    g.fillText('NO SHIFT', 64, 109);
   }
   for (let i = 0; i < 1300; i++) {
     const v = Math.floor(90 + rand() * 140);
@@ -98,6 +110,8 @@ function deckTexture(id) {
 }
 
 const deckMaterial = id => toon(0xffffff, { map: deckTexture(id), wear: 0.04, roughness: 0.88, grime: 0.12 });
+/** Glowing cyan wraparound comms visor (own primitive in the GLB so it can emit). */
+const visorMaterial = () => toon(LOOK.lens, { emissive: LOOK.lens, emissiveIntensity: 0.55, wear: 0, grime: 0, roughness: 0.3 });
 
 /** Change only the live rider's underside material; ghost ink remains untouched. */
 export function setDeckGraphic(model, id) {
@@ -150,7 +164,7 @@ function buildRig() {
   const arms = [limb(torso, -RIG.shoulderX, RIG.shoulderY, RIG.upperArm, RIG.forearm), limb(torso, RIG.shoulderX, RIG.shoulderY, RIG.upperArm, RIG.forearm)];
   const head = at(torso, 0, RIG.headY, 0); head.rotation.y = 1.02;
   const hood = at(torso, ...RIG.hood);
-  // A slatted milk crate hangs from the tool bag, moving with the rider's back.
+  // Magnetic rack on the lumbar tech-pack (its outer face): carried cargo chips snap onto it.
   const rack = at(torso, ...RIG.rack), cargo = at(rack);
   return { root, board, body, hips, torso, head, hood, rack, cargo, legs, arms, boardNose, boardTail, boardFlex, truckF, truckB };
 }
@@ -183,7 +197,7 @@ function bindInverses() {
 // ---------------------------------------------------------------------------------------------- authored GLB
 let riderAsset = null, riderLoad = null;
 const ZONE_KEYS = [null, 'jacket', 'pants', 'skin', 'hair', 'deck'];
-const ZONE_DEFAULT = { jacket: LOOK.hoodie, pants: LOOK.denim, skin: LOOK.skin, hair: LOOK.hair, deck: LOOK.deck };
+const ZONE_DEFAULT = { jacket: LOOK.jacket, pants: LOOK.pants, skin: LOOK.skin, hair: LOOK.hair, deck: LOOK.deck };
 
 function buildRiderAsset(gltf) {
   gltf.scene.updateMatrixWorld(true);
@@ -198,7 +212,7 @@ function buildRiderAsset(gltf) {
     // bind matrices by glTF-Transform for skinned meshes) and any node transforms land in float bind space.
     const joint = o.skeleton.bones.map((b, j) => new THREE.Matrix4().multiplyMatrices(b.matrixWorld, o.skeleton.boneInverses[j]));
     const pos = new Float32Array(n * 3), nor = new Float32Array(n * 3), col = new Float32Array(n * 3);
-    const si = new Uint16Array(n * 4), sw = new Float32Array(n * 4), zone = new Uint8Array(n);
+    const si = new Uint16Array(n * 4), sw = new Float32Array(n * 4), zone = new Uint8Array(n), ao = new Float32Array(n);
     const A = g.attributes;
     for (let i = 0; i < n; i++) {
       blend.elements.fill(0);
@@ -218,6 +232,7 @@ function buildRiderAsset(gltf) {
       }
       for (let k = 0; k < 4; k++) sw[i * 4 + k] /= sum || 1;
       zone[i] = A._zone ? Math.round(A._zone.getX(i)) : 0;
+      ao[i] = A.color?.itemSize === 4 ? A.color.getW(i) : 1;  // baked crevice AO rides in COLOR_0.a (already in rgb)
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
@@ -225,14 +240,14 @@ function buildRiderAsset(gltf) {
     geo.setAttribute('color', new THREE.BufferAttribute(col, 3));
     geo.setAttribute('skinIndex', new THREE.BufferAttribute(si, 4));
     geo.setAttribute('skinWeight', new THREE.BufferAttribute(sw, 4));
-    if (kind !== 'Body') {  // deck graphic + grip: same UV convention as the procedural deck's canvas textures
+    if (kind === 'Grip' || kind === 'DeckBottom') {  // same UV convention as the procedural deck's canvas textures
       const uv = new Float32Array(n * 2);
       for (let i = 0; i < n; i++) { uv[i * 2] = (pos[i * 3] + 0.16) / 0.32; uv[i * 2 + 1] = (pos[i * 3 + 2] + 0.54) / 1.08; }
       geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
     }
     geo.setIndex(g.index ? Array.from(g.index.array) : null);
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1, 0), 1.7);
-    prims.push({ kind, geo, zone, tris: (g.index ? g.index.count : n) / 3 });
+    prims.push({ kind, geo, zone, ao, tris: (g.index ? g.index.count : n) / 3 });
   });
   if (!prims.length) throw new Error('skater.glb: no skinned meshes');
   prims.sort((a, b) => (a.kind === 'Body' ? -1 : 1) - (b.kind === 'Body' ? -1 : 1));
@@ -261,7 +276,134 @@ export function loadRiderAsset(src = (typeof import.meta !== 'undefined' && impo
   })().catch(err => { riderLoad = null; console.warn('[skater] GLB unavailable, keeping procedural rider:', err?.message ?? err); return null; });
 }
 export const riderAssetInfo = () => riderAsset?.stats ?? null;
-if (typeof window !== 'undefined' && typeof document !== 'undefined') loadRiderAsset();
+
+// ---------------------------------------------------------------------------------------------- authored clips
+// scripts/build_skater_anims.py -> public/models/skater_anims.glb: 7 Blender NLA clips on a mesh-less armature whose
+// rest pose is the driver bind pose. Each clip is baked once at load (30 Hz) into driver-space pose vectors:
+//   R_driver = (W_anim * inverse(W_rest)) * R_bind   (Blender bone orientation never matters)
+// plus joint positions re-expressed as IK goals (hand/foot targets, elbow/knee hints) and wrist/shoe rotations.
+// applyPose samples them by deterministic phase (time for loops, p1 / pose-entry time for one-shots), cross-blends
+// with dt, then layers foot IK on the deck, carve/landing overlays and the 6-bone board on top. Ghosts replay the
+// same 9-float frames through the same path, so they animate identically with no format change.
+export const ANIMS_URL = 'models/skater_anims.glb';
+const CLIP_SPEC = {   // feet: pin = soles locked to the deck sockets, offset = socket + authored lift, free = root space
+  roll: { dur: 1.6, loop: true, feet: 'pin' }, push: { dur: 0.85, loop: true, feet: 'offset' },
+  charge: { dur: 0.5, loop: false, feet: 'pin' }, air: { dur: 0.7, loop: false, feet: 'offset' },
+  grind: { dur: 1.2, loop: true, feet: 'pin' }, manual: { dur: 1.2, loop: true, feet: 'pin' },
+  bail: { dur: 0.9, loop: false, feet: 'free' },
+};
+const CLIP_OF_POSE = { [POSE.roll]: 'roll', [POSE.push]: 'push', [POSE.charge]: 'charge', [POSE.air]: 'air',
+  [POSE.flip]: 'air', [POSE.grind]: 'grind', [POSE.manual]: 'manual', [POSE.bail]: 'bail' };
+const CLIP_BONES = ['hips', 'torso', 'head', 'thigh_L', 'shin_L', 'foot_L', 'thigh_R', 'shin_R', 'foot_R',
+  'upperarm_L', 'forearm_L', 'hand_L', 'upperarm_R', 'forearm_R', 'hand_R'];
+// Pose vector: hips pos (root) + hips/torso/head local quats; arm i (+10): hand target & elbow hint (torso space),
+// wrist quat; leg i (+12): ankle target (root), knee hint (hips space), shoe quat (root), offset weight, free weight.
+const CV = { hp: 0, hq: 3, tq: 7, dq: 11, arm: 15, leg: 35, stride: 59 };
+const CLIP_HZ = 30;
+const QUAT_SLOTS = [CV.hq, CV.tq, CV.dq, CV.arm + 6, CV.arm + 16, CV.leg + 6, CV.leg + 18];
+const IS_QUAT = new Uint8Array(CV.stride);
+for (const q of QUAT_SLOTS) IS_QUAT.fill(1, q, q + 4);
+const SOCKETS = [new THREE.Vector3(0, RIG.board + 0.09, -0.27), new THREE.Vector3(0, RIG.board + 0.09, 0.27)];
+const SHOULDERS = [new THREE.Vector3(-RIG.shoulderX, RIG.shoulderY, 0), new THREE.Vector3(RIG.shoulderX, RIG.shoulderY, 0)];
+
+/** out = lerp(a, b, t) over a pose vector; quaternion slots are hemisphere-aligned and renormalised. Safe if out === a. */
+function blendPose(out, a, ao, b, bo, t) {
+  for (const q of QUAT_SLOTS) {
+    let d = 0;
+    for (let k = 0; k < 4; k++) d += a[ao + q + k] * b[bo + q + k];
+    const sg = d < 0 ? -1 : 1;
+    let l = 0;
+    for (let k = 0; k < 4; k++) { const v = a[ao + q + k] + (sg * b[bo + q + k] - a[ao + q + k]) * t; out[q + k] = v; l += v * v; }
+    l = 1 / (Math.sqrt(l) || 1);
+    for (let k = 0; k < 4; k++) out[q + k] *= l;
+  }
+  for (let s = 0; s < CV.stride; s++) if (!IS_QUAT[s]) out[s] = a[ao + s] + (b[bo + s] - a[ao + s]) * t;
+  return out;
+}
+
+function sampleClip(clip, phase, out) {
+  const n = clip.n, S = CV.stride;
+  const f = clip.loop ? (phase - Math.floor(phase)) * n : Math.min(1, Math.max(0, phase)) * (n - 1);
+  const i = Math.min(n - 1, Math.floor(f)), j = clip.loop ? (i + 1) % n : Math.min(n - 1, i + 1);
+  return blendPose(out, clip.data, i * S, clip.data, j * S, f - i);
+}
+
+function buildClipAsset(gltf) {
+  const scene = gltf.scene;
+  scene.updateMatrixWorld(true);
+  const bind = buildRig(); poseBind(bind);
+  const bindDrivers = driversOf(bind);
+  const node = {}, restInv = {}, bindQ = {}, q = {}, p = {};
+  for (const n of CLIP_BONES) {
+    const o = scene.getObjectByName(n);
+    if (!o) throw new Error(`skater_anims.glb: missing joint ${n}`);
+    node[n] = o; q[n] = new THREE.Quaternion(); p[n] = new THREE.Vector3();
+    restInv[n] = o.getWorldQuaternion(new THREE.Quaternion()).invert();
+    bindQ[n] = bindDrivers[SKIN_BONES.indexOf(n)].getWorldQuaternion(new THREE.Quaternion());
+  }
+  const mixer = new THREE.AnimationMixer(scene), clips = {}, info = {};
+  const iq = new THREE.Quaternion(), tq = new THREE.Quaternion(), v = new THREE.Vector3();
+  for (const [name, spec] of Object.entries(CLIP_SPEC)) {
+    const clip = THREE.AnimationClip.findByName(gltf.animations, name);
+    if (!clip) { console.warn(`[skater] skater_anims.glb has no "${name}" clip; that pose stays procedural`); continue; }
+    const n = Math.round(spec.dur * CLIP_HZ) + (spec.loop ? 0 : 1), S = CV.stride, data = new Float32Array(n * S);
+    const action = mixer.clipAction(clip);
+    action.setLoop(THREE.LoopOnce, 1); action.clampWhenFinished = true;
+    for (let f = 0; f < n; f++) {
+      action.reset().play();
+      mixer.setTime(spec.loop ? (f / n) * spec.dur : (f / (n - 1)) * spec.dur);
+      scene.updateMatrixWorld(true);
+      for (const b of CLIP_BONES) {
+        node[b].getWorldQuaternion(q[b]).multiply(restInv[b]).multiply(bindQ[b]);
+        node[b].getWorldPosition(p[b]);
+      }
+      const o = f * S;
+      p.hips.toArray(data, o + CV.hp);
+      q.hips.toArray(data, o + CV.hq);
+      tq.copy(q.hips).invert().multiply(q.torso).toArray(data, o + CV.tq);
+      tq.copy(q.torso).invert().multiply(q.head).toArray(data, o + CV.dq);
+      const torsoInv = iq.copy(q.torso).invert();
+      ['L', 'R'].forEach((t, i) => {
+        const a = o + CV.arm + i * 10;
+        v.copy(p['hand_' + t]).sub(p.torso).applyQuaternion(torsoInv).toArray(data, a);
+        v.copy(p['forearm_' + t]).sub(p.torso).applyQuaternion(torsoInv).sub(SHOULDERS[i]).toArray(data, a + 3);
+        tq.copy(q['forearm_' + t]).invert().multiply(q['hand_' + t]).toArray(data, a + 6);
+      });
+      const hipsInv = iq.copy(q.hips).invert();
+      ['L', 'R'].forEach((t, i) => {
+        const l = o + CV.leg + i * 12;
+        p['foot_' + t].toArray(data, l);
+        v.copy(p['shin_' + t]).sub(p['thigh_' + t]).applyQuaternion(hipsInv).toArray(data, l + 3);
+        q['foot_' + t].toArray(data, l + 6);
+        data[l + 10] = spec.feet === 'pin' ? 0 : 1;
+        data[l + 11] = spec.feet === 'free' ? 1 : 0;
+      });
+      if (f) for (const s of QUAT_SLOTS) {   // hemisphere-continuous frames
+        let d = 0;
+        for (let k = 0; k < 4; k++) d += data[o + s + k] * data[o - S + s + k];
+        if (d < 0) for (let k = 0; k < 4; k++) data[o + s + k] *= -1;
+      }
+    }
+    action.stop(); mixer.uncacheAction(clip);
+    clips[name] = { ...spec, n, data, blend: name === 'air' ? 22 : name === 'bail' ? 16 : 12 };
+    info[name] = { duration: spec.dur, loop: spec.loop, samples: n, tracks: clip.tracks.length };
+  }
+  return { clips, info };
+}
+
+let clipAsset = null, clipLoad = null;
+/** Load (url) or parse (ArrayBuffer) the authored clips once; poses stay procedural until (and unless) they arrive. */
+export function loadSkaterAnims(src = (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL || '/') + ANIMS_URL) {
+  if (clipAsset) return Promise.resolve(clipAsset);
+  return clipLoad ??= (async () => {
+    const { GLTFLoader } = await import('three/examples/jsm/loaders/GLTFLoader.js');
+    const loader = new GLTFLoader();
+    const gltf = typeof src === 'string' ? await loader.loadAsync(src) : await loader.parseAsync(src, '');
+    return (clipAsset = buildClipAsset(gltf));
+  })().catch(err => { clipLoad = null; console.warn('[skater] clips unavailable, keeping procedural poses:', err?.message ?? err); return null; });
+}
+export const skaterAnimsInfo = () => clipAsset?.info ?? null;
+if (typeof window !== 'undefined' && typeof document !== 'undefined') { loadRiderAsset(); loadSkaterAnims(); }
 
 function bodyGeometryFor(prim, look) {
   const key = ZONE_KEYS.map(k => (k ? look[k] : '')).join(',');
@@ -269,7 +411,10 @@ function bodyGeometryFor(prim, look) {
   const cache = riderAsset.recolored;
   if (!cache.has(key)) {
     const geo = prim.geo.clone(), col = geo.attributes.color, c = new THREE.Color();
-    for (let i = 0; i < col.count; i++) { const z = ZONE_KEYS[prim.zone[i]]; if (z) col.setXYZ(i, ...c.set(look[z]).toArray()); }
+    for (let i = 0; i < col.count; i++) {
+      const z = ZONE_KEYS[prim.zone[i]];
+      if (z) { c.set(look[z]).multiplyScalar(prim.ao[i]); col.setXYZ(i, c.r, c.g, c.b); }
+    }
     cache.set(key, geo);
   }
   return cache.get(key);
@@ -286,7 +431,8 @@ function upgradeToSkinned(P) {
   const meshes = riderAsset.prims.map(prim => {
     const mat = prim.kind === 'Grip' ? toon(0xffffff, { map: texture('grip'), roughness: 1 })
       : prim.kind === 'DeckBottom' ? deckMaterial(P.deckGraphic)
-        : toon(0xffffff, { vertexColors: true, roughness: 0.82, grime: 0.04, wear: 0.04 });
+        : prim.kind === 'Visor' ? visorMaterial()
+          : toon(0xffffff, { vertexColors: true, roughness: 0.82, grime: 0.04, wear: 0.04 });
     const m = new THREE.SkinnedMesh(bodyGeometryFor(prim, P.look), mat);
     m.bindMode = THREE.DetachedBindMode; m.bind(skeleton, IDENTITY);
     m.frustumCulled = false; m.castShadow = true; m.receiveShadow = true; m.raycast = () => {};
@@ -308,9 +454,9 @@ function syncSkin(P) {
 }
 
 // ---------------------------------------------------------------------------------------------- procedural look
-// Phase-0 stylised rider from primitives: same silhouette language as the GLB, shown until it is parsed
-// (and forever in headless checks).
-function dressProcedural(P, { jacket, pants, skin, hair, deck, ghost }) {
+// Phase-0 Direction G rider from primitives: same silhouette and palette as the GLB, shown until it is
+// parsed (and forever in headless checks).
+function dressProcedural(P, { jacket, pants, skin, deck, ghost }) {
   const M = (color, opts = {}) => ghost ?? toon(color, { roughness: 0.82, grime: 0.04, wear: 0.04, ...opts });
   const cloth = color => M(color, { map: texture('fabric') });
   const mesh = (parent, geometry, material, x = 0, y = 0, z = 0) => {
@@ -322,11 +468,13 @@ function dressProcedural(P, { jacket, pants, skin, hair, deck, ghost }) {
   const ball = (parent, r, mat, x, y, z, sx = 1, sy = 1, sz = 1, ws = 12, hs = 8) => {
     const m = mesh(parent, new THREE.SphereGeometry(r, ws, hs), mat, x, y, z); m.scale.set(sx, sy, sz); return m;
   };
+  const lathe = (parent, pts, mat, seg = 14, phi0 = 0, phiLen = TAU, dr = 0) =>
+    mesh(parent, new THREE.LatheGeometry(pts.map(([y, r]) => new THREE.Vector2(r + dr, y)), seg, phi0, phiLen), mat);
   const metal = M(LOOK.metal, { wear: 0.02, metalness: 0.8, roughness: 0.28 });
-  const accent = M(LOOK.accent, { wear: 0, grime: 0 }), black = M(LOOK.black), cream = M(LOOK.cream, { wear: 0.02, grime: 0.02 });
-  const skinMat = M(skin, { wear: 0, grime: 0.02 });
+  const coral = M(LOOK.coral, { wear: 0, grime: 0 }), char = M(LOOK.char), char2 = M(LOOK.char2);
+  const white = M(LOOK.white, { wear: 0.02, grime: 0.02 }), skinMat = M(skin, { wear: 0, grime: 0.02 });
 
-  // board
+  // board: charcoal/coral deck, aluminium trucks, cream wheels with coral cores
   const deckShape = new THREE.Shape();
   deckShape.moveTo(-0.155, -0.40); deckShape.quadraticCurveTo(-0.15, -0.54, 0, -0.54);
   deckShape.quadraticCurveTo(0.15, -0.54, 0.155, -0.40); deckShape.lineTo(0.155, 0.40);
@@ -339,108 +487,100 @@ function dressProcedural(P, { jacket, pants, skin, hair, deck, ghost }) {
   P.deckBottom = mesh(P.board, mapUV(new THREE.ShapeGeometry(deckShape, 8).rotateX(Math.PI / 2)), ghost ?? deckMaterial('stock'), 0, -0.021);
   const wheelMat = M(LOOK.wheel, { wear: 0.03, roughness: 0.55 });
   for (const truck of [P.truckF, P.truckB]) {
-    box(truck, 0.10, 0.024, 0.092, metal, 0, 0.022, 0);
+    box(truck, 0.104, 0.016, 0.096, char, 0, 0.024, 0);
     rbox(truck, 0.26, 0.04, 0.044, 0.014, metal, 0, -0.028, 0);
     cyl(truck, 0.008, 0.008, 0.35, 6, metal, 0, -0.045, 0).rotation.z = Math.PI / 2;
     for (const x of [-0.148, 0.148]) {
       cyl(truck, 0.058, 0.058, 0.048, 12, wheelMat, x, -0.045, 0).rotation.z = Math.PI / 2;
-      cyl(truck, 0.027, 0.027, 0.052, 8, cream, x, -0.045, 0).rotation.z = Math.PI / 2;
+      cyl(truck, 0.027, 0.027, 0.052, 8, coral, x, -0.045, 0).rotation.z = Math.PI / 2;
     }
   }
 
-  // baggy cargo pants + chunky shoes
-  const pantsMat = cloth(pants), stackMat = cloth(LOOK.pocket);
-  cyl(P.hips, 0.215, 0.13, 0.21, 12, pantsMat, 0, -0.06, 0).scale.z = 0.72;
+  // articulated slate cargo pants + chunky white/coral high-tops
+  const pantsMat = cloth(pants), kneeMat = cloth(LOOK.knee), pocketMat = cloth(LOOK.pocket);
+  cyl(P.hips, 0.198, 0.13, 0.2, 12, pantsMat, 0, -0.08, 0).scale.z = 0.72;
+  cyl(P.hips, 0.208, 0.208, 0.034, 16, char2, 0, -0.016, 0).scale.z = 0.73;
   P.legs.forEach((leg, i) => {
     const s = i ? 1 : -1;
-    cyl(leg.joint, 0.13, 0.12, RIG.thigh + 0.02, 12, pantsMat, s * 0.006, -RIG.thigh / 2, 0);
-    rbox(leg.joint, 0.04, 0.19, 0.16, 0.018, stackMat, s * 0.132, -0.25, 0.012);
-    ball(leg.knee, 0.12, pantsMat, 0, 0, 0);
-    cyl(leg.knee, 0.118, 0.142, 0.36, 12, pantsMat, 0, -0.18, 0);
-    cyl(leg.knee, 0.143, 0.143, 0.05, 14, stackMat, 0, -0.33, 0);
+    cyl(leg.joint, 0.136, 0.126, RIG.thigh, 12, pantsMat, 0, -RIG.thigh / 2 - 0.02, 0);
+    rbox(leg.joint, 0.04, 0.15, 0.15, 0.016, pocketMat, s * 0.14, -0.255, 0.006);
+    box(leg.joint, 0.046, 0.026, 0.16, char2, s * 0.146, -0.172, 0.006);
+    ball(leg.knee, 0.128, pantsMat, 0, 0, 0.006);
+    rbox(leg.knee, 0.15, 0.13, 0.05, 0.02, kneeMat, 0, 0, 0.1);
+    cyl(leg.knee, 0.124, 0.096, 0.32, 12, pantsMat, 0, -0.16, 0);
+    cyl(leg.knee, 0.094, 0.088, 0.055, 14, char2, 0, -0.355, 0);
     const shoe = new THREE.Group(); shoe.rotation.y = -RIG.stance; shoe.position.y = 0.007; leg.tip.add(shoe);
-    rbox(shoe, 0.15, 0.046, 0.35, 0.02, cream, 0, -0.062, 0.058);
-    rbox(shoe, 0.152, 0.012, 0.352, 0.006, accent, 0, -0.058, 0.058);
-    rbox(shoe, 0.132, 0.095, 0.29, 0.04, M(LOOK.upper, { wear: 0.02, grime: 0.02 }), 0, -0.005, 0.045);
-    for (const x of [-0.07, 0.07]) rbox(shoe, 0.012, 0.036, 0.17, 0.005, M(LOOK.canvas), x, -0.018, 0.0);
-    cyl(shoe, 0.07, 0.074, 0.06, 12, accent, 0, 0.065, -0.02);
-    rbox(shoe, 0.075, 0.11, 0.035, 0.015, M(LOOK.tongue), 0, 0.06, 0.05).rotation.x = -0.4;
+    rbox(shoe, 0.172, 0.014, 0.354, 0.006, M(LOOK.tread), 0, -0.076, 0.058);
+    rbox(shoe, 0.168, 0.036, 0.35, 0.014, white, 0, -0.056, 0.058);
+    rbox(shoe, 0.17, 0.01, 0.352, 0.005, coral, 0, -0.06, 0.058);
+    rbox(shoe, 0.146, 0.09, 0.3, 0.04, white, 0, -0.006, 0.048);
+    rbox(shoe, 0.15, 0.04, 0.09, 0.018, M(LOOK.grey), 0, -0.028, 0.16);
+    rbox(shoe, 0.152, 0.08, 0.04, 0.016, coral, 0, -0.008, -0.098);
+    for (const x of [-0.077, 0.077]) rbox(shoe, 0.012, 0.034, 0.15, 0.005, coral, x, -0.018, 0.01);
+    cyl(shoe, 0.072, 0.076, 0.05, 12, coral, 0, 0.055, -0.02);
+    rbox(shoe, 0.08, 0.11, 0.035, 0.015, white, 0, 0.06, 0.05).rotation.x = -0.4;
   });
 
-  // oversized hoodie, hood (jiggle bone), drawstrings, tool bag and crate
-  const jacketMat = cloth(jacket);
-  const hoodie = mesh(P.torso, new THREE.LatheGeometry([
-    new THREE.Vector2(0.0, -0.1), new THREE.Vector2(0.236, -0.095), new THREE.Vector2(0.244, -0.03), new THREE.Vector2(0.254, 0.08),
-    new THREE.Vector2(0.264, 0.21), new THREE.Vector2(0.264, 0.33), new THREE.Vector2(0.248, 0.41), new THREE.Vector2(0.185, 0.47),
-    new THREE.Vector2(0.1, 0.515), new THREE.Vector2(0.0, 0.52)], 14), jacketMat);
-  hoodie.scale.z = 0.72;
-  cyl(P.torso, 0.244, 0.24, 0.07, 18, M(LOOK.hem), 0, -0.075, 0).scale.z = 0.74;
-  cyl(P.torso, 0.268, 0.268, 0.06, 18, accent, 0, 0.28, 0).scale.z = 0.73;
-  rbox(P.torso, 0.28, 0.13, 0.035, 0.015, M(LOOK.pocket), 0, 0.045, 0.18);
-  const collar = mesh(P.torso, new THREE.TorusGeometry(0.105, 0.045, 6, 14), jacketMat, 0, 0.5, -0.01); collar.rotation.x = Math.PI / 2;
-  ball(P.hood, 0.15, jacketMat, 0, -0.09, -0.07, 1, 0.8, 0.47);
-  ball(P.hood, 0.1, M(LOOK.ink), 0, -0.045, -0.015, 1, 0.5, 0.35, 10, 6);
+  // cropped charcoal/white technical shell + safety-coral harness + lumbar tech-pack with magnetic rack
+  const TORSO = [[-0.012, 0], [-0.01, 0.198], [0.06, 0.194], [0.15, 0.204], [0.24, 0.226], [0.33, 0.244],
+    [0.40, 0.246], [0.455, 0.205], [0.495, 0.13], [0.522, 0.08], [0.53, 0]];
+  const ZS = 0.64;
+  lathe(P.torso, TORSO, cloth(jacket)).scale.z = ZS;
+  const yoke = TORSO.slice(3, 9);
+  lathe(P.torso, yoke, white, 10, -1.25, 2.5, 0.006).scale.z = ZS;          // white chest/shoulder panel
+  lathe(P.torso, yoke.slice(2), white, 10, Math.PI - 1.25, 2.5, 0.006).scale.z = ZS;  // white upper-back yoke
+  cyl(P.torso, 0.214, 0.21, 0.04, 20, char2, 0, 0.022, 0).scale.z = 0.69;   // ribbed hem
+  const strap = (x, y, z, h, rz = 0, w = 0.044) => { box(P.torso, w, h, 0.012, coral, x, y, z).rotation.z = rz; };
   for (const s of [-1, 1]) {
-    cyl(P.torso, 0.0075, 0.0075, 0.18, 5, cream, s * 0.047, 0.40, 0.195).rotation.x = 0.2;
-    cyl(P.torso, 0.011, 0.011, 0.03, 6, accent, s * 0.054, 0.31, 0.21);
-    box(P.torso, 0.044, 0.34, 0.016, black, s * 0.13, 0.33, 0.2);
-    box(P.torso, 0.028, 0.03, 0.12, black, s * 0.17, 0.115, -0.36);
+    strap(s * 0.095, 0.21, 0.165, 0.30, s * 0.1);                          // front shoulder straps
+    strap(s * 0.105, 0.39, 0.14, 0.12, -s * 0.06);
+    strap(s * 0.12, 0.2, -0.16, 0.40, -s * 0.08);                          // back H straps
+    box(P.torso, 0.03, 0.03, 0.2, coral, s * 0.106, 0.49, -0.005);         // over the shoulder
   }
-  cyl(P.torso, 0.055, 0.058, 0.2, 10, skinMat, 0, 0.53, 0);
-  rbox(P.torso, 0.33, 0.38, 0.17, 0.05, cloth(LOOK.canvas), 0, 0.245, -0.27);
-  rbox(P.torso, 0.24, 0.14, 0.05, 0.02, cloth(LOOK.canvas2), 0, 0.165, -0.36);
-  box(P.torso, 0.30, 0.026, 0.012, M(LOOK.neon, { wear: 0, grime: 0, emissive: 0x3a4a00, emissiveIntensity: 0.35 }), 0, 0.265, -0.357);
-  rbox(P.torso, 0.30, 0.1, 0.07, 0.025, accent, 0, 0.38, -0.33);
-  const bars = [], bar = (w, h, d, x, y, z) => bars.push(new THREE.BoxGeometry(w, h, d).translate(x, y, z));
-  bar(0.46, 0.035, 0.29, 0, -0.105, 0);
-  for (const z of [-0.145, 0.145]) bar(0.46, 0.025, 0.025, 0, -0.03, z);
-  for (const x of [-0.23, 0.23]) bar(0.025, 0.025, 0.29, x, -0.03, 0);
-  for (const x of [-0.22, -0.11, 0, 0.11, 0.22]) for (const z of [-0.14, 0.14]) bar(0.018, 0.21, 0.018, x, 0, z);
-  for (const x of [-0.225, 0.225]) for (const z of [-0.07, 0.07]) bar(0.018, 0.21, 0.018, x, 0, z);
-  mesh(P.rack, mergeGeometries(bars), M(LOOK.crate, { wear: 0.04 })); bars.forEach(g => g.dispose());
-  const rim = [];
-  for (const z of [-0.145, 0.145]) rim.push(new THREE.BoxGeometry(0.47, 0.03, 0.03).translate(0, 0.105, z));
-  for (const x of [-0.23, 0.23]) rim.push(new THREE.BoxGeometry(0.03, 0.03, 0.29).translate(x, 0.105, 0));
-  mesh(P.rack, mergeGeometries(rim), accent); rim.forEach(g => g.dispose());
+  box(P.torso, 0.33, 0.032, 0.012, coral, 0, 0.29, 0.172);                 // chest strap + buckle
+  box(P.torso, 0.064, 0.05, 0.022, char, 0, 0.293, 0.178);
+  box(P.torso, 0.3, 0.03, 0.012, coral, 0, 0.35, -0.162);
+  box(P.torso, 0.012, 0.42, 0.01, char2, 0, 0.25, 0.17);                   // zip seam
+  rbox(P.torso, 0.25, 0.145, 0.062, 0.018, char, 0, 0.1275, -0.19);        // lumbar tech-pack
+  box(P.torso, 0.3, 0.022, 0.016, coral, 0, 0.175, -0.217);
+  box(P.rack, 0.21, 0.084, 0.008, coral, 0, 0, 0.0);                       // magnetic rack frame + plate
+  box(P.rack, 0.184, 0.064, 0.008, char2, 0, 0, -0.004);
+  lathe(P.torso, [[0.48, 0.064], [0.48, 0.094], [0.54, 0.088], [0.578, 0.078], [0.578, 0.066]], cloth(jacket), 16).scale.z = 0.92;
+  cyl(P.torso, 0.05, 0.05, 0.2, 10, skinMat, 0, 0.53, 0);
 
-  // sleeves with bell cuffs, big hands
-  P.arms.forEach((arm, i) => {
-    cyl(arm.joint, 0.104, 0.093, 0.34, 10, jacketMat, 0, -0.15, 0);
-    ball(arm.knee, 0.093, jacketMat, 0, 0, 0, 1, 1, 1, 10, 8);
-    cyl(arm.knee, 0.092, 0.106, 0.25, 10, jacketMat, 0, -0.125, 0);
-    cyl(arm.knee, 0.08, 0.08, 0.08, 12, black, 0, -0.27, 0);
-    cyl(arm.tip, 0.042, 0.042, 0.034, 10, black, 0, -0.017, 0).scale.z = 1.25;
-    ball(arm.tip, 1, skinMat, 0, -0.075, 0.006, 0.036, 0.068, 0.058, 10, 8);
-    ball(arm.tip, 1, skinMat, 0, -0.07, 0.05, 0.022, 0.038, 0.02, 8, 6).rotation.x = 0.5;
+  // athletic sleeves: crisp elbows, ribbed white cuffs, charcoal gloves with coral wrist straps
+  P.arms.forEach((arm) => {
+    cyl(arm.joint, 0.099, 0.089, 0.3, 10, cloth(jacket), 0, -0.15, 0);
+    ball(arm.joint, 0.099, cloth(jacket), 0, 0, 0, 1, 1, 1, 10, 8);
+    ball(arm.knee, 0.085, cloth(jacket), 0, 0, 0, 1, 1, 1, 10, 8);
+    cyl(arm.knee, 0.088, 0.08, 0.24, 10, cloth(jacket), 0, -0.12, 0);
+    cyl(arm.knee, 0.078, 0.074, 0.065, 14, M(LOOK.cuff), 0, -0.262, 0);
+    cyl(arm.tip, 0.044, 0.044, 0.03, 10, coral, 0, -0.02, 0).scale.z = 1.3;
+    ball(arm.tip, 1, char, 0, -0.08, 0.006, 0.041, 0.074, 0.058, 10, 8);
+    ball(arm.tip, 1, char, 0, -0.08, 0.05, 0.024, 0.04, 0.022, 8, 6).rotation.x = 0.5;
   });
 
-  // big head: beanie, wraparound shades, headphones, nape tufts
+  // compact head + low-profile comms helmet: glowing cyan visor, charcoal crest and ear pods, mic boom
   const H = P.head;
-  ball(H, 0.168, skinMat, 0, 0.055, 0, 0.98, 1.12, 1.02, 14, 10);
-  ball(H, 0.024, skinMat, 0, 0.012, 0.17, 0.9, 1.2, 1.1, 8, 6);
-  box(H, 0.06, 0.012, 0.012, M(LOOK.mouth), 0, -0.058, 0.157);
-  mesh(H, new THREE.CylinderGeometry(0.174, 0.174, 0.05, 16, 1, true, -1.18, 2.36), black, 0, 0.055, 0.002);
-  mesh(H, new THREE.CylinderGeometry(0.18, 0.18, 0.032, 16, 1, true, -1.02, 2.04), M(LOOK.lens, { wear: 0, grime: 0 }), 0, 0.055, 0.002);
-  const beanieMat = M(LOOK.beanie);
-  mesh(H, new THREE.SphereGeometry(0.186, 14, 7, 0, TAU, 0, Math.PI / 2), beanieMat, 0, 0.1, -0.006).scale.set(1, 0.95, 1.03);
-  cyl(H, 0.19, 0.19, 0.075, 16, M(LOOK.beanieCuff), 0, 0.11, -0.006).scale.z = 1.03;
-  mesh(H, new THREE.TorusGeometry(0.205, 0.015, 5, 14, Math.PI), cream, 0, 0.07, -0.02);
+  ball(H, 0.14, char, 0, 0.012, 0.004, 1.02, 1.12, 1.08, 12, 10);                     // charcoal core + chin guard
+  mesh(H, new THREE.SphereGeometry(0.152, 16, 8, 0, TAU, 0, Math.PI * 0.56), M(LOOK.shell, { wear: 0.02, grime: 0.02 }), 0, 0.03, -0.006).scale.set(0.98, 1.08, 1.06);
+  rbox(H, 0.05, 0.03, 0.3, 0.012, char, 0, 0.18, -0.01);
+  mesh(H, new THREE.CylinderGeometry(0.152, 0.16, 0.074, 18, 1, true, -1.42, 2.84),
+    ghost ?? visorMaterial(), 0, 0.034, 0.004);
   for (const s of [-1, 1]) {
-    cyl(H, 0.066, 0.066, 0.06, 12, black, s * 0.19, 0.03, -0.01).rotation.z = Math.PI / 2;
-    cyl(H, 0.04, 0.04, 0.012, 10, M(LOOK.neon), s * 0.224, 0.03, -0.01).rotation.z = Math.PI / 2;
-    const tuft = mesh(H, new THREE.ConeGeometry(0.03, 0.09, 5), M(hair), s * 0.1, 0.0, -0.135); tuft.rotation.set(-2.5, 0, s * 0.5);
+    cyl(H, 0.058, 0.06, 0.05, 14, char, s * 0.15, 0.018, -0.012).rotation.z = Math.PI / 2;
+    cyl(H, 0.034, 0.034, 0.008, 12, coral, s * 0.177, 0.018, -0.012).rotation.z = Math.PI / 2;
   }
-  const nape = mesh(H, new THREE.ConeGeometry(0.034, 0.1, 5), M(hair), 0, -0.01, -0.16); nape.rotation.x = -2.6;
 }
 
 /** Synchronous: returns the full driver rig with the procedural look; upgrades to the GLB once loaded. */
-export function createSkater({ jacket = LOOK.hoodie, pants = LOOK.denim, skin = LOOK.skin, hair = LOOK.hair, deck = LOOK.deck, ghost = null } = {}) {
+export function createSkater({ jacket = LOOK.jacket, pants = LOOK.pants, skin = LOOK.skin, hair = LOOK.hair, deck = LOOK.deck, ghost = null } = {}) {
   const P = buildRig();
   Object.assign(P, { deckBottom: null, deckGraphic: 'stock', ghost: !!ghost, ghostMaterial: ghost, bagKey: '', skinned: null,
     procMeshes: [], look: { jacket, pants, skin, hair, deck },
     legL: P.legs[0].joint, legR: P.legs[1].joint, armL: P.arms[0].joint, armR: P.arms[1].joint });
   P.drivers = driversOf(P);
-  dressProcedural(P, { jacket, pants, skin, hair, deck, ghost });
+  dressProcedural(P, { jacket, pants, skin, deck, ghost });
   if (!ghost) addOutlines(P.root, 0.018);
   for (const m of P.procMeshes) { m.castShadow = !ghost; m.receiveShadow = !ghost; }
   P.root.userData.parts = P;
@@ -521,7 +661,8 @@ const clamp = (v, lo, hi) => (v < lo ? lo : v > hi ? hi : v);
 const wrapAngle = (a) => { a = (a + Math.PI) % TAU; if (a < 0) a += TAU; return a - Math.PI; };
 const pulse = (f, a, b) => (f > a && f < b ? Math.sin(((f - a) / (b - a)) * Math.PI) : 0);
 const isAirPose = (pose) => pose === POSE.air || pose === POSE.flip || pose === POSE.grab || pose === POSE.specialFlip || pose === POSE.specialGrab;
-const isGroundPose = (pose) => pose === POSE.roll || pose === POSE.push || pose === POSE.charge || pose === POSE.manual || pose === POSE.revert;
+const isWalkPose = (pose) => pose === WALK_POSE.walk || pose === WALK_POSE.idleWalk;
+const isGroundPose = (pose) => isWalkPose(pose) || pose === POSE.roll || pose === POSE.push || pose === POSE.charge || pose === POSE.manual || pose === POSE.revert;
 const isGrindPose = (pose) => pose === POSE.grind || pose === POSE.specialGrind || pose === POSE.lip;
 
 // Fast energetic spin through 0..0.82, snappy deceleration/catch onto feet from 0.82..1.0.
@@ -563,6 +704,9 @@ const tmpTarget = new THREE.Vector3(), tmpDir = new THREE.Vector3(), tmpBend = n
 const tmpQuat = new THREE.Quaternion(), tmpOrient = new THREE.Quaternion(), tmpShoe = new THREE.Quaternion(), tmpRootQuat = new THREE.Quaternion();
 const posePoint = new THREE.Vector3(), poseFloor = new THREE.Vector3(), poseGoal = new THREE.Vector3(), poseCatch = new THREE.Vector3(), tmpLegBend = new THREE.Vector3();
 const armBends = [new THREE.Vector3(-0.4, 0, 1), new THREE.Vector3(0.4, 0, 1)];
+const clipSample = new Float32Array(CV.stride), clipQ = new THREE.Quaternion(), clipQ2 = new THREE.Quaternion(), clipQ3 = new THREE.Quaternion();
+const clipV = new THREE.Vector3(), clipFoot = new THREE.Vector3(), clipEuler = new THREE.Euler(), clipShoe = new THREE.Quaternion();
+const clipKnee = new THREE.Vector3(), clipHand = new THREE.Vector3(), Y_AXIS = new THREE.Vector3(0, 1, 0);
 function reach(limb, target, bend = Z, orientation = null) {
   tmpTarget.copy(target).sub(limb.joint.position);
   const d = Math.max(0.03, Math.min(limb.upper + limb.lower - 0.0001, tmpTarget.length()));
@@ -583,6 +727,48 @@ function reach(limb, target, bend = Z, orientation = null) {
   } else limb.tip.quaternion.identity();
 }
 
+// Athletic skate stance, torso-local (+X = lead/nose shoulder, +Z = chest/toe-side, shoulders at y 0.44).
+// i = 0 trail arm (tail side), i = 1 lead arm (nose side). Never hands-on-hips and never tucked behind the back:
+// with the shoulders opened toward the nose, both the front-3/4 hero camera and the rear chase camera look
+// across the torso along ~(0.68, 0, -0.73), so every hand keeps a large projection on that axis
+// (|0.68x - 0.73z| >= ~0.45 vs the torso's ~0.28 half-width) -> open negative space between arm and body.
+// Lead hand reaches forward-out and up toward the line; trail hand sweeps down-back-out as the counterweight.
+const STANCE_TWIST = 0.3;
+const STANCE_ARMS = {
+  //            trail hand               lead hand
+  roll:   [[-0.66, 0.10, 0.10], [0.64, 0.34, -0.04]],
+  push:   [[-0.63, 0.06, 0.12], [0.61, 0.28, -0.02]],
+  windup: [[-0.64, 0.36, 0.06], [0.62, 0.10, 0.02]],    // charge: low hips, lead hand out over the front knee, trail swept up-back-out
+  manual: [[-0.74, 0.42, -0.02], [0.74, 0.38, 0.02]],
+  grind:  [[-0.76, 0.50, -0.02], [0.74, 0.48, 0.04]],
+};
+// Elbow hints: elbows relax down-and-OUT (away from the ribs, never flared like hands-on-hips nor tucked behind).
+const stanceBends = [new THREE.Vector3(-0.7, -0.8, 0.15), new THREE.Vector3(0.7, -0.8, -0.2)];
+const tmpArmBend = new THREE.Vector3(), tmpHandA = new THREE.Vector3(), tmpHandB = new THREE.Vector3();
+function stanceHandTargets(pose, p1, t, cur, landPos, popK, dt) {
+  const k = dt > 0 && dt < 0.5 ? Math.min(1, dt * 11) : 1;   // eased toward the pose's hand layout; snaps after a cut
+  for (let i = 0; i < 2; i++) {
+    const s = i ? 1 : -1;
+    let base = STANCE_ARMS.roll[i];
+    if (pose === POSE.push) base = STANCE_ARMS.push[i];
+    else if (pose === POSE.manual) base = STANCE_ARMS.manual[i];
+    else if (pose === POSE.grind) base = STANCE_ARMS.grind[i];
+    const h = tmpHandA.set(base[0], base[1], base[2]);
+    if (pose === POSE.charge) h.lerp(tmpHandB.set(...STANCE_ARMS.windup[i]), clamp(0.35 + p1 * 0.65, 0, 1));
+    if (pose === POSE.roll) { h.y += Math.sin(t * 2 + i * 1.7) * 0.012; h.z += Math.sin(t * 1.3 + i) * 0.01; }
+    if (pose === POSE.push) { const sw = Math.sin(t * 9) * 0.07; h.x -= sw * 0.73; h.z -= sw * 0.68; }   // arms counter-swing fore/aft along the line with the kick
+    if (pose === POSE.grind) h.y += Math.sin(t * 5 + i * 2.1) * 0.03;
+    // Carve: arms and shoulders swing into the turn (lean side), inside hand drops, outside hand rises.
+    h.z -= cur.carve * 0.16;
+    h.y += s * cur.carve * 0.07;
+    h.x += s * Math.abs(cur.carve) * 0.04;
+    // Landing absorbs (hands drop & widen), speed tucks them in, pop throws them up.
+    h.y += -landPos * 0.4 - cur.speedTuck * 0.35 + popK * 0.18;
+    h.x += s * (landPos * 0.12 - cur.speedTuck * 0.4);
+    cur.stanceHands[i].lerp(h, k);
+  }
+}
+
 /** Existing packed pose API, shared by the player and replay, with optional live physics extras. */
 export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = null) {
   if (riderAsset && !P.skinned && !P.ghost) upgradeToSkinned(P);
@@ -594,8 +780,10 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
     grabRoll: 0, grabYaw: 0, grabShiftX: 0, grabShiftZ: 0, grabHipYaw: 0, grabBodyRoll: 0,
     wasAir: isAirPose(pose), wasGroundOrGrind: isGroundPose(pose) || isGrindPose(pose),
     landCompress: 0, landVel: 0, popExt: 0,
-    carve: 0, speedTuck: 0, legacyFlip: false,
+    carve: 0, speedTuck: 0, legacyFlip: false, stance: 0, walkPhase: 0, walkAmp: 0,
+    stanceHands: [new THREE.Vector3(-0.6, 0.2, -0.2), new THREE.Vector3(0.5, 0.1, 0.24)],
     prevYaw: P.root.rotation.y, prevX: P.root.position.x, prevZ: P.root.position.z,
+    cv: new Float32Array(CV.stride), cw: 0, cvLive: false, clipKey: null, clipT0: t,
   });
 
   // Track airborne <-> grounded transitions for spring-damped landing compression and pop extension.
@@ -630,6 +818,22 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
   }
   const popK = cur.popExt > 0 ? Math.sin((cur.popExt / 0.12) * Math.PI * 0.5) : 0;
 
+  // Authored clip for this pose, sampled by deterministic phase and cross-blended into cur.cv.
+  const clipName = clipAsset ? CLIP_OF_POSE[pose] : undefined;
+  const clip = clipName ? clipAsset.clips[clipName] : null;
+  const snap = !(dt < 0.5);
+  if (clip) {
+    if (cur.clipKey !== clipName) { cur.clipKey = clipName; cur.clipT0 = t; }
+    const phase = clip.loop ? t / clip.dur : pose === POSE.charge ? clamp(p1, 0, 1) : (t - cur.clipT0) / clip.dur;
+    sampleClip(clip, phase, clipSample);
+    if (snap || !cur.cvLive) { cur.cv.set(clipSample); cur.cvLive = true; }
+    else blendPose(cur.cv, cur.cv, 0, clipSample, 0, 1 - Math.exp(-safeDt * clip.blend));
+  } else cur.clipKey = null;
+  cur.cw = snap ? (clip ? 1 : 0) : lerp(cur.cw, clip ? 1 : 0, 1 - Math.exp(-safeDt * 10));
+  if (!clip && cur.cw < 1e-3) cur.cw = 0;
+  const walking = isWalkPose(pose);
+  const cw = cur.cvLive && !walking ? cur.cw : 0;
+
   // Infer carve steer & speed from root transforms when extra is omitted (e.g. Ghosts).
   const dYaw = wrapAngle(P.root.rotation.y - cur.prevYaw);
   const inferredSteer = dt > 1e-4 && dt < 0.25 && Math.abs(dYaw) < 1.2 ? clamp(dYaw / (dt * 2.6), -1, 1) : 0;
@@ -651,9 +855,9 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
   const gp = GRAB_PROFILES[grabIdx] ?? GRAB_PROFILES[0];
 
   switch (pose) {
-    case POSE.roll: crouch = 0.075 + Math.sin(t * 2) * 0.008; break;
-    case POSE.charge: crouch = 0.12 + p1 * 0.35; arm = 0.45 + p1 * 0.35; lean = p1 * 0.12; break;
-    case POSE.push: crouch = 0.23; arm = 0.35; lean = 0.08; break;
+    case POSE.roll: crouch = 0.22 + Math.sin(t * 2) * 0.012; break;
+    case POSE.charge: crouch = 0.24 + p1 * 0.28; arm = 0.45 + p1 * 0.35; lean = p1 * 0.14; break;
+    case POSE.push: crouch = 0.28; arm = 0.35; lean = 0.08; break;
     case POSE.air: crouch = 0.32; arm = 0.7; break;
     case POSE.flip: crouch = 0.44; arm = 0.85; break;
     case POSE.specialFlip: crouch = 0.42; arm = 1; break;
@@ -665,15 +869,26 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
       grabRoll = gp.roll; grabYaw = gp.yaw; grabShiftX = gp.shiftX; grabShiftZ = gp.shiftZ;
       grabHipYaw = gp.hipYaw; grabBodyRoll = gp.bodyRoll;
       break;
-    case POSE.grind: crouch = 0.24; arm = 1.05; lean = Math.sin(t * 5) * 0.04; side = -p2 * 0.3; break;
+    case POSE.grind: crouch = 0.27; arm = 1.05; lean = Math.sin(t * 5) * 0.04; side = -p2 * 0.3; break;
     case POSE.manual: crouch = 0.16; arm = 0.95; lean = -0.17 + p2 * 0.2; pitch = -0.29 + p2 * 0.12; break;
     case POSE.wallride: crouch = 0.32; arm = 1.05; wallRoll = p1 * p2; wallLean = p1 * 0.34; wallOffset = -p1 * 0.18; lean = -0.10; break;
     case POSE.plant: crouch = 0.45; arm = 0.85; pitch = -0.9; wallLean = p2 * 0.18; wallOffset = -p2 * 0.1; break;
     case POSE.revert: crouch = 0.26 + Math.sin(p1 * Math.PI) * 0.10; arm = 0.8; pitch = Math.sin(p1 * Math.PI) * 0.12; side = Math.sin(p1 * Math.PI) * 0.14; break;
     case POSE.lip: crouch = p1 === 1 ? 0.27 : 0.22; arm = 1.05; lean = -p2 * 0.25; pitch = (p1 === 1 ? 0 : p1 === 2 ? -0.3 : 0.25) + p2 * 0.15; break;
     case POSE.bail: bail = 1; break;
+    case WALK_POSE.walk: crouch = 0.08 + clamp(p1, 0, 1) * 0.06; arm = 0.3; break;
+    case WALK_POSE.idleWalk: crouch = 0.02 + Math.sin(t * 1.6) * 0.006; arm = 0.25; break;
   }
+  // Walk cycle: stride frequency and swing scale with the packed speed norm (p1), phase accumulates per frame.
+  const walkTarget = pose === WALK_POSE.walk ? clamp(p1, 0.25, 1) : 0;
+  cur.walkAmp = lerp(cur.walkAmp, walkTarget, Math.min(1, dt * 12));
+  if (walking && dt > 0 && dt < 0.5) cur.walkPhase += dt * (5 + cur.walkAmp * 8);   // run cadence
+  const wp = cur.walkPhase, wa = cur.walkAmp;
 
+  // Athletic skate stance (deep knees, opened shoulders, lead arm reaching / trail arm counterbalancing)
+  // for every rolling pose; air, grab, wall and bail poses keep their own arm logic.
+  const stanceTarget = (pose === POSE.roll || pose === POSE.push || pose === POSE.charge || pose === POSE.manual || pose === POSE.grind) ? 1 : 0;
+  cur.stance = lerp(cur.stance, stanceTarget, Math.min(1, dt * 9));
   cur.crouch = lerp(cur.crouch, crouch, k); cur.arm = lerp(cur.arm, arm, k);
   cur.lean = lerp(cur.lean, lean, k); cur.grab = lerp(cur.grab, grab, k); cur.bail = lerp(cur.bail, bail, k);
   cur.pitch = lerp(cur.pitch, pitch, k); cur.side = lerp(cur.side, side, k); cur.lift = lerp(cur.lift, lift, k);
@@ -742,13 +957,34 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
 
   P.body.position.set(cur.bail * 0.5 + cur.wallOffset + cur.carve * 0.055, -totalCrouch, 0);
   P.body.rotation.z = cur.bail * 1.35 + cur.wallLean + carveRoll + cur.grabBodyRoll;
-  P.hips.rotation.y = -1.12 + cur.carve * 0.16 + cur.grabHipYaw;
-  P.torso.rotation.set(
-    cur.crouch * 0.65 + cur.lean + landPos * 0.85 + cur.speedTuck * 1.4 - popK * 0.12,
-    cur.carve * 0.14,
-    cur.side,
-  );
-  P.head.rotation.y = 1.02 - cur.carve * 0.18 - cur.grabHipYaw * 0.65;
+  P.hips.position.set(0, RIG.hip, 0);
+  P.hips.rotation.set(0, -1.12 + cur.carve * 0.16 + cur.grabHipYaw, 0);
+  if (walking) P.hips.rotation.set(0, Math.sin(wp) * 0.14 * wa, 0);   // chest faces forward, hips counter-rotate with the stride
+  // Shoulders open ~30° toward the nose over the hips in the stance, twisting further into carves.
+  const twist = cur.stance * (STANCE_TWIST + cur.carve * 0.12);
+  const torsoPitch = cur.crouch * 0.65 + cur.lean + landPos * 0.85 + cur.speedTuck * 1.4 - popK * 0.12 + cur.stance * 0.1;
+  P.torso.rotation.set(torsoPitch, cur.carve * 0.14 + twist, cur.side);
+  P.head.rotation.y = 1.02 - cur.carve * 0.18 - cur.grabHipYaw * 0.65 - twist * 0.85;
+  if (walking) { P.torso.rotation.set(0.06 + cur.crouch * 0.4 + wa * 0.3, -Math.sin(wp) * 0.26 * wa, Math.sin(wp) * 0.04 * wa); P.head.rotation.set(-0.06 - wa * 0.22, Math.sin(wp) * 0.05 * wa, 0); P.body.position.y = -totalCrouch + Math.abs(Math.sin(wp)) * 0.075 * wa; P.body.rotation.z = 0; }
+  P.head.rotation.x = -cur.stance * clamp(torsoPitch, 0, 0.6) * 0.6;   // eyes up the line, not at the deck
+  P.head.rotation.z = cur.stance * (0.09 + cur.carve * 0.08);           // subtle cocked tilt, leaning into carves
+  if (cw > 0) {
+    // Clip body: hips/torso/head from the authored pose, then additive overlays — carve lean & shoulder swing
+    // (steer), landing squash / speed tuck (spring state), grind & manual balance (p2). The air clip authors the
+    // ollie pop itself, so the procedural pop impulse only drives the deck here.
+    const c = cur.cv;
+    P.body.position.lerp(clipV.set(cur.carve * 0.055, -(cur.landCompress + cur.speedTuck), 0), cw);
+    P.body.rotation.z = lerp(P.body.rotation.z, carveRoll, cw);
+    P.hips.position.lerp(clipV.fromArray(c, CV.hp), cw);
+    clipQ.fromArray(c, CV.hq).premultiply(clipQ2.setFromAxisAngle(Y_AXIS, cur.carve * 0.16));
+    P.hips.quaternion.slerp(clipQ, cw);
+    const balance = pose === POSE.manual ? p2 * 0.2 : 0;
+    clipQ.fromArray(c, CV.tq).multiply(clipQ2.setFromEuler(clipEuler.set(
+      landPos * 0.85 + cur.speedTuck * 1.4 + balance, cur.carve * 0.26, cur.side)));
+    P.torso.quaternion.slerp(clipQ, cw);
+    clipQ.fromArray(c, CV.dq).multiply(clipQ2.setFromEuler(clipEuler.set(0, -cur.carve * 0.18, cur.carve * 0.08)));
+    P.head.quaternion.slerp(clipQ, cw);
+  }
 
   P.board.position.set(-cur.wallOffset + cur.grabShiftX, RIG.board + cur.lift + flipLift, cur.grabShiftZ + flipShiftZ);
   P.board.rotation.set(
@@ -767,6 +1003,14 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
     const held = P.torso.localToWorld(posePoint.set(-0.68, 0.49, 0));
     P.root.worldToLocal(held); P.board.position.copy(held); P.board.rotation.z = 0.65;
   }
+  if (walking) {
+    // Caveman: deck carried by the trucks in the trail hand, hanging on its side at the hip, nose forward.
+    P.root.updateMatrixWorld(true);
+    const held = P.torso.localToWorld(posePoint.set(-0.42, -0.04 + Math.sin(wp * 2) * 0.025 * wa, 0.05 + Math.sin(wp + 0.6) * 0.06 * wa));
+    P.root.worldToLocal(held);
+    P.board.position.copy(held);
+    P.board.rotation.set(0.12 - wa * 0.05, 0, -Math.PI / 2 + Math.sin(wp) * 0.05 * wa, 'YXZ');
+  }
   if (cur.bail > 0.05) P.board.rotation.z = cur.bail * 2.6;
   P.root.updateMatrixWorld(true);
   P.board.getWorldQuaternion(tmpOrient);
@@ -776,7 +1020,7 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
   for (let i = 0; i < 2; i++) {
     const gf = activeGrab ? (i === 0 ? activeGrab.foot0 : activeGrab.foot1) : null;
     const foot = posePoint.set(gf ? gf[0] : 0, gf ? gf[1] : 0.09, gf ? gf[2] : (i === 0 ? -0.27 : 0.27));
-    const loose = pose === POSE.flip || pose === POSE.specialFlip || christ;
+    const loose = pose === POSE.flip || pose === POSE.specialFlip || christ || walking;
     let shoeOrientation = tmpOrient;
     if (loose) {
       let fx = i ? -0.02 : 0.02, fy = RIG.board + 0.14, fz = i ? 0.27 : -0.27;
@@ -807,6 +1051,10 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
           else { fy += 0.04 * arc; fz -= 0.03 * arc; }
         }
       }
+      if (walking) {
+        const ph = wp + (i ? Math.PI : 0), swing = Math.sin(ph) * 0.3 * wa;
+        fx = i ? 0.11 : -0.11; fz = Math.sin(ph) * 0.46 * wa; fy = 0.061 + Math.max(0, Math.cos(ph)) * 0.3 * wa;
+      }
       foot.set(fx, fy, fz);
       P.root.localToWorld(foot);
       if (pose === POSE.flip && flipCatch > 0) {
@@ -836,9 +1084,24 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
       const floor = P.root.localToWorld(poseFloor.set(0.25, 0.061, -0.27 - Math.cos(t * 9) * 0.16));
       foot.lerp(floor, push);
     }
-    P.hips.worldToLocal(foot);
-    const legBend = (pose === POSE.grab && grabIdx === 2 && i === 1) ? tmpLegBend.set(0.35, 0, 1)
+    let legBend = (pose === POSE.grab && grabIdx === 2 && i === 1) ? tmpLegBend.set(0.35, 0, 1)
       : (pose === POSE.grab && grabIdx === 1 && i === 0) ? tmpLegBend.set(-0.35, 0, 1) : Z;
+    const footW = loose ? 0 : cw;
+    if (footW > 0) {
+      // Foot IK on the clip: soles pinned to the deck sockets (grip tape), plus the authored lift for
+      // push/air (relative to the socket) or the free root-space foot for bails. Shoes follow the deck.
+      const c = cur.cv, l = CV.leg + i * 12, off = c[l + 10], free = c[l + 11];
+      P.board.localToWorld(clipFoot.set(0, 0.09, i === 0 ? -0.27 : 0.27));
+      clipFoot.add(clipV.fromArray(c, l).sub(SOCKETS[i]).multiplyScalar(off).applyQuaternion(tmpRootQuat));
+      if (free > 0) clipFoot.lerp(P.root.localToWorld(clipV.fromArray(c, l)), free);
+      foot.lerp(clipFoot, footW);
+      clipQ.fromArray(c, l + 6);
+      clipShoe.copy(tmpOrient).slerp(clipQ2.copy(tmpOrient).multiply(clipQ), off);
+      if (free > 0) clipShoe.slerp(clipQ3.copy(tmpRootQuat).multiply(clipQ), free);
+      shoeOrientation = clipShoe.copy(clipQ3.copy(shoeOrientation).slerp(clipShoe, footW));
+      legBend = clipKnee.copy(legBend).lerp(clipV.fromArray(c, l + 3).normalize(), footW);
+    }
+    P.hips.worldToLocal(foot);
     reach(P.legs[i], foot, legBend, shoeOrientation);
   }
   P.root.updateMatrixWorld(true);
@@ -846,6 +1109,7 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
   const curProfile = GRAB_PROFILES[cur.variant] ?? GRAB_PROFILES[0];
   const grabbingHand = pose === POSE.specialGrab ? (cur.variant === 2 ? 0 : 1) : curProfile.hand;
   const effArm = Math.max(0.05, cur.arm - cur.speedTuck * 0.9 + popK * 0.22);
+  stanceHandTargets(pose, p1, t, cur, landPos, popK, dt);
   for (let i = 0; i < 2; i++) {
     const carveArmY = (i === 0 ? 1 : -1) * cur.carve * 0.09;
     const carveArmZ = (i === 0 ? -1 : 1) * cur.carve * 0.06;
@@ -854,6 +1118,25 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
       0.04 + effArm * 0.22 - landPos * 0.40 + carveArmY,
       0.08 + carveArmZ,
     );
+    let bend = armBends[i];
+    if (walking) {
+      cur.stance = 0;
+      if (i === 0) hand.set(-0.40, -0.02 + Math.sin(wp * 2) * 0.025 * wa, 0.05 + Math.sin(wp + 0.6) * 0.06 * wa);       // gripping the board
+      else hand.set(0.30, 0.02 + Math.max(0, Math.sin(wp)) * 0.1 * wa, Math.sin(wp) * 0.42 * wa);   // energetic arm pump                                  // free arm swings with the stride
+    } else if (cur.stance > 0.001) {
+      hand.lerp(cur.stanceHands[i], cur.stance);
+      bend = tmpArmBend.copy(armBends[i]).lerp(stanceBends[i], cur.stance);
+    }
+    if (cw > 0) {
+      // Clip arms: authored hand goal + elbow hint (torso space), with the same carve / landing / tuck / pop overlay.
+      const a = CV.arm + i * 10, s = i ? 1 : -1;
+      clipHand.fromArray(cur.cv, a);
+      clipHand.z -= cur.carve * 0.16;
+      clipHand.y += s * cur.carve * 0.07 - landPos * 0.4 - cur.speedTuck * 0.35;
+      clipHand.x += s * (Math.abs(cur.carve) * 0.04 + landPos * 0.12 - cur.speedTuck * 0.4);
+      hand.lerp(clipHand, cw);
+      bend = tmpArmBend.copy(bend).lerp(clipV.fromArray(cur.cv, a + 3).normalize(), cw);
+    }
     if (christ) {
       hand.set(i ? 0.74 : -0.68, 0.49, 0);
       if (i === 0) { const goal = P.board.localToWorld(poseGoal.set(0, 0, 0)); P.torso.worldToLocal(goal); hand.copy(goal); }
@@ -871,7 +1154,8 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
         hand.lerp(poseGoal, cur.grab);
       }
     }
-    reach(P.arms[i], hand, armBends[i]);
+    reach(P.arms[i], hand, bend);
+    if (cw > 0) P.arms[i].tip.quaternion.slerp(clipQ.fromArray(cur.cv, CV.arm + i * 10 + 6), cw);   // relaxed wrist
   }
 
   // Secondary motion: hood jiggle spring, deck flex on landings / pops, trucks steering with the carve.
@@ -904,9 +1188,20 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
   cur.prevZ = P.root.position.z;
 }
 
-/** Pack actual item silhouettes into the crate; no floating inventory orbit. */
+/** Cargo chips sit on the lumbar pack's magnetic rack (rack-local -Z points away from the back). */
+const CARGO_SCALE = 0.58;
+function cargoSlot(m, it, i) {
+  const col = i % 3, row = Math.floor(i / 3) % 2, layer = Math.floor(i / 6);
+  m.position.set((col - 1) * 0.085, -0.032 + row * 0.066, -(0.034 + layer * 0.058));
+  m.rotation.set(it === 'plate' ? -0.3 : 0.1, i * 1.7, it === 'gear' || it === 'wire' || it === 'bearing' ? 0.25 : 0);
+  m.scale.setScalar(CARGO_SCALE);
+  return m;
+}
+
+/** Pack actual item silhouettes onto the rear rack; an empty bag leaves the silhouette clean. */
 export function updateCargo(P, bag, t, ghostMat = null) {
   const previous = P.bagItems ?? (P.bagItems = []);
+  P.cargo.visible = bag.length > 0;
   let changed = previous.length !== bag.length;
   for (let i = 0; !changed && i < bag.length; i++) changed = previous[i] !== bag[i];
   if (changed) {
@@ -920,12 +1215,7 @@ export function updateCargo(P, bag, t, ghostMat = null) {
     const key = bag.join(',');
     P.bagKey = key;
     for (const child of [...P.cargo.children]) P.cargo.remove(child);
-    bag.forEach((it, i) => {
-      const m = itemMesh(it, ghostMat);
-      m.position.set((i % 3 - 1) * 0.135, 0.055 + Math.floor(i / 6) * 0.075, (Math.floor(i / 3) % 2 - 0.5) * 0.11);
-      m.rotation.set(it === 'plate' ? -0.3 : 0.1, i * 1.7, it === 'gear' || it === 'wire' || it === 'bearing' ? 0.25 : 0);
-      P.cargo.add(m);
-    });
+    bag.forEach((it, i) => P.cargo.add(cargoSlot(itemMesh(it, ghostMat), it, i)));
   }
   P.rack.rotation.x = Math.sin(t * 3) * 0.008;
   if (P.skinned && !P.ghost) syncSkin(P);
@@ -936,9 +1226,7 @@ function updateGhostCargo(P, bag, material) {
   if (!bag.length) return;
   const geos = [];
   for (let i = 0; i < bag.length; i++) {
-    const it = bag[i], m = itemMesh(it, material);
-    m.position.set((i % 3 - 1) * 0.135, 0.055 + Math.floor(i / 6) * 0.075, (Math.floor(i / 3) % 2 - 0.5) * 0.11);
-    m.rotation.set(it === 'plate' ? -0.3 : 0.1, i * 1.7, it === 'gear' || it === 'wire' || it === 'bearing' ? 0.25 : 0); m.updateMatrix();
+    const it = bag[i], m = cargoSlot(itemMesh(it, material), it, i); m.updateMatrix();
     const geo = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry.clone();
     for (const name of Object.keys(geo.attributes)) if (name !== 'position' && name !== 'normal') geo.deleteAttribute(name);
     geo.applyMatrix4(m.matrix);

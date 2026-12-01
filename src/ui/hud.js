@@ -8,6 +8,9 @@ import { Shop, BountyBoard, UPGRADES, DECKS, attachShop } from '../game/shop.js'
 import { Tutorial, attachTutorial, STEPS } from '../game/tutorial.js';
 import * as GhostMod from '../game/ghosts.js';
 import { machineLabelInfo } from '../game/machines.js';
+import { getPieceIcon, warmPieceIcons } from './pieceIcons.js';
+import { Vector3 } from 'three';
+import { guideAction } from '../game/guide.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -40,6 +43,107 @@ function rollToward(r, target, dt) {
 }
 
 const SHIP_SHOW = ['ingot', 'plate', 'gear', 'steel', 'wire', 'bearing', 'motor', 'truck'];
+const ITEM_CODE = {
+  ore: '<svg viewBox="0 0 24 24"><path d="M5 17L3 10l6-5 8 1 4 6-3 6-7 2z"/></svg>',
+  scrap: '<svg viewBox="0 0 24 24"><path d="M4 6l8-3 8 5-3 9-9 4-5-6zm5 5v4h6v-4z"/></svg>',
+  copper: '<svg viewBox="0 0 24 24"><path d="M6 5h12v3H6zm-1 5h14v3H5zm1 5h12v3H6z"/></svg>',
+  ingot: '<svg viewBox="0 0 24 24"><path d="M6 8h12l3 8H3z"/></svg>',
+  plate: '<svg viewBox="0 0 24 24"><path d="M3 7h18v10H3zm3 2v2h2V9zm10 0v2h2V9zM6 13v2h2v-2zm10 0v2h2v-2z"/></svg>',
+  gear: '<svg viewBox="0 0 24 24"><path d="M10 2h4l1 3 3 1 2-2 3 3-2 2 1 3 3 1v4l-3 1-1 3 2 2-3 3-2-2-3 1-1 3h-4l-1-3-3-1-2 2-3-3 2-2-1-3-3-1v-4l3-1 1-3-2-2 3-3 2 2 3-1zm2 6a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/></svg>',
+  steel: '<svg viewBox="0 0 24 24"><path d="M4 5h16v3h-6v8h6v3H4v-3h6V8H4z"/></svg>',
+  wire: '<svg viewBox="0 0 24 24"><path d="M4 6h16v3H4zm2 4h12v4H6zm-2 5h16v3H4z"/></svg>',
+  bearing: '<svg viewBox="0 0 24 24"><path d="M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zm0 5a5 5 0 1 1 0 10 5 5 0 0 1 0-10z"/></svg>',
+  motor: '<svg viewBox="0 0 24 24"><path d="M5 7h11v10H5zm12 3h4v4h-4zM7 4h7v2H7z"/></svg>',
+  truck: '<svg viewBox="0 0 24 24"><path d="M2 7h20v4H2zm4 5h12v3H6zm-2 4a3 3 0 1 0 0 6 3 3 0 0 0 0-6zm16 0a3 3 0 1 0 0 6 3 3 0 0 0 0-6z"/></svg>',
+};
+const TALLY_PIPS = 10;
+const ARC_SEGS = 18;
+const SPARK_N = 48;
+const SPARK_EVERY = 2;
+const FLAVOR_ICON = {
+  heat: '<svg viewBox="0 0 24 24"><path d="M12 2c1 4 6 6 6 12a6 6 0 0 1-12 0c0-3 2-5 3-7 0 3 1 4 2 4 0-4-1-6 1-9z"/></svg>',
+  spin: '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1-8.5 6h3.2A6 6 0 1 0 12 6V3zm0 6a3 3 0 1 1 0 6 3 3 0 0 1 0-6z"/></svg>',
+  lift: '<svg viewBox="0 0 24 24"><path d="M12 3 4 12h5v9h6v-9h5z"/></svg>',
+  pressure: '<svg viewBox="0 0 24 24"><path d="M4 3h16v4h-6v5h4l-6 7-6-7h4V7H4zM3 20h18v2H3z"/></svg>',
+};
+
+/** One annular arc segment (angles in degrees from 12 o'clock) for the trick-meter gauge. */
+function arcSeg(cx, cy, r0, r1, a0, a1) {
+  const pt = (r, a) => {
+    const t = (a * Math.PI) / 180;
+    return `${(cx + r * Math.sin(t)).toFixed(2)} ${(cy - r * Math.cos(t)).toFixed(2)}`;
+  };
+  return `M${pt(r1, a0)} A${r1} ${r1} 0 0 1 ${pt(r1, a1)} L${pt(r0, a1)} A${r0} ${r0} 0 0 0 ${pt(r0, a0)}Z`;
+}
+
+function mixHex(a, b, t) {
+  const pa = [1, 3, 5].map((i) => parseInt(a.slice(i, i + 2), 16));
+  const pb = [1, 3, 5].map((i) => parseInt(b.slice(i, i + 2), 16));
+  return `rgb(${pa.map((v, i) => Math.round(v + (pb[i] - v) * t)).join(',')})`;
+}
+
+// ---- input-aware glyphs ----
+// Every hotkey is a <kbd data-kb data-pad>. paintKbd() flips its face (and pad colour) the instant the device changes;
+// foreign <kbd>s (tutorial, build.js) are annotated by the observer in HUD._watchGlyphs.
+let DEV = 'keyboard';
+const PAD_OF = {
+  TAB: 'Back', SPACE: 'A', J: 'X', K: 'B', L: 'Y', Z: 'LB', O: 'RT', X: 'B', ESC: 'Start', ENTER: 'A',
+  LMB: 'A', RMB: 'B', Q: 'LB', E: 'RB', F: 'LS', W: 'LS', S: 'LS', 'W/S': 'LS', 'A/D': 'LS', WASD: 'LS', M: 'RS', N: 'Y', G: '', B: '',
+  START: 'Start', SELECT: 'Back', BACK: 'Back', '~': 'RS',
+};
+const PAD_TOKENS = new Set(['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'LS', 'RS', 'START', 'SELECT', 'BACK', 'D-PAD']);
+const padLabel = (t) => ({ START: 'Start', SELECT: 'Back', BACK: 'Back' })[String(t).toUpperCase()] || t;
+function padOf(kb, build) {
+  const k = String(kb).trim().toUpperCase();
+  if (k === 'R') return build ? 'Y' : 'Start';
+  return k in PAD_OF ? PAD_OF[k] : '';
+}
+function attrEsc(t) { return String(t).replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;'); }
+/** Dual glyph. pad === undefined → derived from the keyboard key; '' → no pad binding (stays a dim keycap). */
+function kbd(kb, pad) {
+  const p = pad === undefined ? padOf(kb) : padLabel(pad);
+  const shown = DEV === 'gamepad' ? (p || kb) : kb;
+  return `<kbd data-kb="${attrEsc(kb)}" data-pad="${attrEsc(p)}"${DEV === 'gamepad' && p ? ` data-pg="${attrEsc(p.toUpperCase())}"` : ''}${DEV === 'gamepad' && !p ? ' class="np"' : ''}>${attrEsc(shown)}</kbd>`;
+}
+function paintKbd(el, dev) {
+  const kb = el.dataset.kb, pad = el.dataset.pad, usePad = dev === 'gamepad';
+  const txt = usePad ? (pad || kb) : kb;
+  if (el.textContent !== txt) el.textContent = txt;
+  if (usePad && pad) el.dataset.pg = pad.toUpperCase(); else delete el.dataset.pg;
+  el.classList.toggle('np', usePad && !pad);
+}
+/** Tutorial strings hold <b>KEY</b> tokens; turn the ones that are real glyphs into live <kbd>s. */
+const KB_TOKENS = new Set(['W', 'A/D', 'A', 'D', 'S', 'W/S', 'SPACE', 'SHIFT', 'TAB', 'C', 'R', 'L', 'J', 'K', 'T', 'Z', 'F', 'G', 'B', 'LMB', 'RMB', 'X', 'ESC', 'V', 'U', 'Q', 'E', 'O']);
+function glyphify(html, dev, build) {
+  return html.replace(/<b>([^<]{1,8})<\/b>/g, (m, tok) => {
+    const t = tok.trim();
+    if (dev === 'gamepad') {
+      if (!PAD_TOKENS.has(t.toUpperCase())) return m;
+      return `<kbd data-kb="${attrEsc(t)}" data-pad="${attrEsc(padLabel(t))}" data-pg="${attrEsc(padLabel(t).toUpperCase())}">${attrEsc(padLabel(t))}</kbd>`;
+    }
+    if (!KB_TOKENS.has(t.toUpperCase())) return m;
+    return `<kbd data-kb="${attrEsc(t)}" data-pad="${attrEsc(padOf(t, build))}">${attrEsc(t)}</kbd>`;
+  });
+}
+/** Tokens are 'KEY' or 'KEY|PADGLYPH'. padOnly: tokens are already pad glyphs. */
+function pill(keys, label, cls = '', padOnly = false) {
+  const ks = (Array.isArray(keys) ? keys : [keys]).map((k) => {
+    const [a, b] = String(k).split('|');
+    return padOnly ? kbd(padLabel(a), padLabel(a)) : kbd(a, b);
+  }).join('');
+  return `<div class="hint-pill ${cls}">${ks}<span>${label}</span></div>`;
+}
+const ppill = (keys, label, cls = '') => pill(keys, label, cls, true);
+
+/** Pad recording hint: tap LB rewinds, hold fills toward cancel. */
+function recLbHint(hold) {
+  const p = Math.max(0, Math.min(1, hold || 0));
+  const fill = p > 0.02
+    ? `background:linear-gradient(90deg,rgba(255,90,90,.92) ${(p * 100).toFixed(1)}%,rgba(18,22,32,.72) ${(p * 100).toFixed(1)}%)`
+    : '';
+  const style = fill ? ` style="${fill}"` : '';
+  return `<div class="hint-pill rec"${style}>${kbd('LB', 'LB')}<span>tap rewind · hold cancel</span></div>`;
+}
 
 function cssCol(c) {
   if (typeof c === 'number') return `#${c.toString(16).padStart(6, '0')}`;
@@ -75,6 +179,33 @@ function qs() {
 }
 function autostart() { return qs().has('autostart'); }
 
+// ---- guidance projection helpers (shared scratch, no per-frame allocation) ----
+const _gv = new Vector3();
+const _gp = { x: 0, y: 0, on: false, ang: 0 };
+/** World -> CSS px. Off-screen/behind points are clamped onto an inset ellipse; `ang` points toward the target. */
+function guideProject(camera, x, y, z, g) {
+  _gv.set(x, y, z).project(camera);
+  let px = _gv.x, py = _gv.y;
+  const behind = _gv.z > 1;
+  if (behind) { px = -px; py = -py; }
+  _gp.on = !behind && Math.abs(px) < 0.94 && Math.abs(py) < 0.9;
+  if (!_gp.on) { const k = 1 / Math.max(1e-4, Math.hypot(px / 0.9, py / 0.62)); px *= k; py *= k; }
+  _gp.ang = Math.atan2(-py * g.H, px * g.W);
+  _gp.x = (px * 0.5 + 0.5) * g.W; _gp.y = (-py * 0.5 + 0.5) * g.H;
+  return _gp;
+}
+function underRects(rects, x, y) {
+  for (let i = 0; i < rects.length; i++) { const r = rects[i]; if (x > r.left - 12 && x < r.right + 12 && y > r.top - 12 && y < r.bottom + 12) return true; }
+  return false;
+}
+/** Lift a muted item swatch toward white so it reads as an accent on the dark tag glass. */
+function liftHex(css) {
+  const n = parseInt(String(css).replace('#', ''), 16);
+  if (Number.isNaN(n)) return css;
+  const l = (c) => Math.round(c + (255 - c) * 0.3);
+  return `rgb(${l((n >> 16) & 255)},${l((n >> 8) & 255)},${l(n & 255)})`;
+}
+
 export class HUD {
   constructor() {
     this.el = {
@@ -89,6 +220,7 @@ export class HUD {
       banner: $('unlock-banner'), bannerTitle: $('unlock-banner-title'), bannerName: $('unlock-banner-name'), bannerChips: $('unlock-banner-chips'),
       zoneStamp: $('zone-stamp'),
       cred: $('cred'), credStamp: $('cred-stamp'),
+      gm: $('ghost-mgr'), gmList: $('gm-list'), gmSub: $('gm-sub'), gmKeys: $('gm-keys'), gmBtn: $('gm-btn'), gmCount: $('gm-count'), loopLocked: $('loop-locked'),
       special: $('special'), specialFill: $('special-fill'), specialLabel: $('special-label'),
       shop: $('skate-shop'), shopBody: $('skate-shop-body'),
       bountyList: $('bounty-list'),
@@ -97,7 +229,15 @@ export class HUD {
       worldMark: $('world-mark'),
       bagWrap: $('bag-wrap'),
       rush: $('rush-widget'), vhs: $('vhs-rewind'), retake: $('retake-modal'),
+      bagCount: $('bag-count'), scoreCombo: $('score-combo'),
+      anEff: $('an-eff-val'), anLine: $('an-line'), anArea: $('an-area'), anRate: $('an-rate'),
+      specialFillG: $('special-fill'), specialTrack: $('special-track'),
     };
+    this._spark = new Array(SPARK_N).fill(0);
+    this._sparkT = SPARK_EVERY;
+    this._anT = 0;
+    this._eff = null;
+    this._arcLit = -1;
     this.cache = {};
     this.flashT = 0;
     this.progression = null;
@@ -118,6 +258,8 @@ export class HUD {
     this._thru = new Map();
     this._padNow = [];
     this._stickHold = 0;
+    this.device = null; this._mode = 'skate'; this._seenInputDev = null;
+    this.ghostMgrOpen = false; this.gmRow = 0; this.gmCol = 0; this._gmRename = null; this._gmConfirm = null; this._gmKey = ''; this._gmT = 0;
     this._uiDevice = 'keyboard';
     this._cred = null;
     this._hotbarKey = '';
@@ -132,6 +274,10 @@ export class HUD {
     this._vhsTimer = 0;
     this.el.rush?.addEventListener('click', (e) => { e.stopPropagation(); window.game?.triggerFreightRush?.(); });
     this.buildTally();
+    this.buildArc();
+    this._watchLayout();
+    this._watchGlyphs();
+    this._bindGhostMgr();
     this.el.goals?.addEventListener('click', (e) => {
       const tab = e.target.closest('[data-tab]')?.dataset?.tab;
       if (tab) {
@@ -193,6 +339,10 @@ export class HUD {
     window.addEventListener('keydown', (e) => {
       if (e.target?.tagName === 'INPUT') return;
       this._uiDevice = 'keyboard';
+      if (e.code === 'KeyM' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && (this.ghostMgrOpen || this._gmAllowed())) {
+        e.preventDefault(); e.stopPropagation(); this.toggleGhostMgr(); return;
+      }
+      if (this.ghostMgrOpen && this._gmKeys(e)) return;
       if (e.code === 'Escape' && (this.shopOpen || this.bookOpen)) {
         e.preventDefault();
         e.stopPropagation();
@@ -300,6 +450,123 @@ export class HUD {
   bindShop(shop, bounties) { this.shop = shop; this.bounties = bounties; if (this.shopOpen) this.renderShop(); }
   bindTutorial(tut) { this.tutorial = tut; this.renderCoach(window.game); }
 
+  // ---------------- next-stop guidance (projected tags · edge pin · build bottlenecks) ----------------
+  _guideEls() {
+    if (this._gEl !== undefined) return this._gEl;
+    const tag = (id) => {
+      const root = $(id);
+      if (!root) return null;
+      return { root, badge: root.querySelector('.gt-badge'), name: root.querySelector('.gt-name'), act: root.querySelector('.gt-act'), dist: root.querySelector('.gt-dist'), key: '', d: -1, hidden: true };
+    };
+    const P = tag('guide-primary'), S = tag('guide-secondary'), E = tag('guide-edge');
+    this._gEl = P && S && E ? { P, S, E, bneck: $('guide-bneck'), pool: [], chip: $('guide-chip'), chipText: null, rects: [], bandL: [0, 0], bandR: [0, 0], rectT: 99, offT: 0, W: 0, H: 0 } : null;
+    return this._gEl;
+  }
+
+  _guideFill(t, s) {
+    if (t.key === s.key) return;
+    t.key = s.key;
+    const energy = s.kind === 'energy';
+    const col = energy ? (FLAVORS[s.item]?.color ?? '#ff8a4d') : (ITEMS[s.item]?.css ?? '#36e2ff');
+    t.root.style.setProperty('--gc', liftHex(col));
+    if (t.badge) { t.badge.style.setProperty('--c', col); t.badge.innerHTML = energy ? `<b style="font-size:14px">${FLAVOR_ICON[s.item] || '⚡'}</b>` : (ITEM_CODE[s.item] || ''); }
+    if (t.name) t.name.textContent = s.name;
+    if (t.act) t.act.textContent = guideAction(s);
+    t.d = -1;
+  }
+
+  _guideShow(t, on) { if (t.hidden === !on) return; t.hidden = !on; t.root.classList.toggle('hidden', !on); }
+
+  _guideRects(g) {
+    g.W = window.innerWidth; g.H = window.innerHeight;
+    g.rects.length = 0;
+    const add = (el) => { const r = el?.getBoundingClientRect(); if (r && r.width && r.height) g.rects.push(r); };
+    const lowest = (sel) => { let b = 0; for (const el of document.querySelectorAll(sel)) { const r = el.getBoundingClientRect(); if (r.height) { b = Math.max(b, r.bottom); add(el); } } return b; };
+    const tl = lowest('#hud-tl > *'), tr = lowest('#hud-tr > *');
+    add(this.el.tally); add($('hud-bc'));
+    let hiTop = g.H;
+    for (const el of document.querySelectorAll('#hints .hint-pill')) { const r = el.getBoundingClientRect(); if (r.height) { hiTop = Math.min(hiTop, r.top); add(el); } }
+    const talTop = this.el.tally?.getBoundingClientRect().top || g.H;
+    g.bandL[0] = tl + 34; g.bandL[1] = Math.max(g.bandL[0] + 20, talTop - 34);
+    g.bandR[0] = tr + 34; g.bandR[1] = Math.max(g.bandR[0] + 20, hiTop - 40);
+  }
+
+  /** Called every frame from main.js with the guide state (game/guide.js). Moves tags via transform only. */
+  updateGuide(st, game, dt) {
+    const g = this._guideEls();
+    if (!g) return;
+    const { P, S, E } = g;
+    g.rectT += dt;
+    if (g.rectT > 1 || g.W !== window.innerWidth || g.H !== window.innerHeight) { g.rectT = 0; this._guideRects(g); }
+    const skate = st?.mode === 'skate' && game.mode === 'skate';
+    // rule 7 chip (bag panel)
+    const chip = skate ? st.chip : '';
+    if (g.chip && chip !== g.chipText) { g.chipText = chip; g.chip.textContent = chip; g.chip.classList.toggle('hidden', !chip); }
+    // build mode: bottleneck badges
+    const build = st?.mode === 'build' && game.mode === 'build';
+    const n = build ? st.bneckN : 0;
+    while (g.pool.length < n) {
+      const b = document.createElement('div'); b.className = 'gb-badge'; b.innerHTML = '<span></span>';
+      g.bneck?.appendChild(b); g.pool.push({ el: b, span: b.firstChild, text: '', tone: '', on: true });
+    }
+    for (let i = 0; i < g.pool.length; i++) {
+      const b = g.pool[i], src = i < n ? st.bneck[i] : null;
+      const sp = src && guideProject(game.camera, src.x, src.y, src.z, g);
+      const on = !!sp && sp.on && !underRects(g.rects, sp.x, sp.y);
+      if (on !== b.on) { b.on = on; b.el.style.display = on ? '' : 'none'; }
+      if (!on) continue;
+      if (b.text !== src.text) { b.text = src.text; b.span.textContent = src.text; }
+      if (b.tone !== src.tone) { b.el.classList.remove(b.tone || 'x'); b.tone = src.tone; if (src.tone) b.el.classList.add(src.tone); }
+      b.el.style.transform = `translate3d(${sp.x.toFixed(1)}px,${sp.y.toFixed(1)}px,0)`;
+    }
+    if (!skate || !st.primary.active) {
+      this._guideShow(P, false); this._guideShow(S, false); E.root.classList.remove('show'); g.offT = 0;
+      if (!skate) this._guideShow(E, false);
+      return;
+    }
+    const sk = game.skater;
+    const busy = sk.mode === 'air' || sk.mode === 'grind' || (sk.combo?.active && sk.combo.mult > 1);
+    // primary
+    const p = st.primary;
+    this._guideFill(P, p);
+    const sp = guideProject(game.camera, p.x, p.y, p.z, g);
+    const onScreen = sp.on;
+    const pOn = onScreen && !underRects(g.rects, sp.x, sp.y);
+    this._guideShow(P, pOn);
+    if (pOn) {
+      // keep the card clear of the top-centre toast row
+      P.root.style.transform = `translate3d(${sp.x.toFixed(1)}px,${Math.max(sp.y, 108).toFixed(1)}px,0)`;
+      P.root.classList.toggle('collapsed', busy);
+      const d = Math.round(Math.hypot(p.x - sk.pos.x, p.z - sk.pos.z));
+      if (d !== P.d && P.dist) { P.d = d; P.dist.textContent = `${d}m`; }
+    }
+    // edge pin: only after the target has been off-screen for 0.6 s
+    g.offT = onScreen ? 0 : g.offT + dt;
+    this._guideFill(E, p);
+    if (!onScreen) {
+      const band = sp.x > g.W / 2 ? g.bandR : g.bandL;
+      const y = Math.max(band[0], Math.min(band[1], sp.y));
+      E.root.style.transform = `translate3d(${sp.x.toFixed(1)}px,${y.toFixed(1)}px,0)`;
+      E.root.style.setProperty('--ang', `${sp.ang.toFixed(3)}rad`);
+      E.root.classList.toggle('lft', sp.x < g.W / 2);
+      const d = Math.round(Math.hypot(p.x - sk.pos.x, p.z - sk.pos.z));
+      if (d !== E.d && E.act) { E.d = d; E.act.textContent = `${guideAction(p)} · ${d}m`; }
+    }
+    this._guideShow(E, !onScreen);
+    E.root.classList.toggle('show', !onScreen && g.offT > 0.6);
+    E.root.classList.toggle('dim', busy);
+    // secondary: on-screen only, hidden mid-combo
+    const s = st.secondary;
+    let sOn = false;
+    if (s.active && !busy) {
+      this._guideFill(S, s);
+      const ss = guideProject(game.camera, s.x, s.y, s.z, g);
+      sOn = ss.on && !underRects(g.rects, ss.x, ss.y);
+      if (sOn) S.root.style.transform = `translate3d(${ss.x.toFixed(1)}px,${Math.max(ss.y, 92).toFixed(1)}px,0)`;
+    }
+    this._guideShow(S, sOn);
+  }
+
   show() { this.el.hud.classList.remove('hidden'); }
 
   set(key, el, html) {
@@ -310,19 +577,380 @@ export class HUD {
   }
 
   buildTally() {
-    this.el.tally.innerHTML = Object.entries(FLAVORS)
-      .map(([k, f]) => `<span class="chip ${k} zero" id="t-${k}" title="${f.desc}"><span>${f.label}</span><span class="n">0</span></span>`)
-      .join('');
+    const pips = '<i></i>'.repeat(TALLY_PIPS);
+    this.el.tally.innerHTML = `<div class="panel-title"><span class="pt-ico ico-bolt"></span><span class="pt-txt">TRICK ENERGY</span><span id="t-stoke" class="pt-count"></span></div>` +
+      Object.entries(FLAVORS)
+        .map(([k, f]) => `<div class="t-row ${k} zero" id="t-${k}" title="${f.label} — from ${f.desc}">
+          <span class="t-ico">${FLAVOR_ICON[k] || ''}</span><span class="t-nm">${f.label}</span>
+          <span class="t-pips">${pips}</span><span class="n">0</span></div>`)
+        .join('');
     this.tallyEls = {};
-    for (const k of Object.keys(FLAVORS)) this.tallyEls[k] = { chip: $(`t-${k}`), n: $(`t-${k}`).querySelector('.n'), v: 0 };
+    for (const k of Object.keys(FLAVORS)) {
+      const chip = $(`t-${k}`);
+      this.tallyEls[k] = { chip, n: chip.querySelector('.n'), pips: [...chip.querySelectorAll('.t-pips i')], v: 0 };
+    }
+    this.el.stoke = $('t-stoke');
+  }
+
+  /** Curved segmented TRICK METER gauge (special meter). */
+  buildArc() {
+    const track = this.el.specialTrack, fill = this.el.specialFillG;
+    if (!track || !fill) return;
+    const span = 34, gap = 0.9;
+    const step = (span * 2) / ARC_SEGS;
+    let t = '', f = '';
+    for (let i = 0; i < ARC_SEGS; i++) {
+      const a0 = -span + i * step + gap / 2, a1 = a0 + step - gap;
+      const d = arcSeg(180, 300, 262, 290, a0, a1);
+      t += `<path d="${d}"/>`;
+      f += `<path d="${d}" style="--seg:${mixHex('#36E2FF', '#3AE8B0', i / (ARC_SEGS - 1))}"/>`;
+    }
+    track.innerHTML = t;
+    fill.innerHTML = f;
+    this._arcSegs = [...fill.querySelectorAll('path')];
+  }
+
+  // ---------- input device (KB/M ↔ controller) ----------
+  get _uiDevice() { return this.device; }
+  set _uiDevice(v) { this.setDevice(v); }
+
+  setDevice(d) {
+    d = d === 'gamepad' ? 'gamepad' : 'keyboard';
+    if (d === this.device) return;
+    this.device = d; DEV = d; this._seenInputDev = d;
+    document.body.classList.toggle('dev-pad', d === 'gamepad');
+    document.body.dataset.dev = d;
+    const gi = window.game?.input;
+    if (gi && gi.lastDevice !== d) gi.lastDevice = d; // mouse use must also release build.js's pad-cursor mode
+    this.refreshGlyphs();
+    if (this.el.hud) this.setMode(this._mode, d);
+    if (this.shopOpen) this.renderShop();
+    if (this.bookOpen) this.renderBook();
+    if (this.ghostMgrOpen) this._gmRender(true);
+    this.cache.hints = null;
+  }
+
+  /** Follow Input.lastDevice, but only on change so a later mouse/key switch isn't overridden by a stale value. */
+  syncDevice(d) {
+    if (!d || d === this._seenInputDev) return;
+    this._seenInputDev = d;
+    this.setDevice(d);
+  }
+
+  refreshGlyphs(root = document) {
+    root.querySelectorAll('kbd[data-kb]').forEach((el) => paintKbd(el, this.device));
+  }
+
+  _watchGlyphs() {
+    const toKb = () => { this._uiDevice = 'keyboard'; };
+    window.addEventListener('mousedown', toKb, true);
+    window.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'touch') toKb(); }, true);
+    window.addEventListener('wheel', toKb, { capture: true, passive: true });
+    window.addEventListener('mousemove', (e) => { if (Math.abs(e.movementX) + Math.abs(e.movementY) >= 2) toKb(); }, { capture: true, passive: true });
+    let queued = false;
+    const annotate = () => {
+      queued = false;
+      const fresh = document.querySelectorAll('kbd:not([data-kb])');
+      fresh.forEach((el) => {
+        const kb = el.textContent.trim();
+        if (!kb) return;
+        el.dataset.kb = kb; el.dataset.pad = padOf(kb, this._mode === 'build');
+        paintKbd(el, this.device);
+      });
+    };
+    if (typeof MutationObserver !== 'undefined') {
+      new MutationObserver(() => { if (!queued) { queued = true; requestAnimationFrame(annotate); } })
+        .observe(document.body, { childList: true, subtree: true });
+    }
+  }
+
+  // ---------- LOOP LOCKED banner ----------
+  loopLocked(sub = '') {
+    const el = this.el.loopLocked;
+    if (!el) return;
+    el.querySelector('.ll-sub').textContent = sub;
+    el.classList.remove('hidden');
+    retrigger(el, 'on');
+    clearTimeout(this._llT);
+    this._llT = setTimeout(() => el.classList.add('hidden'), 1900);
+  }
+
+  // ---------- Ghost Manager ----------
+  _gmAllowed() {
+    const g = window.game;
+    if (!g?.started || g.paused || g._pendingRetake) return false;
+    if (this.shopOpen || this.bookOpen) return false;
+    return !$('title') || $('title').classList.contains('hidden') || $('title').style.display === 'none';
+  }
+
+  _gmGhosts() { return window.game?.ghosts || []; }
+  _gmH() { return window.game?.ghostHandlers?.() || {}; }
+
+  toggleGhostMgr(force) {
+    const el = this.el.gm;
+    if (!el) return;
+    const was = this.ghostMgrOpen;
+    const next = force ?? !was;
+    if (next === was) return;
+    if (next && !this._gmAllowed()) return;
+    this.ghostMgrOpen = next;
+    el.classList.toggle('hidden', !next);
+    this._gmRename = null; this._gmConfirm = null;
+    if (next) {
+      this.tooltip(null);
+      this.gmRow = Math.min(this.gmRow, this._gmGhosts().length); this.gmCol = 0;
+      this._gmRender(true);
+      window.game?.sfx?.click?.();
+    } else {
+      this.consumeUntilRelease();
+      window.game?.input?.suppress?.(['record', 'cancel', 'mode', 'rotate']);
+    }
+  }
+
+  ghostMgrDirty() { this._gmKey = ''; }
+
+  _gmCombo(g) {
+    let v = this._gmComboCache?.get(g.events);
+    if (v == null) {
+      v = 0; let run = 0;
+      for (const e of g.events || []) {
+        if (e.type === 'gain') { run++; v = Math.max(v, run); } else if (e.type === 'comboEnd') run = 0;
+      }
+      (this._gmComboCache ??= new WeakMap()).set(g.events, v);
+    }
+    return v;
+  }
+
+  _gmStatus(g) {
+    let dg;
+    try { dg = g.diagnostic?.() || { status: 'ok', label: 'OK' }; } catch { dg = { status: 'ok', label: 'OK' }; }
+    if (g.enabled !== false && g.glitch > 0) return { cls: 'glitch', text: 'GLITCHED', why: 'Collided with another ghost' };
+    const map = { ok: ['ok', 'ACTIVE'], off: ['off', 'DISABLED'], idle: ['idle', 'IDLE'], jammed: ['jammed', 'JAMMED'], broken: ['broken', 'BROKEN'] };
+    const [cls, text] = map[dg.status] || ['ok', 'ACTIVE'];
+    return { cls, text, why: dg.label };
+  }
+
+  ghostMgrTick(ghosts, handlers) {
+    const n = ghosts?.length ?? 0;
+    if (this.el.gmCount && this.cache.gmN !== n) { this.cache.gmN = n; this.el.gmCount.textContent = String(n); }
+    if (!this.ghostMgrOpen) return;
+    const now = performance.now();
+    if (now - this._gmT < 200) return;
+    this._gmT = now;
+    this._gmRender(false);
+  }
+
+  _gmRender(force) {
+    const el = this.el.gmList;
+    if (!el) return;
+    const ghosts = this._gmGhosts();
+    const n = ghosts.length;
+    this.gmRow = Math.max(0, Math.min(this.gmRow, n));
+    if (this.gmCol > 4) this.gmCol = 4;
+    const rec = !!window.game?.recorder?.active, build = window.game?.mode === 'build';
+    const rows = ghosts.map((g) => {
+      const st = this._gmStatus(g), a = g.actor || {};
+      return { g, st, dur: g.duration || 0, peak: g.peakMult ?? 1, combo: this._gmCombo(g), bag: a.bag?.length ?? 0, cap: a.bagCap ?? 6,
+        hits: a.interactions || 0, shipped: a.shippedTotal || 0, ipm: g.itemsPerMin || 0, on: g.enabled !== false };
+    });
+    const key = `${this.device}|${build}|${rec}|${this.gmRow}|${this.gmCol}|${this._gmRename}|${this._gmConfirm?.id}|` + rows.map((r) =>
+      `${r.g.id}:${r.g.name}:${r.st.text}:${r.on}:${r.dur.toFixed(1)}:${r.peak}:${r.combo}:${r.bag}/${r.cap}:${r.hits}:${r.shipped}:${r.ipm.toFixed(1)}`).join('|');
+    if (!force && key === this._gmKey) return;
+    if (!force && this._gmRename != null && el.querySelector('input.gm-rename:focus')) { this._gmKey = key; return; }
+    this._gmKey = key;
+    const active = rows.filter((r) => r.on && r.st.cls !== 'broken').length;
+    if (this.el.gmSub) this.el.gmSub.textContent = `${n} ghost${n === 1 ? '' : 's'} · ${active} working`;
+    if (!n) {
+      el.innerHTML = `<div class="gm-empty"><b>No ghosts yet.</b><span>Record a loop through your machines and it becomes a worker that runs forever. Skate away from the start ring, then ${this.device === 'gamepad' ? 'cross back through it' : 'skate back through it'} — the loop locks the instant you touch the ring.</span></div>`;
+    } else {
+      el.innerHTML = rows.map((r, i) => {
+        const g = r.g, sel = this.gmRow === i;
+        const confirm = this._gmConfirm?.id === g.id;
+        const f = (c) => (sel && this.gmCol === c ? ' gm-focus' : '');
+        const name = this._gmRename === g.id
+          ? `<input class="gm-rename" type="text" maxlength="18" value="${attrEsc(g.name)}" spellcheck="false" />`
+          : `<span class="gm-nm">${escHtml(g.name)}</span>`;
+        return `<div class="gm-row st-${r.st.cls}${r.on ? '' : ' is-off'}${sel ? ' sel' : ''}" data-i="${i}" data-id="${g.id}" style="--c:${cssCol(g.color)}">
+          <span class="gm-sw"></span>
+          <div class="gm-main">
+            <div class="gm-name">${name}<span class="gm-st st-${r.st.cls}" title="${attrEsc(r.st.why || '')}">${r.st.text}</span>${g.cloneOf != null ? '<span class="gm-tag">CLONE</span>' : ''}</div>
+            <div class="gm-stats">
+              <span><i>LOOP</i>${r.dur.toFixed(1)}s</span><span><i>PEAK</i>×${r.peak}</span><span><i>COMBO</i>${r.combo}</span>
+              <span><i>CARGO</i>${r.bag}/${r.cap}</span><span><i>HITS</i>${r.hits}</span><span><i>SHIPPED</i>${r.shipped}</span>
+            </div>
+          </div>
+          <div class="gm-acts">
+            <button type="button" data-act="toggle" class="${r.on ? 'is-on' : 'is-off'}${f(0)}" title="Enable / disable (${this.device === 'gamepad' ? 'X' : 'Space'})">${r.on ? 'ON' : 'OFF'}</button>
+            <button type="button" data-act="rename" class="${f(1).trim()}" title="Rename">RENAME</button>
+            <button type="button" data-act="retake" class="${f(2).trim()}" title="Re-skate this line against its pacer">RETAKE</button>
+            <button type="button" data-act="teleport" class="${f(3).trim()}" title="${build ? 'Fly the camera to the start ring' : 'Teleport to the start ring'}">${build ? 'FOCUS' : 'TELEPORT'}</button>
+            <button type="button" data-act="del" class="danger${f(4)}${confirm ? ' armed' : ''}" title="Delete this ghost">${confirm ? 'SURE?' : 'DELETE'}</button>
+          </div>
+        </div>`;
+      }).join('');
+    }
+    const nb = $('gm-new');
+    if (nb) { nb.classList.toggle('gm-focus', this.gmRow === n); nb.classList.toggle('busy', rec); nb.title = rec ? 'Already recording' : 'Record a new ghost'; }
+    const P = this.device === 'gamepad';
+    if (this.el.gmKeys) {
+      this.el.gmKeys.innerHTML = P
+        ? `${kbd('D-pad', 'D-pad')} move · ${kbd('A', 'A')} select · ${kbd('X', 'X')} on/off · ${kbd('Y', 'Y')} new · ${kbd('B', 'B')} close`
+        : `${kbd('↑↓', '')} row · ${kbd('←→', '')} action · ${kbd('Enter', '')} select · ${kbd('Space', '')} on/off · ${kbd('N', 'Y')} new · ${kbd('M', 'RS')} close`;
+    }
+    this.refreshGlyphs(this.el.gm);
+    this._gmScroll();
+    if (this._gmRename != null) {
+      const inp = el.querySelector('input.gm-rename');
+      if (inp && document.activeElement !== inp) { inp.focus(); inp.select(); }
+    }
+  }
+
+  _gmScroll() {
+    const row = this.gmRow, el = this.el.gmList?.querySelector(`.gm-row[data-i="${row}"]`);
+    el?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  _bindGhostMgr() {
+    const root = this.el.gm;
+    // open buttons (HUD pill + crew panel)
+    document.addEventListener('click', (e) => {
+      const b = e.target.closest?.('#gm-btn, [data-gm="open"]');
+      if (b) { e.stopPropagation(); this.toggleGhostMgr(); }
+    });
+    if (!root) return;
+    for (const type of ['mousedown', 'pointerdown', 'wheel', 'contextmenu', 'dblclick']) root.addEventListener(type, (e) => e.stopPropagation());
+    root.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (e.target === root) { this.toggleGhostMgr(false); return; }
+      const gm = e.target.closest('[data-gm]')?.dataset.gm;
+      if (gm === 'close') { this.toggleGhostMgr(false); return; }
+      if (gm === 'new') { this.gmRow = this._gmGhosts().length; this._gmAct('new'); return; }
+      const btn = e.target.closest('button[data-act]');
+      const row = e.target.closest('.gm-row');
+      if (row) {
+        this.gmRow = Number(row.dataset.i) || 0;
+        if (btn) this.gmCol = ['toggle', 'rename', 'retake', 'teleport', 'del'].indexOf(btn.dataset.act);
+        if (btn) this._gmAct(btn.dataset.act, Number(row.dataset.id));
+        else this._gmRender(true);
+      }
+    });
+    root.addEventListener('keydown', (e) => {
+      const inp = e.target.closest?.('input.gm-rename');
+      if (!inp) return;
+      e.stopPropagation();
+      if (e.code === 'Enter') { e.preventDefault(); this._gmCommitRename(inp.value); }
+      else if (e.code === 'Escape') { e.preventDefault(); this._gmRename = null; this._gmRender(true); }
+    });
+    root.addEventListener('focusout', (e) => {
+      if (e.target.matches?.('input.gm-rename') && this._gmRename != null) setTimeout(() => { if (this._gmRename != null && !root.querySelector('input.gm-rename:focus')) this._gmCommitRename(e.target.value); }, 0);
+    });
+  }
+
+  _gmCommitRename(value) {
+    const id = this._gmRename;
+    this._gmRename = null;
+    if (id != null && value != null && String(value).trim()) {
+      if (!this._gmH().rename?.(id, value)) this.toast('Name can’t be empty', 'warn');
+    }
+    this._gmRender(true);
+    window.game?.input?.suppress?.(['grab', 'menu', 'ollie', 'del']);
+  }
+
+  _gmAct(act, id) {
+    const ghosts = this._gmGhosts(), h = this._gmH();
+    if (act === 'new') { this.toggleGhostMgr(false); h.record?.(); return; }
+    if (id == null) id = ghosts[this.gmRow]?.id;
+    const g = ghosts.find((x) => x.id === id);
+    if (!g) return;
+    if (act !== 'del') this._gmConfirm = null;
+    if (act === 'toggle') { h.toggle?.(id); }
+    else if (act === 'rename') {
+      if (this.device === 'gamepad') { // no text entry on a pad: cycle to the next free callsign
+        const used = new Set(ghosts.map((x) => x.name));
+        const pool = GhostMod.GHOST_NAMES || [];
+        const i = pool.indexOf(g.name);
+        for (let k = 1; k <= pool.length; k++) { const nm = pool[(i + k + pool.length) % pool.length]; if (!used.has(nm)) { h.rename?.(id, nm); break; } }
+      } else { this._gmRename = id; }
+    }
+    else if (act === 'retake') { this.toggleGhostMgr(false); h.retake?.(id); return; }
+    else if (act === 'teleport') { this.toggleGhostMgr(false); h.teleport?.(id); return; }
+    else if (act === 'del') {
+      if (this._gmConfirm?.id === id && performance.now() < this._gmConfirm.until) {
+        this._gmConfirm = null; h.del?.(id); this._ghostChanged();
+        this.gmRow = Math.min(this.gmRow, Math.max(0, this._gmGhosts().length));
+        this.toast(`${g.name} deleted`, 'warn');
+      } else {
+        this._gmConfirm = { id, until: performance.now() + 2600 };
+        clearTimeout(this._gmConfT); this._gmConfT = setTimeout(() => { this._gmConfirm = null; if (this.ghostMgrOpen) this._gmRender(true); }, 2650);
+      }
+    }
+    this._gmRender(true);
+  }
+
+  _gmMove(dr, dc) {
+    const n = this._gmGhosts().length;
+    if (dr) { this.gmRow = (this.gmRow + dr + n + 1) % (n + 1); this._gmConfirm = null; }
+    if (dc && this.gmRow < n) this.gmCol = (this.gmCol + dc + 5) % 5;
+    this._gmRender(true);
+  }
+
+  _gmActivate() {
+    const ghosts = this._gmGhosts();
+    if (this.gmRow >= ghosts.length) { this._gmAct('new'); return; }
+    this._gmAct(['toggle', 'rename', 'retake', 'teleport', 'del'][this.gmCol], ghosts[this.gmRow].id);
+  }
+
+  _gmKeys(e) {
+    const stop = () => { e.preventDefault(); e.stopPropagation(); return true; };
+    switch (e.code) {
+      case 'Escape': this.toggleGhostMgr(false); return stop();
+      case 'ArrowUp': case 'KeyW': this._gmMove(-1, 0); return stop();
+      case 'ArrowDown': case 'KeyS': this._gmMove(1, 0); return stop();
+      case 'ArrowLeft': case 'KeyA': this._gmMove(0, -1); return stop();
+      case 'ArrowRight': case 'KeyD': this._gmMove(0, 1); return stop();
+      case 'Enter': case 'NumpadEnter': this._gmActivate(); return stop();
+      case 'Space': { const g = this._gmGhosts()[this.gmRow]; if (g) this._gmAct('toggle', g.id); else this._gmAct('new'); return stop(); }
+      case 'KeyN': this._gmAct('new'); return stop();
+      case 'Delete': case 'KeyX': { const g = this._gmGhosts()[this.gmRow]; if (g) this._gmAct('del', g.id); return stop(); }
+      case 'F2': { const g = this._gmGhosts()[this.gmRow]; if (g) this._gmAct('rename', g.id); return stop(); }
+      case 'Tab': return stop();
+      default: return false;
+    }
+  }
+
+  _gmPad(ui) {
+    if (ui.dy) this._gmMove(ui.dy, 0);
+    if (ui.dx) this._gmMove(0, ui.dx);
+    if (ui.edge(0)) this._gmActivate();
+    if (ui.edge(2)) { const g = this._gmGhosts()[this.gmRow]; if (g) this._gmAct('toggle', g.id); }
+    if (ui.edge(3)) this._gmAct('new');
+    if (ui.edge(1)) this.toggleGhostMgr(false);
+  }
+
+  /** Keep the side columns clear of the bottom panels (tally / hints / build hotbar) at any viewport. */
+  _watchLayout() {
+    const root = document.documentElement;
+    const sync = () => {
+      const h = (id) => { const e = $(id); return e && e.offsetParent !== null ? Math.ceil(e.getBoundingClientRect().height) : 0; };
+      root.style.setProperty('--tally-h', `${h('tally')}px`);
+      root.style.setProperty('--hints-h', `${h('hints')}px`);
+      root.style.setProperty('--build-h', `${h('hotbar')}px`);
+    };
+    this._syncLayout = sync;
+    if (typeof ResizeObserver !== 'undefined') {
+      const ro = new ResizeObserver(sync);
+      ['tally', 'hints', 'hotbar'].forEach((id) => { const e = $(id); if (e) ro.observe(e); });
+    }
+    window.addEventListener('resize', sync);
+    sync();
   }
 
   setMode(mode, device) {
-    const pad = device === 'gamepad';
-    const html = mode === 'build'
-      ? `BUILD MODE <small>${pad ? 'SELECT' : 'TAB'} → skate</small>`
-      : `SKATE MODE <small>${pad ? 'SELECT' : 'TAB'} → build</small>`;
+    this._mode = mode;
+    const html = `<span class="mb-name">${mode === 'build' ? 'BUILD' : 'SKATE'}</span>${kbd('TAB', 'Back')}`;
     this.el.mode.classList.toggle('build', mode === 'build');
+    this.el.hud.classList.toggle('mode-build', mode === 'build');
+    this.el.hud.classList.toggle('mode-skate', mode !== 'build');
     this.set('mode', this.el.mode, html);
     this.el.buildUI.classList.toggle('hidden', mode !== 'build');
     this.el.combo.style.display = mode === 'build' ? 'none' : '';
@@ -330,38 +958,44 @@ export class HUD {
     this.el.speed.style.display = mode === 'build' ? 'none' : '';
     if (this.el.special) this.el.special.classList.toggle('hidden', mode === 'build');
     if (mode !== 'build') this.tooltip(null);
+    requestAnimationFrame(() => this._syncLayout?.());
   }
 
   hints(mode, device, ctx = {}) {
-    const pad = device === 'gamepad';
+    const pad = this.device === 'gamepad';
     const sk = this._skater;
     let ctxLine = '';
     if (mode === 'skate' && sk) {
-      if (sk.wall) ctxLine = pad ? `<span class="ctx"><b>A</b> wallie · steer off the wall to drop</span>` : `<span class="ctx"><b>SPACE</b> wallie · steer away to exit</span>`;
-      else if (sk.plant) ctxLine = `<span class="ctx">WALLPLANT</span>`;
-      else if (sk.revert) ctxLine = pad ? `<span class="ctx">REVERT · tap <b>RT</b> again for a manual</span>` : `<span class="ctx">REVERT · tap <b>SHIFT</b> again for a manual</span>`;
-      else if (sk.mode === 'air') ctxLine = pad
-        ? `<span class="ctx">hold <b>Y</b> wallride · <b>A</b> wallplant · tap <b>RT</b> to revert</span>`
-        : `<span class="ctx">hold <b>L</b> wallride · <b>SPACE</b> wallplant · tap <b>SHIFT</b> to revert</span>`;
-      else if (sk.lip) ctxLine = pad ? `<span class="ctx"><b>LS</b> up/down balance · <b>A</b> drop in</span>` : `<span class="ctx"><b>W/S</b> balance · <b>SPACE</b> drop in</span>`;
-      else if (sk.mode === 'grind') ctxLine = pad ? `<span class="ctx"><b>LS</b> balance · <b>A</b> ollie off</span>` : `<span class="ctx"><b>A/D</b> balance · <b>SPACE</b> ollie off</span>`;
-      else if (sk.manual) ctxLine = pad ? `<span class="ctx"><b>LS</b> Y balance · <b>A</b> ollie out</span>` : `<span class="ctx"><b>W/S</b> balance · <b>SPACE</b> ollie out</span>`;
-      else if (sk.special?.ready) ctxLine = pad
-        ? `<span class="ctx">SPECIAL · double-tap stick, then flip / grab / grind</span>`
-        : `<span class="ctx">SPECIAL · double-tap a direction, then <b>J</b> / <b>K</b> / <b>L</b></span>`;
+      if (sk.wall) ctxLine = pad ? ppill('A', 'Wallie · steer off to drop', 'ctx') : pill('SPACE', 'Wallie · steer away to exit', 'ctx');
+      else if (sk.plant) ctxLine = ppill('★', 'Wallplant!', 'ctx');
+      else if (sk.revert) ctxLine = pad ? ppill('LS', 'Revert · ↑↓ / ↓↑ for manual', 'ctx') : pill('W/S', 'Revert · ↑↓ / ↓↑ for manual', 'ctx');
+      else if (sk.mode === 'air') ctxLine = pad ? ppill(['Y', 'A'], 'Wallride · Wallplant', 'ctx') : pill(['L', 'SPACE'], 'Wallride · Wallplant', 'ctx');
+      else if (sk.lip) ctxLine = pad ? ppill(['LS', 'A'], 'Balance · Drop in', 'ctx') : pill(['W/S', 'SPACE'], 'Balance · Drop in', 'ctx');
+      else if (sk.mode === 'grind') ctxLine = pad ? ppill(['LS', 'A'], 'Balance · Ollie off', 'ctx') : pill(['A/D', 'SPACE'], 'Balance · Ollie off', 'ctx');
+      else if (sk.manual) ctxLine = pad ? ppill(['LS', 'A'], 'Balance · Ollie out', 'ctx') : pill(['W/S', 'SPACE'], 'Balance · Ollie out', 'ctx');
+      else if (sk.walking) ctxLine = pad ? ppill(['LB', 'RB'], 'Hop on board · A Hop', 'ctx') : pill('V', 'Hop on board · SPACE Hop', 'ctx');
+      else if (sk.special?.ready) ctxLine = pad ? ppill('2×', 'Special · then X / B / Y', 'ctx gold') : pill('2×', 'Special · then J / K / L', 'ctx gold');
     }
+    const rush = `Freight Rush${ctx.rushTokens ? ` ×${ctx.rushTokens}` : ''}`;
     let h;
     if (mode === 'skate') {
-      h = pad
-        ? `${ctxLine}<b>A</b> ollie <b>X</b> flip <b>B</b> grab <b>Y</b> grind <b>RT</b> manual<br><b>START</b> ${ctx.recording ? 'close loop · <b>LB</b> rewind · <b>LT</b> cancel' : 'record'} <b>SELECT</b> build · <b>LS</b> rush${ctx.rushTokens ? ` (${ctx.rushTokens})` : ''}`
-        : `${ctxLine}<b>SPACE</b> ollie <b>J</b> flip <b>K</b> grab <b>L</b> grind <b>SHIFT</b> manual<br><b>R</b> ${ctx.recording ? 'close loop · <b>Z</b> rewind · <b>T</b> retry · <b>C</b> cancel' : 'record · <b>T</b> respawn'} · <b>F</b> rush${ctx.rushTokens ? ` (${ctx.rushTokens})` : ''} · <b>TAB</b> build · <b>B</b> recipes · <b>G</b> shop · <b>ESC</b> menu`;
+      if (pad) {
+        h = ctxLine + (ctx.recording
+          ? ppill('Start', 'Close Loop', 'rec') + recLbHint(ctx.recCancelHold)
+          : ppill('Back', 'Build (Factory)') + ppill('Start', 'Record Ghost') + ppill('RS', 'Ghost Manager')) +
+          ppill('LS', rush) + ppill(['X', 'B', 'Y'], 'Flip · Grab · Grind') + ppill('A', 'Ollie');
+      } else {
+        h = ctxLine + (ctx.recording
+          ? pill('R', 'Close Loop', 'rec') + pill('Z', 'Rewind') + pill('T', 'Retry') + pill('C', 'Cancel Take')
+          : pill('TAB', 'Build (Factory)') + pill('M', 'Ghost Manager') + pill('B', 'Recipes') + pill('G', 'Skate Shop') + pill('R', 'Record Ghost')) +
+          pill('F', rush) + pill(['J', 'K', 'L'], 'Flip · Grab · Grind') + pill('SPACE', 'Ollie');
+      }
     } else {
       const sm = (ctx.snapMode || 'smart').toUpperCase();
       const deg = ctx.snapDeg != null ? `${ctx.snapDeg}°` : '0°';
-      const snapCtx = `<span class="ctx">SNAP: ${sm} · ${deg}</span>`;
-      h = pad
-        ? `${snapCtx}stick move · <b>A</b> place <b>B</b> delete <b>Y</b> rotate <b>LB/RB</b> piece · <b>LS</b> skate/factory · <b>SELECT</b> skate`
-        : `${snapCtx}<b>LMB</b> place (drag rails) <b>RMB</b> delete <b>R</b> rotate · <b>V</b> snap · <b>ALT</b> free · <b>C</b> skate/factory · <b>F</b> filter · <b>U</b>/<b>Ctrl+Z</b> undo<br><b>WASD</b> pan <b>Q/E</b> turn <b>WHEEL</b> zoom (<b>Shift+Wheel</b> fine angle) · <b>B</b> recipes · <b>TAB</b> skate`;
+      h = pill('V|X', `Snap: ${sm} · ${deg}`, 'ctx') + (pad
+        ? ppill('A', 'Place') + ppill('B', 'Delete') + ppill('Y', 'Rotate') + ppill(['LB', 'RB'], 'Piece') + ppill('Back', 'Skate')
+        : pill('LMB', 'Place') + pill('RMB', 'Delete') + pill('R', 'Rotate') + pill('B', 'Recipes') + pill('TAB', 'Skate'));
     }
     this.set('hints', this.el.hints, h);
   }
@@ -386,12 +1020,7 @@ export class HUD {
       else if (cred > this._cred) { this.stampCred(cred - this._cred); retrigger(this.el.cred, 'roll-bump'); }
       this._cred = cred;
     }
-    const sh = stats.shipped;
-    const rate = stats.rate();
-    const shown = SHIP_SHOW.filter((it) => (sh[it] || 0) > 0 || ['ingot', 'plate', 'gear'].includes(it));
-    this.set('shipped', this.el.shipped,
-      shown.map((it) => `<span class="it"><span class="dot" style="background:${ITEMS[it].css}"></span>${sh[it] || 0}</span>`).join('') +
-      `<span class="rate">⇢ ${rate.toFixed(0)}/min</span>`);
+    this.renderAnalytics(stats, dt);
 
     const c = skater.combo;
     if (mode === 'skate') {
@@ -405,7 +1034,7 @@ export class HUD {
         this._setHeldChip(held ? this.el.comboNames?.querySelector('.trick-seg:last-child .trick-chip') : null);
         if (c.points > this._comboPts) retrigger(this.el.comboScore, 'score-pop');
         this._comboPts = c.points;
-        this.set('cs', this.el.comboScore, `${c.points.toLocaleString()} <span class="x">× ${Math.max(1, c.mult)}</span>`);
+        this.set('cs', this.el.comboScore, `${c.points.toLocaleString()} <span class="x">×${Math.max(1, c.mult)}</span>`);
       } else {
         this._setHeldChip(null);
         this._comboPts = 0;
@@ -415,26 +1044,46 @@ export class HUD {
         }
       }
     }
+    const comboMult = mode === 'skate' && c?.active ? Math.max(1, c.mult) : 0;
+    if (this.el.scoreCombo) {
+      this.el.scoreCombo.classList.toggle('hidden', comboMult < 2);
+      this.set('scombo', this.el.scoreCombo, `×${comboMult} <small>COMBO</small>`);
+    }
     const sf = stokeFactor(actor.mult);
+    this.set('stoke', this.el.stoke, sf > 1 ? `STOKE ×${sf.toFixed(2).replace(/0$/, '')}` : '');
+    this.el.stoke?.classList.toggle('hot', sf > 1);
     for (const [k, t] of Object.entries(this.tallyEls)) {
       const v = actor.tally[k];
       if (v !== t.v) {
-        if (v > t.v) { t.chip.classList.add('bump'); setTimeout(() => t.chip.classList.remove('bump'), 120); }
+        if (v > t.v) retrigger(t.chip, 'bump');
         t.v = v;
-        t.n.textContent = v > 0 && sf > 1 ? `${v}×${sf.toFixed(2).replace(/0$/, '')}` : `${v}`;
+        const shownV = Math.round(v * 10) / 10;
+        t.n.textContent = `${shownV}`;
+        const lit = Math.min(TALLY_PIPS, Math.ceil(v - 1e-6));
+        t.pips.forEach((p, i) => p.classList.toggle('on', i < lit));
         t.chip.classList.toggle('zero', v === 0);
+        t.chip.classList.toggle('over', v > TALLY_PIPS);
       }
     }
     const cap = actor.bagCap ?? BAG_CAP;
     const bagKey = `${cap}|${actor.bag.join(',')}`;
     if (this.cache.bag !== bagKey) {
       this.cache.bag = bagKey;
-      let h = '';
-      for (let i = 0; i < cap; i++) {
-        const it = actor.bag[i];
-        h += it ? `<div class="slot" style="background:${ITEMS[it]?.css || '#888'}">${it.slice(0, 3).toUpperCase()}</div>` : '<div class="slot"></div>';
+      const counts = new Map();
+      for (const it of actor.bag) if (it) counts.set(it, (counts.get(it) || 0) + 1);
+      const used = actor.bag.filter(Boolean).length;
+      let h = `<div class="bag-cap">${Array.from({ length: cap }, (_, i) => {
+        const it = actor.bag.filter(Boolean)[i];
+        return `<i${it ? ` class="on" style="--c:${ITEMS[it]?.css || '#888'}"` : ''}></i>`;
+      }).join('')}</div>`;
+      if (!counts.size) h += '<div class="bag-empty">Empty — grind ore seams &amp; scrap piles to load up</div>';
+      for (const [it, n] of counts) {
+        const meta = ITEMS[it] || {};
+        h += `<div class="bag-row"><span class="ibadge" style="--c:${meta.css || '#888'}">${ITEM_CODE[it] || it.slice(0, 2).toUpperCase()}</span><span class="bag-nm">${escHtml(meta.label || it)}</span><span class="bag-n">×${n}</span></div>`;
       }
       this.el.bag.innerHTML = h;
+      this.set('bagc', this.el.bagCount, `${used} / ${cap}`);
+      this.el.bagWrap?.classList.toggle('full', used >= cap);
       this._bagQuietT = 0;
       if (this.el.bagWrap) { this.el.bagWrap.classList.remove('bag-quiet'); retrigger(this.el.bagWrap, 'bag-flash'); }
     }
@@ -442,7 +1091,7 @@ export class HUD {
     this.el.bagWrap?.classList.toggle('bag-quiet', mode === 'skate' && this._bagQuietT > 2.5);
     if (this.el.hints) {
       const moving = (skater.speed || 0) > 4 || !!c?.active;
-      const hasCtx = (this.cache.hints || '').includes('class="ctx"');
+      const hasCtx = (this.cache.hints || '').includes('hint-pill ctx');
       this.el.hints.classList.toggle('tuck', mode === 'skate' && moving && !hasCtx);
     }
     const ch = document.getElementById('charge');
@@ -470,12 +1119,17 @@ export class HUD {
     if (this.el.special) {
       const on = mode === 'skate' && spec && typeof spec.value === 'number';
       const armed = on && skater.hasSpecialInput?.();
-      this.el.special.classList.toggle('hidden', !on);
-      this.el.special.classList.toggle('ready', !!spec?.ready);
+      this.el.special.classList.toggle('hidden', mode === 'build');
+      this.el.special.classList.toggle('idle', !on);
+      this.el.special.classList.toggle('ready', !!(on && spec?.ready));
       this.el.special.classList.toggle('armed', !!armed);
-      if (on && this.el.specialFill) this.el.specialFill.style.width = `${Math.min(100, spec.value * 100)}%`;
-      const label = this.el.specialLabel || this.el.special.querySelector('span');
-      if (label) label.textContent = armed ? 'GO' : spec?.ready ? 'DOUBLE TAP' : 'SPECIAL';
+      const lit = on ? Math.round(Math.min(1, Math.max(0, spec.value)) * ARC_SEGS) : 0;
+      if (lit !== this._arcLit && this._arcSegs) {
+        this._arcLit = lit;
+        this._arcSegs.forEach((p, i) => p.classList.toggle('on', i < lit));
+      }
+      const label = this.el.specialLabel;
+      if (label) this.set('splabel', label, armed ? 'GO!' : on && spec?.ready ? 'SPECIAL READY · DOUBLE TAP' : 'TRICK METER');
     }
 
     if (skater.lip && !this._lipNoted) {
@@ -497,21 +1151,28 @@ export class HUD {
       this.el.rec.classList.toggle('close', can);
       const t = recorder.t;
       const time = `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
-      const pad = state.device === 'gamepad';
-      const keys = `<small>${pad ? 'LB' : 'Z'} rewind (${recorder.rewindsLeft ?? 0}) · T retry</small>`;
+      const pad = this.device === 'gamepad';
+      const hold = Math.max(0, Math.min(1, state.recCancelHold || 0));
+      const keys = pad
+        ? `<small>${kbd('Z', 'LB')} tap rewind (${recorder.rewindsLeft ?? 0}) · ${kbd('', 'LB')} hold cancel · ${kbd('R', 'Start')} close</small>`
+        : `<small>${kbd('Z', 'LB')} rewind (${recorder.rewindsLeft ?? 0}) · ${kbd('T', '')} retry · ${kbd('C', '')} cancel · ${kbd('R', 'Start')} close</small>`;
+      const holdBar = hold > 0.02
+        ? `<span style="display:block;height:5px;margin:5px 0 1px;border-radius:3px;background:rgba(0,0,0,.35);overflow:hidden" aria-hidden="true"><span style="display:block;height:100%;width:${(hold * 100).toFixed(1)}%;background:linear-gradient(90deg,#ff6b7a,#ffe08a)"></span></span>`
+        : '';
+      const tail = recorder.armed ? `touch the ring to LOCK IT (${d.toFixed(0)}m)` : `skate a line, then loop back (${d.toFixed(0)}m)`;
       const rg = recorder.retakeId != null ? g?.ghosts?.find((x) => x.id === recorder.retakeId) : null;
       this.el.rec.classList.toggle('retake', !!rg);
       let line;
       if (rg) {
         const now = recorder.peakMult ?? 1;
         const lead = now > (rg.peakMult ?? 1) ? ' ★' : '';
-        line = `${can ? '●' : '<span class="blink">●</span>'} RETAKE ${rg.name} · Old ×${rg.peakMult ?? 1} vs Now ×${now}${lead} · ${time}${can ? ` — ${pad ? 'START' : 'R'} to close` : ` (${d.toFixed(0)}m)`} · ${keys}`;
+        line = `${can ? '●' : '<span class="blink">●</span>'} RETAKE ${rg.name} · Old ×${rg.peakMult ?? 1} vs Now ×${now}${lead} · ${time}${can ? ' — hit the ring to LOCK IT' : ` (${d.toFixed(0)}m)`} · ${keys}`;
       } else {
         line = can
-          ? `● ${time} — PRESS ${pad ? 'START' : 'R'} TO CLOSE THE LOOP · ${keys}`
-          : `<span class="blink">●</span> REC ${time} — loop back to the ring (${d.toFixed(0)}m) · ${keys}`;
+          ? `● ${time} — SKATE THROUGH THE RING TO LOCK THE LOOP · ${keys}`
+          : `<span class="blink">●</span> REC ${time} — ${tail} · ${keys}`;
       }
-      this.set('rec', this.el.rec, line);
+      this.set('rec', this.el.rec, line + holdBar);
     } else this.el.rec.classList.add('hidden');
     this.renderRush(stats);
 
@@ -527,7 +1188,64 @@ export class HUD {
     }
   }
 
-  /** Render the combo as cutout sticker chips; only newly appended chips get the pop-in class. */
+  /** PRODUCTION ANALYTICS: live factory efficiency, per-item shipped/min, and a ~2s throughput sparkline. */
+  renderAnalytics(stats, dt) {
+    if (!stats) return;
+    const g = window.game;
+    // efficiency: share of producing machines currently running, smoothed so busy-flicker reads as a steady %
+    let total = 0, run = 0;
+    for (const p of g?.world?.machinePieces || []) {
+      const m = p?.machine;
+      if (!m || m.kind === 'ship' || m.kind === 'stash' || !m.recipe) continue;
+      total++;
+      if (m.busy) run++;
+    }
+    if (total) {
+      const target = run / total;
+      this._eff = this._eff == null ? target : this._eff + (target - this._eff) * Math.min(1, dt * 0.9);
+    } else this._eff = null;
+    this._sparkT += dt;
+    if (this._sparkT >= SPARK_EVERY) {
+      this._sparkT = 0;
+      this._spark.push(stats.rate());
+      if (this._spark.length > SPARK_N) this._spark.shift();
+      this._drawSpark();
+    }
+    this._anT -= dt;
+    if (this._anT > 0) return;
+    this._anT = 0.25;
+    const eff = this._eff;
+    this.set('aneff', this.el.anEff, eff == null ? 'NO MACHINES' : `${Math.round(eff * 100)}%`);
+    this.el.anEff?.classList.toggle('none', eff == null);
+    this.el.anEff?.classList.toggle('low', eff != null && eff < 0.35);
+    const sh = stats.shipped || {};
+    const perMin = (it) => (stats.itemLog ? stats.shippedInWindow(it) : 0);
+    const items = SHIP_SHOW
+      .map((it) => ({ it, n: sh[it] || 0, pm: perMin(it) }))
+      .filter((r) => r.n > 0 || ['ingot', 'plate', 'gear'].includes(r.it))
+      .sort((a, b) => (b.pm - a.pm) || (b.n - a.n))
+      .slice(0, 4);
+    this.set('shipped', this.el.shipped, items.map((r) => `<div class="an-row ${r.pm > 0 ? 'live' : ''}">
+        <span class="ibadge" style="--c:${ITEMS[r.it]?.css || '#888'}">${ITEM_CODE[r.it] || ''}</span>
+        <span class="an-nm">${ITEMS[r.it]?.label || r.it}<small>/min</small></span>
+        <span class="an-tot" title="shipped total">${r.n.toLocaleString()}</span>
+        <b>${r.pm.toFixed(1)}</b></div>`).join(''));
+    this.set('anrate', this.el.anRate, `${stats.rate().toFixed(0)} shipped/min`);
+  }
+
+  _drawSpark() {
+    const line = this.el.anLine, area = this.el.anArea;
+    if (!line || !area) return;
+    const W = 240, H = 46, pad = 4;
+    const v = this._spark;
+    const max = Math.max(4, ...v) * 1.15;
+    const pts = v.map((y, i) => [((i / (v.length - 1)) * W).toFixed(1), (H - pad - (y / max) * (H - pad * 2)).toFixed(1)]);
+    const d = 'M' + pts.map((p) => p.join(' ')).join(' L');
+    line.setAttribute('d', d);
+    area.setAttribute('d', `${d} L${W} ${H} L0 ${H}Z`);
+  }
+
+  /** Render the combo as a clean trick chain; only newly appended tricks get the pop-in class. */
   renderTrickChips(names) {
     const el = this.el.comboNames;
     if (!el) return;
@@ -629,20 +1347,25 @@ export class HUD {
         ...(c.pieceNames || c.pieces || []).map((n) => `<span class="rchip piece">${typeof n === 'string' && PIECES[n] ? PIECES[n].name : n}</span>`),
         ...(c.zoneLabels || c.zones || []).map((z) => `<span class="rchip zone">${ZONE_LABELS[z] || z}</span>`),
       ].join('');
-      const bars = (c.parts || []).map((p) => `
-        <div class="cbar-wrap"><span>${p.label} <b>${Math.min(p.have, p.need)}/${p.need}</b></span>
-        <div class="cbar"><div style="width:${Math.round((p.frac || 0) * 100)}%"></div></div></div>`).join('');
-      return `<div class="contract ${c.complete ? 'done' : ''} ${c.legend ? 'legend' : ''}">
-        <div class="ctitle">${c.title}</div>
-        <div class="cdesc">${c.text}</div>
-        ${bars || `<div class="cbar"><div style="width:${pct}%"></div></div>`}
-        <div class="rew">${chips}</div>
+      const parts = c.parts || [];
+      const bar = (frac) => `<div class="cbar"><div style="width:${Math.round((frac || 0) * 100)}%"></div></div>`;
+      const bars = parts.map((p) => `
+        <div class="cbar-wrap ${p.frac >= 1 ? 'met' : ''}"><span class="cl">${parts.length > 1 ? escHtml(p.label) : ''}</span><b>${Math.min(p.have, p.need).toLocaleString()} / ${p.need.toLocaleString()}</b>${bar(p.frac)}</div>`).join('');
+      return `<div class="contract ${c.complete ? 'done' : ''} ${c.legend ? 'legend' : ''}" title="${escHtml(c.text || '')}">
+        <span class="cbox" aria-hidden="true"></span>
+        <div class="cbody">
+          <div class="ctitle">${escHtml(parts.length === 1 ? parts[0].label || c.title : c.title)}</div>
+          <div class="cdesc">${parts.length === 1 ? `${escHtml(c.title)} · ` : ''}${escHtml(c.text || '')}</div>
+          ${bars || `<div class="cbar-wrap"><span class="cl"></span><b>${pct}%</b>${bar(c.frac)}</div>`}
+          ${chips ? `<div class="rew">${chips}</div>` : ''}
+        </div>
       </div>`;
     }).join('');
     this.set('contracts', list, html);
     if (this.progression) {
       const t = this.progression.sandbox ? '∞' : this.progression.tier;
-      this.set('gc', this.el.goalsCount, this.progression.legend ? 'LEGEND' : `T${t}`);
+      const open = rows.filter((r) => !r.complete).length;
+      this.set('gc', this.el.goalsCount, this.progression.legend ? 'LEGEND' : `T${t} · ${open}/${rows.length} ACTIVE`);
     }
   }
 
@@ -685,7 +1408,7 @@ export class HUD {
     if (!this.el.book) return;
     const was = this.bookOpen;
     this.bookOpen = force ?? !this.bookOpen;
-    if (this.bookOpen) this.toggleShop(false);
+    if (this.bookOpen) { this.toggleShop(false); this.toggleGhostMgr(false); }
     this.el.book.classList.toggle('hidden', !this.bookOpen);
     if (this.bookOpen) { this.bookPage = 0; this.renderBook(); }
     else if (was) this.consumeUntilRelease();
@@ -711,7 +1434,7 @@ export class HUD {
     if (!this.el.shop) return;
     const was = this.shopOpen;
     this.shopOpen = force ?? !this.shopOpen;
-    if (this.shopOpen) this.toggleBook(false);
+    if (this.shopOpen) { this.toggleBook(false); this.toggleGhostMgr(false); }
     this.el.shop.classList.toggle('hidden', !this.shopOpen);
     if (this.shopOpen) {
       this.shopFocus = 0;
@@ -752,7 +1475,7 @@ export class HUD {
     }).join('');
     this.el.shopBody.innerHTML = `
       <div class="bk-intro"><span class="hazard"></span> SKATE SHOP <span class="hazard"></span>
-        <small>${this._uiDevice === 'gamepad' ? 'A buy · B close · D-pad move' : 'G to close'} · ${cred} CRED in the till</small></div>
+        <small>${this.device === 'gamepad' ? `${kbd('A', 'A')} buy · ${kbd('B', 'B')} close · D-pad move` : `${kbd('G', '')} to close`} · ${cred} CRED in the till</small></div>
       <div class="bk-grid">${ups}</div>
       <h3 class="shop-decks-h">DECK GRAPHICS</h3>
       <div class="deck-row">${decks}</div>`;
@@ -764,11 +1487,14 @@ export class HUD {
     if (!list || !this.bounties) return;
     const rows = this.bounties.view(stats, this.progression || window.game?.progression);
     const html = rows.map((b) => `
-      <div class="contract bounty">
-        <div class="ctitle">${b.title} <span class="pay">+${b.pay} CRED</span></div>
-        <div class="cdesc">${b.text}</div>
-        <div class="cbar-wrap"><span>${Math.min(b.have, b.need)}/${b.need}</span>
-        <div class="cbar"><div style="width:${Math.round(b.frac * 100)}%"></div></div></div>
+      <div class="contract bounty ${b.frac >= 1 ? 'done' : ''}" title="${escHtml(b.text || '')}">
+        <span class="cbox" aria-hidden="true"></span>
+        <div class="cbody">
+          <div class="ctitle">${escHtml(b.title)} <span class="pay">+${b.pay} CRED</span></div>
+          <div class="cdesc">${escHtml(b.text || '')}</div>
+          <div class="cbar-wrap"><span class="cl"></span><b>${Math.min(b.have, b.need)} / ${b.need}</b>
+          <div class="cbar"><div style="width:${Math.round(b.frac * 100)}%"></div></div></div>
+        </div>
       </div>`).join('');
     this.set('bounties', list, html || '<div class="cdesc">No bounties posted.</div>');
   }
@@ -782,7 +1508,7 @@ export class HUD {
     };
     const itemNode = (it) => `<div class="bk-item" style="--c:${ITEMS[it]?.css || '#888'}">${it.toUpperCase()}</div>`;
     const entries = Object.entries(RECIPES);
-    const pad = this._uiDevice === 'gamepad';
+    const pad = this.device === 'gamepad';
     const pageSize = pad ? 4 : entries.length;
     const pages = Math.max(1, Math.ceil(entries.length / pageSize));
     this.bookPage = ((this.bookPage % pages) + pages) % pages;
@@ -805,7 +1531,7 @@ export class HUD {
       <header><span class="tape"></span><h3>Stash Crate</h3>${stashLock ? `<span class="stamp">🔒 ${stashWhy}</span>` : '<span class="stamp open">OPEN</span>'}</header>
       <p class="bk-en">Grind the lip to drop your bag, roll through to grab: hand cargo between Ghost lines. Holds 24 mixed items, oldest first.</p>
     </article>`;
-    const pageHint = pad ? ` · LB/RB page ${this.bookPage + 1}/${pages} · B close` : ' · B to close · stencil the line, feed the gates';
+    const pageHint = pad ? ` · ${kbd('LB', 'LB')}${kbd('RB', 'RB')} page ${this.bookPage + 1}/${pages} · ${kbd('B', 'B')} close` : ` · ${kbd('B', '')} to close · stencil the line, feed the gates`;
     this.el.bookBody.innerHTML = `<div class="bk-intro"><span class="hazard"></span> RECIPE BOOK <span class="hazard"></span><small>${pageHint}</small></div><div class="bk-grid">${this.bookPage === 0 ? stashCard : ''}${cards}</div>`;
   }
 
@@ -820,6 +1546,7 @@ export class HUD {
   }
 
   _uiLoop() {
+    this.syncDevice(window.game?.input?.lastDevice);
     this._handlePad(window.game);
     requestAnimationFrame(this._uiLoop);
   }
@@ -867,12 +1594,12 @@ export class HUD {
     }
     start?.classList.remove('pad-focus');
 
-    if (ui.edge(11)) this.toggleGoals();
-
     if (g?.paused) {
       this._navMenu(ui);
       return;
     }
+    if (ui.edge(11) && !this.shopOpen && !this.bookOpen) { this.toggleGhostMgr(); return; }
+    if (this.ghostMgrOpen) { this._gmPad(ui); return; }
     if (this.shopOpen) {
       const n = Object.keys(UPGRADES).length + DECKS.length;
       if (ui.dx || ui.dy) {
@@ -951,29 +1678,47 @@ export class HUD {
     }
   }
 
+  /** Contracts panel is hidden while a tutorial step is up; it pops in (with a pointer toast) when the tutorial finishes. */
+  _syncContractsGate(step) {
+    const el = this.el.goals;
+    if (!el) return;
+    const hide = !!step;
+    if (hide === el.classList.contains('tut-hidden')) return;
+    el.classList.toggle('tut-hidden', hide);
+    if (hide) { el.classList.remove('tut-reveal'); return; }
+    if (this._gateInit) {
+      // live transition out of the tutorial (finished or skipped), not a page load with the tutorial already done
+      retrigger(el, 'tut-reveal');
+      clearTimeout(this._revealTimer);
+      this._revealTimer = setTimeout(() => el.classList.remove('tut-reveal'), 5000);
+      this.toast('CONTRACTS — finish jobs here to unlock new machines and zones', 'info');
+    }
+  }
+
   renderCoach(game) {
+    this._gateInit = this._gateInit || this._gateArmed;
+    this._gateArmed = true;
     const tut = game?.tutorial || this.tutorial;
     const step = tut?.current?.();
     const card = this.el.coach;
     const mark = this.el.worldMark;
     if (!card) return;
+    this._syncContractsGate(step);
     if (!step) {
       card.classList.add('hidden');
       mark?.classList.add('hidden');
-      this.el.goals?.classList.remove('coach-point');
       this.el.cred?.parentElement?.classList.remove('coach-point');
       return;
     }
-    const pad = this._uiDevice === 'gamepad' || game?.input?.lastDevice === 'gamepad';
+    const pad = this.device === 'gamepad';
     const n = (tut.step || 0) + 1;
     this.set('cstep', this.el.coachStep, `${n} / ${STEPS.length}`);
     this.set('cline', this.el.coachLine, step.title);
-    this.set('ckeys', this.el.coachKeys, pad ? step.pad : step.kb);
+    this.set('ckeys', this.el.coachKeys, glyphify(pad ? step.pad : step.kb, this.device, this._mode === 'build'));
     const why = tut.detail?.(step) || '';
     this.set('cwhy', this.el.coachWhy, why);
     this.el.coachWhy?.classList.toggle('hidden', !why);
     card.classList.remove('hidden');
-    this.el.goals?.classList.toggle('coach-point', step.hud === 'goals');
     this.el.cred?.parentElement?.classList.toggle('coach-point', step.hud === 'cred');
     const pos = tut.worldTarget?.(game);
     const scr = pos && tut.project?.(game, pos);
@@ -1014,7 +1759,7 @@ export class HUD {
           <button type="button" data-retake="new" class="keep-new">KEEP NEW</button>
           <button type="button" data-retake="old" class="keep-old">KEEP OLD</button>
         </div>
-        <div class="retake-keys">SPACE / A keep new · ESC / B keep old</div>
+        <div class="retake-keys">${kbd('SPACE', 'A')} keep new · ${kbd('ESC', 'B')} keep old</div>
       </div>`;
     el.classList.remove('hidden');
   }
@@ -1034,7 +1779,7 @@ export class HUD {
         <div class="rush-sub">${r.bonusPaid ? 'JACKPOT BANKED!' : '(2.5× CRED · 1.5× SPEED)'}</div>
         <div class="rush-bar"><div class="rush-fill" style="width:${pct.toFixed(1)}%"></div></div>`;
     } else if (tokens > 0) {
-      html = `⚡ RUSH ×${tokens} <b>[F]</b>`;
+      html = `⚡ RUSH ×${tokens} ${kbd('F', 'LS')}`;
     } else {
       const prog = Math.min(RUSH_TOKEN_EVERY, Math.floor(stats.rushProgress || 0));
       html = `⚡ ${prog}/${RUSH_TOKEN_EVERY}`;
@@ -1067,8 +1812,9 @@ export class HUD {
       const tabs = `<div class="hot-cats">
         <button class="cat ${cat === 'skate' ? 'on' : ''}" data-cat="skate">SKATE</button>
         <button class="cat ${cat === 'factory' ? 'on' : ''}" data-cat="factory">FACTORY</button>
-        <span class="cat-hint">C / LS click</span>
+        <span class="cat-hint">${kbd('C', 'LS')}</span>
       </div>`;
+      const icons = opts.icons || getPieceIcon;
       const items = tools.map((t, i) => {
         const def = pieceLook(t);
         const name = def ? def.name : 'Delete';
@@ -1077,7 +1823,7 @@ export class HUD {
         const why = lockWhy[t] || '';
         const k = t === 'delete' ? 'X' : String(i + 1);
         return `<div class="tool ${t === 'delete' ? 'del' : ''} ${lk ? 'locked' : ''}" data-tool="${t}" title="${lk ? name + ' — 🔒 ' + why : name}">
-          <span class="k">${k}</span><span class="sw" style="background:${col}"></span>
+          <span class="k kb-only">${k}</span>${this._swatch(t, col, icons)}
           <span class="nm">${name}</span>
           ${lk ? `<span class="lk">🔒 ${why}</span>` : ''}
         </div>`;
@@ -1096,8 +1842,17 @@ export class HUD {
     } else {
       info = '<b>Delete</b> — click any piece to remove it. Bolted-down props stay put. Removing terrain under a Ghost\'s line breaks that Ghost.';
     }
-    info += '<div class="pi-keys"><b>V</b> snap · <b>ALT</b> free · <b>R</b> rotate 15° · <b>F</b> filter crate · <b>U</b> / <b>Ctrl+Z</b> undo</div>';
+    info += `<div class="pi-keys"><span class="kb-only">${kbd('LMB')} place · ${kbd('RMB')} delete · ${kbd('R')} rotate 90° (hold: free) · ${kbd('L', '')} angle lock · ${kbd('V', '')} snap · ${kbd('F')} filter crate · ${kbd('U', '')} undo</span>`
+      + `<span class="pad-only">${kbd('A', 'A')} place · ${kbd('B', 'B')} delete · ${kbd('Y', 'Y')} rotate 90° (hold+RS: free) · ${kbd('X', 'X')} snap · ${kbd('LB', 'LB')}${kbd('RB', 'RB')} piece · ${kbd('LS', 'LS')} category/filter · ${kbd('Back', 'Back')} skate</span></div>`;
     this.set('pinfo', this.el.pieceInfo, info);
+  }
+
+  /** Hotbar swatch: opts.icons (map or fn → data-URL / <img>-able src) shows the real piece icon, else the flat colour chip. */
+  _swatch(type, col, icons) {
+    const src = typeof icons === 'function' ? icons(type) : icons?.[type];
+    const url = typeof src === 'string' ? src : src?.src;
+    if (url) return `<span class="sw has-icon"><img src="${attrEsc(url)}" alt="" draggable="false"></span>`;
+    return `<span class="sw" style="background:${col}"></span>`;
   }
 
   setCrewTab(tab) {
@@ -1244,7 +1999,7 @@ export class HUD {
     this.cache.ghosts = key;
     if (!this.el.ghostList) return;
     if (!list.length) {
-      this.el.ghostList.innerHTML = '<div class="ghost-empty">No ghosts yet. In skate mode press <b>R</b>, skate a loop through your machines, and press <b>R</b> again back at the start ring. Your run becomes a worker that loops forever.</div>';
+      this.el.ghostList.innerHTML = `<div class="ghost-empty">No ghosts yet. In skate mode press ${kbd('R', 'Start')}, skate a loop through your machines, then touch the start ring again — the loop locks automatically. Your run becomes a worker that loops forever.</div>`;
       this._clampCrewRow(0);
       return;
     }

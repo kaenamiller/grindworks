@@ -19,31 +19,46 @@ const RES = 0.5;                   // bake spacing (m)
 const NX = Math.round((HALF_W * 2) / RES) + 1, NZ = Math.round((HALF_H * 2) / RES) + 1;
 const CLIFF_SPAN = 0.6;
 
-// ---------- palette (vertex colours, JSR sunny cel) ----------
+// ---------- palette (vertex colours) — Direction G "Vertical Skyway Drydock" ----------
+// Sunlit warm-cream concrete decks, cool slate / charcoal retaining walls, restrained safety-coral and
+// ochre coping accents, turquoise harbor water. Tiers differ by small value/temperature shifts only.
 export const COLORS = [
-  '#efe6d4', // 0 harbor plaza concrete
-  '#ffd6e4', // 1 spawn overlook (pink slabs)
-  '#f1cf9f', // 2 scrap low (sand)
-  '#e5b383', // 3 scrap high (rust sand)
-  '#cfd7ee', // 4 overpass deck (cool grey)
-  '#cbc1ea', // 5 upper foundry (lavender)
-  '#a8e5dc', // 6 bowl yard (mint)
-  '#ff7aa2', // 7 ramp lane (coral)
-  '#ffd624', // 8 lane stripe (yellow)
-  '#5ccfff', // 9 bank (cyan)
-  '#ff9b3d', // 10 roller chute (orange)
-  '#86d8ff', // 11 bowl (sky)
-  '#8fdc6a', // 12 berm grass
-  '#f6f2ff', // 13 stairs (white)
-  '#1d86a6', // 14 seabed
-  '#e4f3ff', // 15 factory terrace pad
-  '#19e6ff', // 16 pad border (cyan)
-  '#f7f4ec', // 17 seawall / quay
+  '#efe2c8', // 0 harbor plaza concrete (sunlit cream)
+  '#e5d8be', // 1 spawn overlook deck
+  '#e8dbc0', // 2 scrap low deck
+  '#ddcfb3', // 3 scrap high deck
+  '#e9ddc6', // 4 overpass deck
+  '#e2d9c8', // 5 upper foundry terrace (slightly cooler)
+  '#e6dcc8', // 6 bowl yard floor
+  '#eadabd', // 7 ramp lane (warm cream)
+  '#f2b830', // 8 lane edge (ochre)
+  '#e3d6bf', // 9 bank / embankment shoulder
+  '#e9d3b2', // 10 roller chute
+  '#d3d9e2', // 11 bowl (cool pale concrete)
+  '#b9bcc8', // 12 boundary embankment (pale slate concrete)
+  '#f3ead8', // 13 stairs
+  '#1a8fa6', // 14 seabed (turquoise)
+  '#e4dccb', // 15 factory terrace pad
+  '#f06438', // 16 pad border (safety coral)
+  '#ece4d4', // 17 seawall / quay
+  '#cfcdc6', // 18 painted apron (muted slate-grey concrete)
+  '#f7f2e6', // 19 lane / zebra stripe (warm white)
+  '#e07a58', // 20 safety hatch / quay edge (muted coral)
+  '#e9e1cf', // 21 raised quay terrace
+  '#d9d3c6', // 22 planter plinth (hidden under the kit planter)
+  '#f5eddd', // 23 poured curb apron (smooth, lighter ring around ramps / terraces / plinths)
+  '#f3ead8', // 24 stairs descending along x (treads alternate on x)
+  '#cdd5e0', // 25 sculpted quarter-pipe / hip bank face (cool pale concrete)
+  '#ebe3d1', // 26 skate terrace deck (never takes deck paint)
 ];
-// retaining-wall colour for the higher side's surface
-const WALL_OF = ['#6f6aa8', '#c0578a', '#b0784a', '#a3653d', '#5d6aa6', '#5a4f9c', '#3f8f8c', '#c0476f', '#c0476f',
-  '#2f7fb0', '#c0612a', '#3f86b0', '#5f9a48', '#8a86b8', '#145f78', '#5d6aa6', '#5d6aa6', '#8a86b8'];
-const CAP = '#ffd624';
+// retaining-wall colour for the higher side's surface (cool slate, charcoal for the big cliffs + sea walls)
+const WALL_OF = ['#4a5672', '#4a5672', '#4a5672', '#3b465e', '#4a5672', '#3b465e', '#4a5672', '#4a5672', '#4a5672',
+  '#4a5672', '#3b465e', '#4a5672', '#7d879e', '#4a5672', '#283044', '#4a5672', '#4a5672', '#3b465e',
+  '#4a5672', '#4a5672', '#4a5672', '#4a5672', '#4a5672', '#4a5672', '#4a5672', '#3b465e', '#3b465e'];
+const CAP = '#efe6d2';          // concrete coping on top of every retaining wall
+const CAP_OCHRE = '#f2b830', CAP_CORAL = '#f06438';
+const AO_TINT = '#5a6b88';      // baked corner occlusion pulls toward cool slate
+const AO_MAX = 0.4, AO_REACH = 3;  // up to ~40 % toward slate, over 3 bake nodes (1.5 m)
 
 // ---------- layout ----------
 const P = (id, x0, z0, x1, z1, y, col, kind = KIND.FLAT) => ({ id, x0, z0, x1, z1, y, col, kind });
@@ -70,7 +85,16 @@ const PLATEAUS = [
 // Straight eased ramps. yA at the min coordinate along `axis`, yB at the max.
 const R = (id, x0, z0, x1, z1, axis, yA, yB, kind = KIND.SLOPE) => ({ id, x0, z0, x1, z1, axis, yA, yB, kind });
 const RAMPS = [
-  R('rollIn', -58, 40, -18, 110, 'x', 3, 0),          // spawn overlook → harbor plaza, 7.5%
+  // spawn overlook → harbor plaza, 7.5%: painted as a multi-lane launch ramp (dashed lane dividers,
+  // slate speed lane down the middle, slate apron where it lands on the plaza)
+  { ...R('rollIn', -58, 40, -18, 110, 'x', 3, 0), paint: (x, z) => {
+    const lz = Math.floor(z);
+    if (x >= -22) return 18;
+    if ((lz === 57 || lz === 93) && (Math.floor(x / 3) & 1)) return 19;
+    if (lz >= 73 && lz < 77) return 18;
+    if (lz === 72 || lz === 77) return 19;
+    return 7;
+  } },
   R('longClimb', 42, -81, 58, 44, 'z', 10, 0),         // harbor → upper foundry, 8%
   R('deckClimb', 2, -80, 16, -30, 'z', 10, 6),         // overpass deck → foundry, 8%
   R('bridgeDown', 76, 74, 112, 86, 'x', 0, -3),        // drawbridge → sunken bowl yard, 8.3%
@@ -83,13 +107,223 @@ const BANKS = [
   B('harborBank', -38, 0, -14, 8, 'z0', 2.4),          // bank-to-wall under the overpass deck
   B('deckBank', -38, -70, 0, -62, 'z0', 2),            // overpass bank under the foundry wall
   B('yardBank', 62, -70, 104, -61, 'z0', 2.6),         // bowl yard bank under the foundry cliff
+  // harbor-edge quay banks: ride up onto the raised waterfront terraces (bank-to-ledge lines)
+  B('quayBankW', -18, 108, 2, 112, 'z1', 0.8),
+  B('quayBankE', 38, 108, 51, 112, 'z1', 0.8),
+  B('canalBank', 51, 88, 55, 108, 'x1', 0.8),
+  // scrap low: quarter-pipe bank-to-wall against the scrap-high retaining wall
+  B('scrapQuarter', -88, -36, -60, -29, 'z0', 2.2),
+];
+
+// ---------- tiered skate architecture (foreground / mid-ground density) ----------
+// Flat terraces at an absolute deck height, stamped over whatever lies below (ramps included), so
+// every kerb is a true retaining wall (coping cap + accent band from the wall renderer).
+const TR = (id, x0, z0, x1, z1, y, col = 26) => ({ id, x0, z0, x1, z1, y, col });
+export const TERRACES = [
+  TR('rollInTerrace', -54, 40, -24, 47, 4.2),          // roll-in north flank: kiosk + mural wall facing the lane
+  // launch terraces flanking the top of the plunge (2.2-2.6 m graffiti walls, stair sets facing the spawn deck).
+  // They start 5 m east of spawn and leave the overlook around it flat (spawn-side building + the F4 sweep).
+  TR('launchTerraceN', -64, 60, -52, 71, 5.2),
+  TR('launchTerraceS', -64, 91, -52, 102, 5.2),
+  TR('scrapKioskTerrace', -68, 9, -57, 14, 5.4),       // scrap low: kiosk terrace on the lane crossing
+];
+// Quarter-pipe banks laid over a slope (additive), rising toward `high`, eased to zero at both run ends.
+const QB = (id, x0, z0, x1, z1, high, rise, taper) => ({ id, x0, z0, x1, z1, high, rise, taper });
+const QUARTERS = [
+  QB('rollInQuarterS', -58, 103, -18, 110, 'z1', 2.2, [9, 6]),   // roll-in south flank: sculpted coping bank
+];
+// Hip funboxes: cosine banks on all four sides rising `h` over `b` m to a flat painted deck (additive,
+// so the two on the roll-in ride its grade).
+const HB = (id, x0, z0, x1, z1, h, b = 3) => ({ id, x0, z0, x1, z1, h, b });
+const HIPS = [
+  HB('rollInHipN', -50, 48, -34, 59, 1.1),
+  HB('rollInHipS', -50, 92, -34, 102, 1.1),
+  HB('scrapHip', -76, -18, -62, -7, 1.0),
+  HB('overlookHip2', -104, 50, -90, 58, 1.0),
+  HB('overlookHip', -136, 76, -120, 88, 1.2),
+  HB('quayHip', 4, 96, 18, 106, 1.0),
+];
+/** Direction G induction-ring pylons (kit InductionRingPylon) framing the roll-in; each stands on a solid plinth. */
+export const RING_PYLONS = [
+  { x: -55, y: 5.2, z: 67, ry: -Math.PI / 2 }, { x: -55, y: 5.2, z: 95, ry: -Math.PI / 2 },   // on the launch terraces
+  { x: -13, y: 0, z: 50, ry: -Math.PI / 2 }, { x: -13, y: 0, z: 101, ry: -Math.PI / 2 },   // runout into the plaza
+  { x: -59.6, y: 5.4, z: 11.5, ry: Math.PI },                                               // atop the scrap-low kiosk terrace
+];
+const smooth01 = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+
+// Raised flat-topped plinths (> CLIFF_SPAN, so their kerbs are true walls): the waterfront quay
+// terraces and the planter-island bases under the harbor kit's PlanterBenchIsland modules.
+const PL = (id, x0, z0, x1, z1, h, col) => ({ id, x0, z0, x1, z1, h, col });
+/** Planter islands (kit PlanterBenchIsland, 6.4 x 2.4 m). Integer centres; ry 0 = long side along x. */
+export const PLANTERS = [
+  // spawn overlook (+3): north + south terrace edges and the west berm foot
+  { x: -68, y: 4.8, z: 30, ry: Math.PI / 2 },             // scrap low: crowns the two-tier terrace (+1.8)
+  { x: -84, y: 3, z: 47, ry: 0 }, { x: -124, y: 3, z: 47, ry: 0 }, { x: -140, y: 3, z: 70, ry: Math.PI / 2 },
+  { x: -140, y: 3, z: 92, ry: Math.PI / 2 }, { x: -96, y: 3, z: 104, ry: Math.PI }, { x: -126, y: 3, z: 104, ry: Math.PI },
+  // harbor plaza: flanking the Harbor Steps runout + under the west canopy
+  { x: -18, y: 0, z: 22, ry: 0 }, { x: 14, y: 0, z: 22, ry: 0 }, { x: -30, y: 0, z: 30, ry: -Math.PI / 2 },
+  // scrap low (+3) along the service lane
+  { x: -62, y: 3, z: 18, ry: Math.PI / 2 }, { x: -62, y: 3, z: -2, ry: Math.PI / 2 },
+];
+export const PLANTER_H = 0.65;
+const PLANTER_RIM = 0.74;      // top of the kit planter's chamfered rim cap (collision + grind)
+const PLINTHS = [
+  PL('quayW', -18, 112, 2, 118, 0.8, 21),
+  PL('quayE', 38, 112, 60, 118, 0.8, 21),
+  PL('quayCorner', 51, 108, 60, 112, 0.8, 21),
+  PL('quayCanal', 55, 88, 60, 108, 0.8, 21),
+  ...PLANTERS.map((p, i) => {
+    const along = Math.abs(Math.sin(p.ry)) > 0.5, hx = along ? 1 : 3, hz = along ? 3 : 1;
+    return PL(`planter${i}`, p.x - hx, p.z - hz, p.x + hx, p.z + hz, PLANTER_H, 22);
+  }),
+  // scrap low: two-tier planter terrace (graffiti-tagged kerbs, planter island on the upper tier)
+  PL('scrapTier1', -74, 24, -62, 36, 1.0, 21),
+  PL('scrapTier2', -71, 27, -65, 33, 0.8, 21),
+  // induction-ring pylon footings (hidden inside the kit's own charcoal plinth)
+  ...RING_PYLONS.map((p, i) => {
+    const along = Math.abs(Math.sin(p.ry)) > 0.5, hx = along ? 1.1 : 1.4, hz = along ? 1.4 : 1.1;
+    return PL(`ringPylon${i}`, p.x - hx, p.z - hz, p.x + hx, p.z + hz, 0.85, 22);
+  }),
+];
+
+/**
+ * Waterfront guardrails along the quay / apron / canal drop-offs. One source of truth: environment.js draws the
+ * steel from these runs, buildSolids() makes them a blocking wall (ollie over: 1.0 m) and buildSceneryGrinds()
+ * registers the top bar as a grindable rail at exactly the drawn height. y = deck height under the run.
+ * Gaps: the pier mouth (x 6..22 on the south edge) and the canal bridge deck (z 73.6..86.4).
+ */
+export const QUAY_RAIL_H = 1.0;       // top bar height above the deck
+export const QUAY_RAIL_POST_GAP = 3;
+const QR = (id, x0, z0, x1, z1, y) => ({ id, x0, z0, x1, z1, y });
+export const QUAY_RAILS = [
+  // harbor edge facing the boats (west apron at 0, quay terraces at +0.8, pier-side apron at 0)
+  QR('harborWestApron', -142, 117.9, -18.2, 117.9, 0),
+  QR('harborW', -17.8, 117.9, 1.7, 117.9, 0.8), QR('harborApronW', 2.3, 117.9, 6, 117.9, 0),
+  QR('harborApronE', 22, 117.9, 37.7, 117.9, 0), QR('harborE', 38.3, 117.9, 59.7, 117.9, 0.8),
+  // pier edges extending out toward the boats
+  QR('pierW', 6.2, 117.9, 6.2, 147.6, 0), QR('pierE', 21.8, 117.9, 21.8, 147.6, 0),
+  // canal banks
+  QR('canalWQuay', 59.7, 88.3, 59.7, 117.9, 0.8), QR('canalWN', 59.7, 20.3, 59.7, 73.6, 0),
+  QR('canalEN', 72.3, 20.3, 72.3, 73.6, 0), QR('canalES', 72.3, 86.4, 72.3, 116.3, 0),
+];
+
+/**
+ * Retaining-wall bays (kit TerraceWallBay / TerraceWallBayTall). Pose: top of wall at y, wall face at (x, z), ry turns
+ * local +Z out of the wall (toward the low side). 8 m wide. art: ['wild', i] | ['posters', i, j] (environment.js).
+ * rail: false = no deck handrail on top (the 2 m bowl-yard seawall strip already carries the canal guardrail).
+ */
+const FACE_Z = 0, FACE_X = Math.PI / 2;
+export const WALL_BAYS = [
+  // overpass deck wall over the harbor bank
+  { x: -32, y: 6, z: 0, ry: FACE_Z, art: ['wild', 0], tall: true }, { x: -21, y: 6, z: 0, ry: FACE_Z, art: ['wild', 3], tall: true },
+  // overpass deck wall east of the Harbor Steps, alternating with kiosks
+  { x: 9.8, y: 6, z: 0, ry: FACE_Z, art: ['wild', 2], tall: true }, { x: 24, y: 6, z: 0, ry: FACE_Z, art: ['wild', 1], tall: true },
+  { x: 38, y: 6, z: 0, ry: FACE_Z, art: ['wild', 0], tall: true },
+  // scrap-low retaining wall along the plaza's west edge
+  { x: -40, y: 3, z: 12, ry: FACE_X, art: ['wild', 3] }, { x: -40, y: 3, z: 20, ry: FACE_X, art: ['wild', 1] },
+  { x: -40, y: 3, z: 28, ry: FACE_X, art: ['wild', 2] }, { x: -40, y: 3, z: 36, ry: FACE_X, art: ['posters', 2, 3] },
+  // overlook promenade wall facing the sea (one continuous 80 m handrail over the waterfront apron)
+  ...[['posters', 3, 4], ['wild', 2], ['wild', 3], ['posters', 0, 2], ['wild', 1], ['wild', 0], ['posters', 1, 4], ['wild', 2], ['wild', 3], ['wild', 1]]
+    .map((art, i) => ({ x: -136 + i * 8, y: 3, z: 110, ry: FACE_Z, art })),
+  // foundry wall above the overpass deck
+  { x: 22, y: 10, z: -70, ry: FACE_Z, art: ['wild', 0] }, { x: 30, y: 10, z: -70, ry: FACE_Z, art: ['wild', 2] },
+  { x: 38, y: 10, z: -70, ry: FACE_Z, art: ['posters', 3, 0] },
+  // bowl-yard sea wall
+  { x: 74, y: 0, z: 40, ry: FACE_X, art: ['wild', 3], rail: false }, { x: 74, y: 0, z: 100, ry: FACE_X, art: ['wild', 1], rail: false },
+  // overpass deck's west wall, facing the scrap terraces (alternating with kiosks)
+  { x: -40, y: 6, z: -13, ry: -FACE_X, art: ['wild', 1] }, { x: -40, y: 6, z: -31, ry: -FACE_X, art: ['wild', 2] },
+];
+export const WALL_BAY_W = 8;
+/** Coping cap on every bay (kit: x ±4.02, z -0.35..0.36 from the wall face, 0.03 proud of the deck). */
+const WALL_COPING = { hx: 4.02, z0: -0.35, z1: 0.36, top: 0.03 };
+/**
+ * Deck handrails along the top of the wall bays. Drawn by environment.js, blocked by buildSolids(), grindable via
+ * buildSceneryGrinds() — all from these runs. Adjacent collinear bays merge into one continuous rail.
+ * { id, x0, z0, x1, z1, y, ox, oz } — y = deck height, (ox, oz) = out of the wall (toward the drop).
+ */
+export const WALL_RAIL_H = 1.08;       // top bar above the deck (the old baked kit rail height)
+export const WALL_RAIL_SET = 0.12;     // rail line sits this far behind the wall face, on the high deck
+export const WALL_RAIL_END = 0.15;     // rail stops this far short of the outer bay edges
+export const WALL_RAILS = (() => {
+  const groups = new Map();
+  for (const b of WALL_BAYS) {
+    if (b.rail === false) continue;
+    const c = Math.round(Math.cos(b.ry)), n = Math.round(Math.sin(b.ry));   // local +Z = (n, c), local +X = (c, -n)
+    const alongX = c !== 0, line = alongX ? b.z - c * WALL_RAIL_SET : b.x - n * WALL_RAIL_SET;
+    const key = `${alongX}|${line.toFixed(3)}|${b.y}|${n}|${c}`;
+    if (!groups.has(key)) groups.set(key, { alongX, line, y: b.y, ox: n, oz: c, spans: [] });
+    const m = alongX ? b.x : b.z;
+    groups.get(key).spans.push([m - WALL_BAY_W / 2, m + WALL_BAY_W / 2]);
+  }
+  const out = [];
+  for (const g of groups.values()) {
+    g.spans.sort((a, b) => a[0] - b[0]);
+    const merged = [];
+    for (const s of g.spans) {
+      const last = merged.at(-1);
+      if (last && s[0] - last[1] < 0.6) last[1] = Math.max(last[1], s[1]); else merged.push([...s]);
+    }
+    for (const [a0, a1] of merged) {
+      const a = a0 + WALL_RAIL_END, b = a1 - WALL_RAIL_END;
+      out.push(g.alongX ? { id: `wall${out.length}`, x0: a, z0: g.line, x1: b, z1: g.line, y: g.y, ox: g.ox, oz: g.oz }
+        : { id: `wall${out.length}`, x0: g.line, z0: a, x1: g.line, z1: b, y: g.y, ox: g.ox, oz: g.oz });
+    }
+  }
+  return out;
+})();
+
+// Painted Direction G port-deck zoning (colour only, flat deck surfaces): transit lanes, zebra
+// crossings, slate aprons and muted coral safety hatching. f(x, z) returns a colour index.
+const DECK_COLS = new Set([0, 1, 2, 3, 4, 21]);
+const fl = Math.floor;
+const PAINT = [
+  // transit lane across the foot of the Harbor Steps, zebra crossing in line with the stair set
+  { x0: -36, z0: 13, x1: 41, z1: 19, f: (x, z) => (z < 14 || z >= 18) ? 19 : (x >= -9 && x < 5 && (fl(x) & 1)) ? 19 : 18 },
+  // east lane carrying the Long Climb down to the quay: ochre edges, dashed centre line
+  { x0: 44, z0: 44, x1: 56, z1: 108, f: (x, z) => (x < 45 || x >= 55) ? 8 : (fl(x) === 49 && (fl(z / 3) & 1)) ? 19 : 18 },
+  // slate apron ringing the Harbor Build Plaza (the pad itself is never painted)
+  { x0: -4, z0: 34, x1: 40, z1: 72, f: () => 18 },
+  // overlook launch apron in front of spawn: zebra start grid at the top of the roll-in
+  { x0: -66, z0: 58, x1: -58, z1: 104, f: (x, z) => (x >= -64 && x < -60 && (fl(z / 2) & 1)) ? 19 : 18 },
+  // overlook promenade band along the sea wall + north band along the scrap gate line (hatched at the gate)
+  { x0: -156, z0: 102, x1: -66, z1: 108, f: (x, z) => z < 103 ? 19 : 18 },
+  { x0: -156, z0: 41, x1: -66, z1: 45, f: (x, z) => (x >= -107 && x < -89 && ((fl(x) + fl(z)) & 3) === 0) ? 20 : (z >= 44 ? 19 : 18) },
+  // scrap-low service lanes (N-S toward the overlook, E-W along the terrace) with a zebra where they cross
+  { x0: -56, z0: 2, x1: -50, z1: 8, f: (x) => (fl(x) & 1) ? 19 : 18 },
+  { x0: -56, z0: -34, x1: -50, z1: 40, f: (x, z) => (x < -55 || x >= -51) ? 19 : (fl(x) === -54 && (fl(z / 3) & 1)) ? 8 : 18 },
+  { x0: -50, z0: 2, x1: -46, z1: 8, f: (x, z) => (((fl(x) + fl(z)) & 3) === 0 ? 20 : 18) },   // hatched landing atop the stairs
+  { x0: -142, z0: 2, x1: -40, z1: 8, f: (x, z) => (z < 3 || z >= 7) ? 19 : 18 },
+  // kiosk forecourt under the overpass deck wall: slate apron, coral hatch in front of the kiosk bays
+  { x0: -46, z0: -36, x1: -40, z1: 0, f: (x, z) => (x >= -43 && ((fl(x) - fl(z)) & 3) === 0) ? 20 : 18 },
+  // speed lane carried off the roll-in foot onto the plaza: white chevrons on slate
+  { x0: -18, z0: 73, x1: -6, z1: 78, f: (x, z) => (((fl(x) + Math.abs(fl(z) - 75)) & 3) === 0 ? 19 : 18) },
+  // plaza south loading bays: dashed white 6 x 22 m bay outlines
+  { x0: 22, z0: 84, x1: 41, z1: 106, f: (x, z) => {
+    const onX = ((fl(x) - 22) % 6) === 0, onZ = fl(z) === 84 || fl(z) === 105;
+    return (onX && (fl(z) & 1)) || (onZ && (fl(x) & 1)) ? 19 : 0;
+  } },
+  // quay box junction: ochre criss-cross keep-clear hatch with a solid border
+  { x0: 24, z0: 106, x1: 37, z1: 114, f: (x, z) => {
+    const X = fl(x), Z = fl(z);
+    if (X === 24 || X === 36 || Z === 106 || Z === 113) return 8;
+    return ((X + Z) & 3) === 0 || ((X - Z) & 3) === 0 ? 8 : 18;
+  } },
+  // quay terraces: muted coral safety edge at the water
+  { x0: -18, z0: 117, x1: 60, z1: 118, f: () => 20 },
+  { x0: 59, z0: 88, x1: 60, z1: 118, f: () => 20 },
 ];
 
 // Stair sets (1 m treads, 0.5 m risers) descending toward +axis from `top`.
-const S = (id, x0, z0, x1, z1, top, bottom) => ({ id, x0, z0, x1, z1, top, bottom });
+// `dir` is the descent direction (default +z); bottom null = treads stop where they meet the ground below.
+// `rail` lists the across-axis coordinates of steel handrails (dressed in environment.js).
+const S = (id, x0, z0, x1, z1, top, bottom, dir = '+z', rail = []) => ({ id, x0, z0, x1, z1, top, bottom, dir, rail });
 const STAIRS = [
   S('harborSteps', -10, 0, 6, 12, 6, 0),               // 12-stair down from the overpass deck
-  S('scrapSteps', -100, -36, -90, -30, 6, 3),          // 6-stair scrap high → low
+  S('scrapSteps', -100, -36, -90, -30, 6, 3, '+z', [-95]),   // 6-stair scrap high → low
+  S('scrapLowSteps', -46, 2, -40, 8, 3, 0, '+x', [5]),       // 6-stair scrap low → harbor plaza, end of the service lane
+  S('terraceSteps', -58, 40, -54, 47, 4.2, null, '-x', [43.5]), // roll-in terrace stair set, facing the spawn deck
+  S('launchStepsN', -68, 61, -64, 66, 5.2, null, '-x', [63.5]),  // launch terraces → spawn deck
+  S('launchStepsS', -68, 96, -64, 101, 5.2, null, '-x', [98.5]),
 ];
 
 // Carved bowls (smooth cosine transitions, flat bottom).
@@ -113,7 +347,11 @@ export const PADS = [
   { id: 'deckPad', name: 'OVERPASS DECK', x0: 20, z0: -66, x1: 38, z1: -10 },
 ];
 
-export const LAYOUT = { PLATEAUS, RAMPS, BANKS, STAIRS, BOWLS, SLAG, PADS };
+// curb aprons: a 1.2 m band of smooth poured concrete around raised features standing on flat decks
+const APRON_W = 1.2;
+const APRONS = [...TERRACES, ...HIPS, ...STAIRS.slice(2), ...PLINTHS.filter(p => !p.id.startsWith('quay'))];
+
+export const LAYOUT = { PLATEAUS, RAMPS, BANKS, STAIRS, BOWLS, SLAG, PADS, PLINTHS, PAINT, TERRACES, QUARTERS, HIPS };
 
 // ---------- helpers ----------
 function ease(t, e = 0.12) {
@@ -176,6 +414,9 @@ function nearestOnSlag(x, z) {
 }
 
 const inRect = (r, x, z) => x >= r.x0 && x < r.x1 && z >= r.z0 && z < r.z1;
+/** Distance down a stair set from its top edge (negative before the top, on the deck). */
+const stairU = (s, x, z) => s.dir === '+z' ? z - s.z0 : s.dir === '-z' ? s.z1 - z : s.dir === '+x' ? x - s.x0 : s.x1 - x;
+const stairLat = (s, x, z) => s.dir[1] === 'z' ? (x >= s.x0 && x < s.x1) : (z >= s.z0 && z < s.z1);
 
 /**
  * Exact analytic surface. Writes { h, kind, col } into `out` and returns h.
@@ -201,11 +442,32 @@ export function evalSurface(x, z, out = {}) {
     h = r.yA + (r.yB - r.yA) * ease(a);
     kind = r.kind;
     const across = r.axis === 'x' ? Math.min(z - r.z0, r.z1 - z) : Math.min(x - r.x0, r.x1 - x);
-    col = across < 1 ? 8 : 7;
+    col = across < 1 ? 8 : (r.paint ? r.paint(x, z) : 7);
   }
-  for (const s of STAIRS) if (inRect(s, x, z)) {
-    const k = Math.floor(z - s.z0) + 1;
-    h = Math.max(s.bottom, s.top - 0.5 * k); kind = KIND.STAIRS; col = 13;
+  // flat terraces (absolute height), then quarter banks + hip funboxes (additive over whatever is below)
+  for (const t of TERRACES) if (inRect(t, x, z)) { h = t.y; kind = KIND.FLAT; col = t.col; }
+  for (const q of QUARTERS) if (inRect(q, x, z)) {
+    const alongZ = q.high[0] === 'z';
+    const t = (q.high === 'z0' ? q.z1 - z : q.high === 'z1' ? z - q.z0 : q.high === 'x0' ? q.x1 - x : x - q.x0)
+      / (alongZ ? q.z1 - q.z0 : q.x1 - q.x0);
+    const a = alongZ ? x - q.x0 : z - q.z0, b = alongZ ? q.x1 - x : q.z1 - z;
+    const r = q.rise * smooth01(a / q.taper[0]) * smooth01(b / q.taper[1]) * t * t;
+    if (r > 0.01) { h += r; kind = KIND.BANK; col = t > 0.94 ? 19 : 25; }
+  }
+  for (const hb of HIPS) if (inRect(hb, x, z)) {
+    const d = Math.min(x - hb.x0, hb.x1 - x, z - hb.z0, hb.z1 - z);
+    const f = d >= hb.b ? 1 : 0.5 - 0.5 * Math.cos(Math.PI * d / hb.b);
+    h += hb.h * f;
+    if (f < 1) { kind = KIND.BANK; col = 25; } else col = d < hb.b + 0.6 ? 8 : 18;   // ochre-edged slate deck
+  }
+  // Stair sets are one continuous pitched surface (0.5 m drop per 1 m tread, i.e. the nose line the terrain
+  // mesh already draws between its 1 m nodes) instead of a 0.5 m sawtooth, so walking, rolling and ollieing
+  // them never snags on a riser or pops off a step. A 1 m lead-in at the top blends the deck into the pitch.
+  for (const s of STAIRS) {
+    const u = stairU(s, x, z);
+    if (inRect(s, x, z)) {
+      h = Math.max(s.bottom ?? h, s.top - 0.5 * (u + 1)); kind = KIND.STAIRS; col = s.dir[1] === 'x' ? 24 : 13;
+    } else if (u > -1 && u <= 0 && stairLat(s, x, z) && Math.abs(h - s.top) < 0.02) h = Math.min(h, s.top - 0.5 * (u + 1));
   }
   // slag chute + embankment shoulders (only ever raises the ground)
   const sa = SLAG_P.aabb;
@@ -225,6 +487,13 @@ export function evalSurface(x, z, out = {}) {
     for (const p of PADS) if (inRect(p, x, z)) {
       const edge = Math.min(x - p.x0, p.x1 - x, z - p.z0, p.z1 - z);
       col = edge < 1 ? 16 : 15; kind = KIND.PAD;
+    }
+    // raised quay terraces + planter plinths
+    for (const p of PLINTHS) if (inRect(p, x, z)) { h += p.h; col = p.col; }
+    // painted zoning, then smooth poured curb aprons ringing every raised feature
+    if (DECK_COLS.has(col)) for (const p of PAINT) if (inRect(p, x, z)) { col = p.f(x, z); break; }
+    if (DECK_COLS.has(col)) for (const r of APRONS) {
+      if (x >= r.x0 - APRON_W && x < r.x1 + APRON_W && z >= r.z0 - APRON_W && z < r.z1 + APRON_W && !inRect(r, x, z)) { col = 23; break; }
     }
   }
   // boundary berms (north, west, and the foundry's east flank) rising to the outer land
@@ -257,7 +526,87 @@ export class Terrain {
     }
     this.layout = LAYOUT;
     this.waterY = WATER_Y;
+    this._buildScenery();
   }
+
+  // ---- plaza scenery: collision volumes + grindable edges (kit art is drawn by environment.js) ----
+  _buildScenery() {
+    const { solids, overhangs } = buildSolids(this);
+    this.solids = solids;
+    this.overhangs = overhangs;
+    const bucketize = (list) => {
+      const map = new Map();
+      for (const sd of list) {
+        const ex = Math.abs(sd.ux) * sd.hu + Math.abs(sd.uz) * sd.hv, ez = Math.abs(sd.uz) * sd.hu + Math.abs(sd.ux) * sd.hv;
+        for (let i = Math.floor((sd.cx - ex) / SOLID_BUCKET); i <= Math.floor((sd.cx + ex) / SOLID_BUCKET); i++) {
+          for (let j = Math.floor((sd.cz - ez) / SOLID_BUCKET); j <= Math.floor((sd.cz + ez) / SOLID_BUCKET); j++) {
+            const key = i * 4096 + j;
+            if (!map.has(key)) map.set(key, []);
+            map.get(key).push(sd);
+          }
+        }
+      }
+      return map;
+    };
+    this._solidBuckets = bucketize(this.solids);
+    this._overhangBuckets = bucketize(this.overhangs);
+    this.grinds = buildSceneryGrinds(this);
+  }
+
+  /** Top of the tallest solid scenery volume (kiosk pier, canopy column, planter body...) covering (x, z), or -Infinity. */
+  solidTopAt(x, z) {
+    const list = this._solidBuckets.get(Math.floor(x / SOLID_BUCKET) * 4096 + Math.floor(z / SOLID_BUCKET));
+    let top = -Infinity;
+    if (!list) return top;
+    for (const sd of list) {
+      const dx = x - sd.cx, dz = z - sd.cz;
+      if (Math.abs(dx * sd.ux + dz * sd.uz) <= sd.hu && Math.abs(dz * sd.ux - dx * sd.uz) <= sd.hv && sd.top > top) top = sd.top;
+    }
+    return top;
+  }
+
+  /**
+   * Elevated overhangs (canopy roofs, kiosk awnings + headers, pipe-rack decks, sign boards) are height-aware:
+   * relative to a body whose feet are at `y`, an overhang is
+   *   - a floor when the feet are at / just under its top (within OVERHANG_REACH): land on it, ride it, roll off it;
+   *   - a wall when the body would be inside the slab (feet within OVERHANG_BODY under its underside);
+   *   - ignored when the body passes cleanly underneath — skate freely below the roof.
+   * Returns the overhang top that applies at (x, z) for feet height y, or -Infinity. Without a y (placement checks,
+   * spawn, ground-level queries) overhangs never count.
+   */
+  overhangTopAt(x, z, y) {
+    if (y === undefined || y === null || !Number.isFinite(y)) return -Infinity;
+    const list = this._overhangBuckets.get(Math.floor(x / SOLID_BUCKET) * 4096 + Math.floor(z / SOLID_BUCKET));
+    let top = -Infinity;
+    if (!list) return top;
+    for (const oh of list) {
+      const dx = x - oh.cx, dz = z - oh.cz, v = dz * oh.ux - dx * oh.uz;
+      if (Math.abs(dx * oh.ux + dz * oh.uz) > oh.hu || Math.abs(v) > oh.hv) continue;
+      const t = oh.top + oh.gv * v;
+      if (t > top && (y >= t - OVERHANG_REACH || y + OVERHANG_BODY > t - oh.thick)) top = t;
+    }
+    return top;
+  }
+
+  /** Raw overhang roof surface at (x, z) regardless of the rider's height (tests / art alignment), or -Infinity. */
+  overhangSurfaceAt(x, z) {
+    const list = this._overhangBuckets.get(Math.floor(x / SOLID_BUCKET) * 4096 + Math.floor(z / SOLID_BUCKET));
+    let top = -Infinity;
+    for (const oh of list ?? []) {
+      const dx = x - oh.cx, dz = z - oh.cz, v = dz * oh.ux - dx * oh.uz;
+      if (Math.abs(dx * oh.ux + dz * oh.uz) <= oh.hu && Math.abs(v) <= oh.hv) top = Math.max(top, oh.top + oh.gv * v);
+    }
+    return top;
+  }
+
+  /** Walkable height for the skater: terrain surface, raised by any solid scenery volume (and overhangs, given feet y). */
+  collisionHeightAt(x, z, y) {
+    const h = this.heightAt(x, z), s = this.solidTopAt(x, z), o = this.overhangTopAt(x, z, y);
+    return Math.max(h, s, o);
+  }
+
+  /** True when scenery (a solid volume, or any roof / awning overhead) occupies (x, z): nothing may be built there. */
+  solidAt(x, z) { return this.solidTopAt(x, z) > this.heightAt(x, z) + 0.05 || this.overhangSurfaceAt(x, z) > -Infinity; }
 
   /** Fast height: bilinear on smooth ground, exact analytic across cliffs / retaining walls. */
   heightAt(x, z) {
@@ -298,10 +647,463 @@ export function getTerrain() {
   return _terrain;
 }
 
+
+// ---------- plaza scenery: collision volumes + grindable edges ----------
+// environment.js dresses the map with kit art (kiosk bays, transit canopies, planter islands, lamp masts, induction-ring
+// pylons, wall bays, portals, pipe racks, vent clusters, wheel stops) plus a few procedural sign boards. The kit meshes
+// have no physics of their own, and baking them into the heightfield would draw tall slate walls under the art, so they
+// get a separate invisible collision layer here (queried through World.heightAt) plus a registry of grindable edges
+// merged into the world's rail graph. environment.js places the art from these very lists, so art, collision and grind
+// lines can never drift apart.
+//   solids    : 2.5D columns (ground up to `top`): piers, columns, legs, posts, rails, plinths.
+//   overhangs : height-aware slabs (canopy roofs, kiosk awnings + headers, pipe-rack decks, sign boards) — see
+//               Terrain.overhangTopAt: ride on top, bump into the slab, or skate freely underneath.
+export const SCENERY = {
+  KIOSKS: [
+    { x: 16.9, y: 0, z: 0, ry: FACE_Z }, { x: 31.1, y: 0, z: 0, ry: FACE_Z },                                // harbor plaza, under the overpass deck
+    { x: 112, y: -3, z: -70, ry: FACE_Z },   // bowl yard cliff (x 126 / 140 were buried inside the slag-chute embankment)
+    { x: -40, y: 3, z: -4.5, ry: -FACE_X, s: 0.8 }, { x: -40, y: 3, z: -22, ry: -FACE_X, s: 0.8 },          // scrap terrace, under the deck
+  ],
+  // Kiosks on the tiered skate architecture: y resolved against the sloped ground (lowest point under the bay).
+  SKATE_KIOSKS: [
+    { x: -36, z: 47, ry: FACE_Z, s: 0.78 }, { x: -29, z: 47, ry: FACE_Z, s: 0.78 },     // roll-in terrace, facing the lane
+    { x: -48, z: 110, ry: FACE_Z, s: 1 }, { x: -40, z: 110, ry: FACE_Z, s: 0.85 },        // quarter-bank lip wall, facing the sea
+    { x: -63, z: 9, ry: Math.PI, s: 0.8 },                                                 // scrap-low kiosk terrace, facing the lane
+  ],
+  // Cantilevered transit canopies (column line at the pose, roof cantilevers toward local +Z).
+  CANOPIES: [
+    { x: -70, y: 3, z: 41.2, ry: 0 }, { x: -136, y: 3, z: 41.2, ry: 0 },         // overlook north edge
+    { x: -134, y: 3, z: 108.8, ry: Math.PI }, { x: -118, y: 3, z: 66, ry: 0 },  // overlook promenade + transit stop
+    { x: -8, y: 0.8, z: 117.4, ry: Math.PI }, { x: 46, y: 0.8, z: 117.4, ry: Math.PI }, // quay terraces
+    // plaza west, by the roll-in foot: twin bays roof-to-roof under the roll-in terrace (4.2) — ollie off the terrace
+    // lip onto a 25 m skateable roof, grind the steel coping either way, drop off the fascia into the plaza
+    { x: -30, y: 0, z: 38.6, ry: Math.PI }, { x: -17.4, y: 0, z: 38.6, ry: Math.PI },
+    { x: -41.4, y: 3, z: 20, ry: -FACE_X },                                     // scrap low, along the plaza wall
+  ],
+  // Double-arm dock light masts (arms along local X).
+  LAMPS: [
+    { x: -59.5, y: 3, z: 42.5, ry: FACE_X }, { x: -59.5, y: 3, z: 107.5, ry: FACE_X },       // roll-in gateposts
+    { x: -100, y: 3, z: 43 }, { x: -84, y: 3, z: 107.5 }, { x: -142, y: 3, z: 58, ry: FACE_X },
+    { x: -142, y: 3, z: 82, ry: FACE_X }, { x: -142, y: 3, z: 102, ry: FACE_X },
+    { x: -43.5, y: 3, z: 0.9, ry: FACE_X }, { x: -43.5, y: 3, z: 32, ry: FACE_X }, { x: -43.5, y: 3, z: -22, ry: FACE_X },
+    { x: -126, y: 3, z: 70 }, { x: -110, y: 3, z: 70 },
+    { x: -100, y: 3, z: 10 },
+    { x: -22.5, y: 0, z: 22 }, { x: 18.5, y: 0, z: 22 },                                       // Harbor Steps runout
+    { x: -16, y: 0.8, z: 116.6 }, { x: 0, y: 0.8, z: 116.6 }, { x: 40, y: 0.8, z: 116.6 },     // quays
+    { x: 58.6, y: 0.8, z: 114, ry: FACE_X }, { x: 58.6, y: 0.8, z: 98, ry: FACE_X },
+    { x: 73, y: 0, z: 32, ry: FACE_X }, { x: 73, y: 0, z: 62, ry: FACE_X }, { x: 73, y: 0, z: 104, ry: FACE_X }, // canal seawall
+  ],
+  // Split-shell induction-ring portals (kit DrydockPortalArch: pylons at local x ±11.5).
+  PORTALS: [
+    { x: -2, y: 6, z: -3.2, ry: 0, s: 0.85, neon: true },   // frames the Harbor Steps, lintel clears the gate sign
+    { x: 14, y: 0, z: 116.6, ry: Math.PI, s: 0.8 },          // pier mouth
+  ],
+  // Overhead pipe bridges (12 m bays, chained end to end): along the overpass deck edge either side of the Harbor Steps
+  // portal, and flanking the Long Climb's west cheek across the plaza. Their pipe tops are a grindable catwalk.
+  PIPE_RACKS: [
+    { x: -32, y: 6, z: -2.2, ry: 0 }, { x: -20, y: 6, z: -2.2, ry: 0 }, { x: 20.5, y: 6, z: -2.2, ry: 0 }, { x: 32.5, y: 6, z: -2.2, ry: 0 },
+    { x: 39.4, y: 0, z: 16, ry: Math.PI / 2 }, { x: 39.4, y: 0, z: 28, ry: Math.PI / 2 },
+  ],
+  // Vent clusters at the foot of bare retaining walls (origin at the wall foot, local +Z out of the wall).
+  VENT_CLUSTERS: [
+    { x: -45, y: 3, z: -36, ry: 0 },                                         // scrap-high wall over scrap low
+    { x: 42, y: 0, z: 5, ry: -Math.PI / 2 },                                 // Long Climb west cheek, plaza side
+    { x: 60, y: -3, z: -45, ry: Math.PI / 2 }, { x: 60, y: -3, z: 5, ry: Math.PI / 2 },   // bowl-yard cliff
+  ],
+  // Precast wheel stops (kit CurbBumper, 2.0 x 0.32 x 0.16 m, long axis along local X): heads of the plaza's south
+  // loading bays + in front of the plaza kiosks. Low grindable curbs.
+  CURB_STOPS: [
+    ...[25, 31, 37].map(x => ({ x, y: 0, z: 85.4, ry: 0 })),
+    { x: 16.9, y: 0, z: 3.4, ry: 0 }, { x: 31.1, y: 0, z: 3.4, ry: 0 },
+  ],
+};
+/** Procedural sign boards on two posts (environment.js addWallArt draws them from these). World-space. */
+export const SIGNS = [
+  // PLAZA neon at the end of the pier
+  { id: 'pierPlaza', x: 14, z: 147.6, w: 7, d: 0.3, y0: 3.7, y1: 5.5, neon: 'plaza', posts: [[10.8, 147.6], [17.2, 147.6]], postW: 0.35, postY0: 0, postY1: 3.8 },
+  // FLOW over the slag chute start on the upper foundry terrace
+  { id: 'slagFlow', x: 133, z: -84.5, w: 6.2, d: 0.3, y0: 12.4, y1: 14.0, neon: 'flow', posts: [[130.2, -84.6], [135.8, -84.6]], postW: 0.35, postY0: 9.5, postY1: 12.9 },
+];
+/** Free-standing arrow boards on the Long Climb cheeks (solid slabs standing on the ramp edge). World-space. */
+export const BOARDS = [
+  { id: 'climbArrowW', x: 42.4, z: -30, w: 0.2, d: 5.4, y0: 5.85, y1: 7.35, ry: Math.PI / 2 },
+  { id: 'climbArrowE', x: 57.6, z: -30, w: 0.2, d: 5.4, y0: 5.85, y1: 7.35, ry: -Math.PI / 2 },
+];
+/** Harbor viaduct anchors (environment.js builds the deck + masts from these; the canal mast leg lands on land). */
+// Guideway top. Soffit sits at y - 2.55. Plaza assembler ~13.2 m; overlook along the line is +3.
+// mastScale 0.72 keeps kit feet at world y ≈ -10 (buried through seawall / seabed, not floating).
+export const VIADUCT = { y: 23, p1: { x: -128, z: 126 }, p2: { x: 66, z: 23 }, mastScale: 0.72 };
+
+// Kit geometry shared with scripts/build_harbor_kit.py (local coordinates, metres, three.js axes: +Y up, +Z front).
+/** HarborCanopyBay skateable roof plane y(z) = 5.27 - 0.093 (z + 0.7), x ±6.3, steel coping bars `bar` above it. */
+export const CANOPY_ROOF = { hx: 6.3, z0: -1.0, z1: 6.4, zb: -0.95, zf: 6.32, bar: 0.06, plane: (z) => 5.27 - 0.093 * (z + 0.7) };
+/** KioskBay striped awning top plane (x ±3.0, z 0.75..2.79) + the steel lip bar along its front. */
+export const KIOSK_AWNING = { hx: 3.0, z0: 0.75, z1: 2.79, plane: (z) => 3.0863 - 0.275 * (z - 0.75), lipZ: 2.77, lipY: 2.555 };
+/** PipeRack (12 m bay along local X): steel service line + cable-tray lip bar on top, landable pipe deck. */
+export const PIPE_RACK = { L: 12, line: { z: -0.6, y: 6.18 }, lip: { z: 0.95, y: 6.19 }, deck: { z0: -0.75, z1: 0.95, top: 6.18, under: 4.58 } };
+
+const SOLID_BUCKET = 8;
+const MIN_HALF = 0.34;       // thin posts are padded so a rolling skater can never step across one between frames
+export const OVERHANG_REACH = 0.35;   // feet up to this far under a roof's top still land on it (PHYS.stepUp)
+export const OVERHANG_BODY = 1.0;     // feet within this of a roof's underside put the body inside the slab: it blocks
+
+/** Local (lx, lz) of a kit pose -> world [x, z]. */
+function poseXZ(p, lx, lz) {
+  const s = p.s ?? 1, c = Math.cos(p.ry ?? 0), n = Math.sin(p.ry ?? 0);
+  return [p.x + (lx * c + lz * n) * s, p.z + (-lx * n + lz * c) * s];
+}
+
+/** Kiosk ground: lowest terrain under the front of the bay (same rule environment.js uses to seat the kit art). */
+export function kioskGround(terrain, k) {
+  const ax = Math.cos(k.ry ?? 0), az = -Math.sin(k.ry ?? 0), ox = Math.sin(k.ry ?? 0) * 0.8, oz = Math.cos(k.ry ?? 0) * 0.8;
+  const w = 2.6 * (k.s ?? 1);
+  return Math.min(terrain.heightAt(k.x + ax * w + ox, k.z + az * w + oz), terrain.heightAt(k.x - ax * w + ox, k.z - az * w + oz));
+}
+/** Every kiosk pose with its ground height resolved. */
+export function kioskPoses(terrain) {
+  return [...SCENERY.KIOSKS, ...SCENERY.SKATE_KIOSKS.map(k => ({ ...k, y: kioskGround(terrain, k) }))];
+}
+
+/**
+ * Steel handrail down a stair set (shared by environment.js art, buildSolids() and buildSceneryGrinds()):
+ * straight rail parallel to the nose line with flat 0.45 m extensions. at(u) -> [x, z]; railY(u) -> bar height.
+ */
+export function stairRailPath(terrain, st, lat) {
+  const alongX = st.dir[1] === 'x', L = alongX ? st.x1 - st.x0 : st.z1 - st.z0;
+  const at = (u) => { const a = st.dir === '+x' ? st.x0 + u : st.dir === '-x' ? st.x1 - u : st.dir === '+z' ? st.z0 + u : st.z1 - u; return alongX ? [a, lat] : [lat, a]; };
+  let uEnd = L;
+  for (let u = 0.25; u < L; u += 0.25) { const [px, pz] = at(u); if (terrain.heightAt(px, pz) > st.top - 0.5 * (Math.floor(u) + 1) + 0.02) { uEnd = Math.floor(u); break; } }
+  const railY = (u) => st.top - 0.5 * Math.max(0, Math.min(u, uEnd)) + 0.92;
+  return { at, uEnd, railY, alongX, u0: -0.45, u1: uEnd + 0.45 };
+}
+
+/** Footprint of the canal cable-mast leg that lands on land (the other leg + the sea mast stand in water). */
+function viaductLegs() {
+  const { p1, p2, y: VY, mastScale: s } = VIADUCT;
+  const L = Math.hypot(p1.x - p2.x, p1.z - p2.z), ux = (p1.x - p2.x) / L, uz = (p1.z - p2.z) / L;
+  const yaw = Math.atan2(-uz, ux), c = Math.cos(yaw), n = Math.sin(yaw);
+  const out = [];
+  for (const m of [p1, p2]) for (const sz of [-1, 1]) {
+    // kit CableBridgePylon leg: beam (0,-46,±10.5) -> (0,56,±1.6), 2.4 (local x) x 3.0 (local z) section
+    const lzAt = (wy) => { const ly = (wy - VY) / s; return sz * (10.5 - 8.9 * (ly + 46) / 102) * s; };
+    const a = lzAt(-3), b = lzAt(6), lz = (a + b) / 2;
+    const cx = m.x + lz * n, cz = m.z + lz * c;
+    out.push({ cx, cz, ux: c, uz: -n, hu: 1.2 * s + 0.1, hv: 1.5 * s + Math.abs(a - b) / 2 + 0.1, top: VY });
+  }
+  return out;
+}
+
+function buildSolids(terrain) {
+  const out = [], oh = [];
+  const o = {};
+  // oriented box: local rect [lx0..lx1] x [lz0..lz1] of pose p, top = p.y + h
+  const box = (p, lx0, lz0, lx1, lz1, h, y = p.y) => {
+    const s = p.s ?? 1, c = Math.cos(p.ry ?? 0), n = Math.sin(p.ry ?? 0);
+    const [cx, cz] = poseXZ(p, (lx0 + lx1) / 2, (lz0 + lz1) / 2);
+    out.push({ cx, cz, ux: c, uz: -n, hu: Math.max(MIN_HALF, Math.abs(lx1 - lx0) / 2 * s), hv: Math.max(MIN_HALF, Math.abs(lz1 - lz0) / 2 * s), top: y + h * s });
+  };
+  const post = (p, lx, lz, h, r = 0.15) => box(p, lx - r, lz - r, lx + r, lz + r, h);
+  // overhang slab over local rect, top running linearly from yA (at lz0) to yB (at lz1), `thick` deep (pose-scaled)
+  const roof = (p, lx0, lz0, lx1, lz1, yA, yB, thick) => {
+    const s = p.s ?? 1, c = Math.cos(p.ry ?? 0), n = Math.sin(p.ry ?? 0);
+    const [cx, cz] = poseXZ(p, (lx0 + lx1) / 2, (lz0 + lz1) / 2);
+    oh.push({ cx, cz, ux: c, uz: -n, hu: Math.abs(lx1 - lx0) / 2 * s, hv: Math.abs(lz1 - lz0) / 2 * s,
+      top: p.y + s * (yA + yB) / 2, gv: (yB - yA) / (lz1 - lz0), thick: thick * s });
+  };
+  const A = KIOSK_AWNING;
+  for (const k of kioskPoses(terrain)) {
+    box(k, -3.3, -0.05, -2.5, 0.85, 4.5); box(k, 2.5, -0.05, 3.3, 0.85, 4.5);  // piers, solid up through the cornice
+    roof(k, -2.5, -0.05, 2.5, 0.85, 4.5, 4.5, 1.4);                            // header + cornice over the shopfront (underside 3.1)
+    roof(k, -A.hx, A.z0, A.hx, A.z1, A.plane(A.z0), A.plane(A.z1), 0.4);       // striped awning (skate under, ride on top)
+    box(k, -2.3, 0.3, 0.6, 0.82, 1.05);                                        // sales counter
+    box(k, 2.55, 1.0, 3.25, 2.2, 0.62);                                        // brick planter
+    post(k, -3.6, 1.3, 0.9); post(k, 3.6, 1.3, 0.9);                          // bollards
+  }
+  const R = CANOPY_ROOF;
+  for (const c of SCENERY.CANOPIES) {
+    for (const x of [-5, 0, 5]) box(c, x - 0.45, -0.45, x + 0.45, 0.7, 4.95);  // raked columns (lean toward the cantilever)
+    box(c, -4.6, 0.25, -0.4, 0.75, 0.5);                                           // transit bench
+    post(c, -5.9, 6.0, 0.9); post(c, 5.9, 6.0, 0.9);                               // bollards at the roof tip
+    roof(c, -R.hx, R.z0, R.hx, R.z1, R.plane(R.z0), R.plane(R.z1), 0.6);           // louvre roof (underside ~4.0 at the fascia)
+  }
+  for (const l of SCENERY.LAMPS) { box(l, -0.5, -0.5, 0.5, 0.5, 0.5); box(l, -0.2, -0.2, 0.2, 0.2, 9.6); }
+  for (const p of RING_PYLONS) {
+    box(p, -1.7, -1.2, 1.7, 1.2, 0.9);                                              // charcoal plinth
+    box(p, -1.3, -0.85, 1.3, 0.85, 11);                                             // split-shell monolith
+  }
+  for (const p of PLANTERS) {
+    box(p, -3.28, -1.28, 3.28, 1.28, PLANTER_RIM);                                  // body + chamfered rim cap
+    post(p, -3.55, 0, 0.84); post(p, 3.55, 0, 0.84);                               // bollards at both ends
+    box(p, -1.95, -0.7, -1.55, -0.3, 3.4);                                          // tree trunk
+  }
+  // retaining-wall bays: the coping cap (pilasters + panels stand proud of the wall face underneath it)
+  for (const b of WALL_BAYS) box(b, -WALL_COPING.hx, WALL_COPING.z0, WALL_COPING.hx, WALL_COPING.z1, WALL_COPING.top);
+  // drydock portals: plinth + split-shell pylon per side, lintel overhead
+  for (const p of SCENERY.PORTALS) {
+    for (const sx of [-1, 1]) {
+      box(p, sx * 11.5 - 2.22, -1.82, sx * 11.5 + 2.22, 1.82, 1.02);
+      box(p, sx * 11.5 - 1.7, -1.3, sx * 11.5 + 1.7, 1.3, 14.4);
+    }
+    roof(p, -9.8, -1.3, 9.8, 1.3, 14.5, 14.5, 3.5);
+  }
+  // pipe racks: four columns (footings + hazard sleeves) per bay, landable pipe / cable-tray deck on top
+  const D = PIPE_RACK.deck;
+  for (const r of SCENERY.PIPE_RACKS) {
+    for (const x of [-5, 5]) for (const z of [-1, 1]) box(r, x - 0.4, z - 0.4, x + 0.4, z + 0.4, 5.9);
+    roof(r, -PIPE_RACK.L / 2, D.z0, PIPE_RACK.L / 2, D.z1, D.top, D.top, D.top - D.under);
+  }
+  // vent clusters at retaining-wall feet
+  for (const v of SCENERY.VENT_CLUSTERS) {
+    box(v, -2.7, 0, 2.7, 1.5, 0.22);                    // equipment plinth
+    box(v, -2.52, 0.06, 0.12, 1.27, 2.21);              // louvred air handler + fan shroud
+    box(v, -2.38, 0, -1.72, 0.74, 6.42);                // vent stacks up the wall face (to the rain caps)
+    box(v, -1.62, 0, -1.08, 0.62, 5.42);
+    box(v, 0.31, 0, 0.89, 0.7, 5.92);
+    box(v, 0.93, 0.05, 2.32, 0.64, 1.9);                // electrical cabinet
+    for (const x of [-1.6, 1.2]) box(v, x - 1, 1.84, x + 1, 2.16, 0.16);   // precast curb bumpers
+    post(v, -2.95, 1.7, 0.84); post(v, 2.95, 1.7, 0.84);                     // bollards
+  }
+  for (const c of SCENERY.CURB_STOPS) box(c, -1, -0.16, 1, 0.16, 0.16);
+  // sign boards: posts are solid, the board overhead is an overhang
+  for (const s of SIGNS) {
+    for (const [px, pz] of s.posts) out.push({ cx: px, cz: pz, ux: 1, uz: 0, hu: MIN_HALF, hv: MIN_HALF, top: s.postY1 });
+    oh.push({ cx: s.x, cz: s.z, ux: 1, uz: 0, hu: s.w / 2, hv: Math.max(MIN_HALF, s.d / 2), top: s.y1, gv: 0, thick: s.y1 - s.y0 });
+  }
+  for (const b of BOARDS) out.push({ cx: b.x, cz: b.z, ux: 1, uz: 0, hu: Math.max(MIN_HALF, b.w / 2), hv: Math.max(MIN_HALF, b.d / 2), top: b.y1 });
+  // the canal cable mast's north leg standing on the canal-head seawall / bowl-yard floor
+  for (const leg of viaductLegs()) {
+    evalSurface(leg.cx, leg.cz, o);
+    if (o.kind !== KIND.WATER) out.push(leg);
+  }
+  // stair handrails: a stepped run of thin blocks hugging the sloped bar (ollie over, grind on top)
+  for (const st of STAIRS) for (const lat of st.rail ?? []) {
+    const { at, railY, alongX, u0, u1 } = stairRailPath(terrain, st, lat);
+    for (let u = u0; u < u1 - 1e-6; u += 0.5) {
+      const ub = Math.min(u1, u + 0.5), [ax, az] = at(u), [bx, bz] = at(ub);
+      out.push({ cx: (ax + bx) / 2, cz: (az + bz) / 2, ux: alongX ? 1 : 0, uz: alongX ? 0 : 1, hu: (ub - u) / 2 + 0.02, hv: MIN_HALF,
+        top: Math.max(railY(u), railY(ub)) + 0.2 });
+    }
+  }
+  // waterfront guardrails + wall-bay deck handrails: continuous blocking barrier (solid top 0.2-0.25 m over the bar so
+  // neither fast skaters nor Caveman runners step/tunnel through, while an ollie clears it and the top bar grinds at
+  // exactly the drawn height)
+  const barrier = (r, H, half, shift) => {
+    const len = Math.hypot(r.x1 - r.x0, r.z1 - r.z0), n = Math.max(1, Math.ceil(len / 4));
+    const dx = (r.x1 - r.x0) / len, dz = (r.z1 - r.z0) / len;
+    for (let i = 0; i < n; i++) {
+      const a = len * i / n, b = len * (i + 1) / n, m = (a + b) / 2;
+      out.push({ cx: r.x0 + dx * m + (r.ox ?? 0) * shift, cz: r.z0 + dz * m + (r.oz ?? 0) * shift, ux: dx, uz: dz, hu: (b - a) / 2 + 0.08, hv: half, top: r.y + H });
+    }
+  };
+  for (const r of QUAY_RAILS) barrier(r, QUAY_RAIL_H + 0.25, 0.5, 0);
+  // wall rails: 0.8 m thick, from 0.45 m behind the wall face (deck side) out to the coping lip over the drop
+  for (const r of WALL_RAILS) barrier(r, WALL_RAIL_H + 0.2, 0.4, 0.07);
+  // keep every volume honest: tops below local ground are redundant
+  return { solids: out.filter(sd => sd.top > terrain.heightAt(sd.cx, sd.cz) + 0.05), overhangs: oh };
+}
+
+/**
+ * Hard edges registered as grindable ledges / rails (consumed by World.rebuildGraph). Each entry is
+ * { id, kind, pts: [[x, y, z], ...] } in world space. Edges follow the surface (sampled every ~1.5 m).
+ */
+function buildSceneryGrinds(terrain) {
+  const out = [];
+  const o = {};
+  const H = (x, z) => evalSurface(x, z, o);
+  const add = (id, kind, pts) => { if (pts.length >= 2) out.push({ id, kind, pts }); };
+  /** Runs of a rectangle's perimeter that overlook a real drop (>= 0.3 m): terrace rims, plinth kerbs, quay lips. */
+  const rimRuns = (id, r, kind = 'ledge', step = 1.5) => {
+    const sides = [[r.x0, r.z0, r.x1, r.z0, 0, -1], [r.x1, r.z0, r.x1, r.z1, 1, 0], [r.x1, r.z1, r.x0, r.z1, 0, 1], [r.x0, r.z1, r.x0, r.z0, -1, 0]];
+    sides.forEach(([ax, az, bx, bz, nx, nz], si) => {
+      const len = Math.hypot(bx - ax, bz - az), n = Math.max(1, Math.ceil(len / step));
+      let run = [], k = 0;
+      const flush = () => { if (run.length >= 2) add(`${id}.${si}.${k++}`, kind, run); run = []; };
+      for (let i = 0; i <= n; i++) {
+        const t = i / n, x = ax + (bx - ax) * t, z = az + (bz - az) * t;
+        // inside sample: pulled in off the rect's edge on both axes (rect edges are half-open)
+        const ix = Math.min(Math.max(x - nx * 0.1, r.x0 + 0.05), r.x1 - 0.05), iz = Math.min(Math.max(z - nz * 0.1, r.z0 + 0.05), r.z1 - 0.05);
+        const hin = H(ix, iz), hout = H(x + nx * 0.3, z + nz * 0.3);
+        // a real drop outside, and no kiosk pier / lamp base standing on the lip
+        if (hin - hout >= 0.3 && terrain.solidTopAt(ix, iz) < hin + 0.3) run.push([x, hin, z]); else flush();
+      }
+      flush();
+    });
+  };
+  const loop = (id, p, hx, hz, y, kind = 'ledge') => {
+    const c = [[-hx, -hz], [hx, -hz], [hx, hz], [-hx, hz], [-hx, -hz]];
+    add(id, kind, c.map(([lx, lz]) => { const [x, z] = poseXZ(p, lx, lz); return [x, y, z]; }));
+  };
+  // straight kit edge between two local points, y given in kit-local units at each end (pose-scaled, pose-raised)
+  const edge = (id, p, lx0, lz0, ly0, lx1, lz1, ly1, kind = 'ledge') => {
+    const s = p.s ?? 1, [x0, z0] = poseXZ(p, lx0, lz0), [x1, z1] = poseXZ(p, lx1, lz1);
+    add(id, kind, [[x0, p.y + ly0 * s, z0], [x1, p.y + ly1 * s, z1]]);
+  };
+  for (const t of TERRACES) rimRuns(`terrace.${t.id}`, t);
+  for (const p of PLINTHS) if (!p.id.startsWith('planter') && !p.id.startsWith('ringPylon')) rimRuns(`plinth.${p.id}`, p);
+  // hip funbox decks: grind the deck edge where the cosine bank flattens out (hips ride any slope under them)
+  for (const hb of HIPS) {
+    const x0 = hb.x0 + hb.b, x1 = hb.x1 - hb.b, z0 = hb.z0 + hb.b, z1 = hb.z1 - hb.b, pts = [];
+    const side = (ax, az, bx, bz) => {
+      const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 1.5));
+      for (let i = 0; i < n; i++) { const x = ax + (bx - ax) * i / n, z = az + (bz - az) * i / n; pts.push([x, H(x, z), z]); }
+    };
+    side(x0, z0, x1, z0); side(x1, z0, x1, z1); side(x1, z1, x0, z1); side(x0, z1, x0, z0);
+    pts.push(pts[0].slice());
+    add(`hip.${hb.id}`, 'ledge', pts);
+  }
+  // quarter-bank coping along the promenade lip
+  for (const q of QUARTERS) {
+    const alongZ = q.high[0] === 'z', pts = [];
+    const lo = alongZ ? q.x0 + q.taper[0] : q.z0 + q.taper[0], hi = alongZ ? q.x1 - q.taper[1] : q.z1 - q.taper[1];
+    const fix = q.high === 'z1' ? q.z1 - 0.15 : q.high === 'z0' ? q.z0 + 0.15 : q.high === 'x1' ? q.x1 - 0.15 : q.x0 + 0.15;
+    const n = Math.max(1, Math.ceil((hi - lo) / 1.5));
+    for (let i = 0; i <= n; i++) { const a = lo + (hi - lo) * i / n, x = alongZ ? a : fix, z = alongZ ? fix : a; pts.push([x, H(x, z), z]); }
+    add(`quarter.${q.id}`, 'coping', pts);
+  }
+  // stair handrails (same geometry environment.js draws): grind the steel
+  for (const st of STAIRS) for (const lat of st.rail ?? []) {
+    const { at, uEnd, railY } = stairRailPath(terrain, st, lat);
+    add(`stairRail.${st.id}.${lat}`, 'rail', [-0.45, 0, uEnd, uEnd + 0.45].map(u => { const [px, pz] = at(u); return [px, railY(u), pz]; }));
+  }
+  // kit scenery lips
+  for (const p of PLANTERS) loop(`planter.${p.x},${p.z}`, p, 3.28, 1.28, p.y + PLANTER_RIM);
+  for (const p of RING_PYLONS) loop(`pylon.${p.x},${p.z}`, p, 1.7, 1.2, p.y + 0.9);
+  const A = KIOSK_AWNING;
+  kioskPoses(terrain).forEach((k, i) => {
+    const s = k.s ?? 1;
+    edge(`awning.${i}`, k, -A.hx, A.lipZ, A.lipY, A.hx, A.lipZ, A.lipY, 'rail');   // steel lip bar along the awning front
+    edge(`cornice.${i}`, k, -3.3, 0.82, 4.5, 3.3, 0.82, 4.5);                       // cornice cap, front edge
+    loop(`kioskPlanter.${i}`, { ...k, x: poseXZ(k, 2.9, 1.6)[0], z: poseXZ(k, 2.9, 1.6)[1] }, 0.35, 0.6, k.y + 0.62 * s);
+  });
+  // canopy roofs: steel coping bars round all four roof edges (adjacent bays share their seam bar once)
+  const R = CANOPY_ROOF, seams = new Set();
+  const seamKey = (p, lx) => { const [x0, z0] = poseXZ(p, lx, R.zb), [x1, z1] = poseXZ(p, lx, R.zf); return [x0, z0, x1, z1].map(v => v.toFixed(1)).join(','); };
+  SCENERY.CANOPIES.forEach((c, i) => {
+    const yb = R.plane(R.zb) + R.bar, yf = R.plane(R.zf) + R.bar;
+    edge(`canopyFascia.${i}`, c, -R.hx, R.zf, yf, R.hx, R.zf, yf, 'rail');        // front (low) edge over the fascia
+    edge(`canopyBack.${i}`, c, -R.hx, R.zb, yb, R.hx, R.zb, yb, 'rail');          // back (high) edge
+    for (const sx of [-1, 1]) {
+      const key = seamKey(c, sx * R.hx);
+      if (seams.has(key)) continue;
+      seams.add(key);
+      edge(`canopySide.${i}.${sx}`, c, sx * R.hx, R.zb, yb, sx * R.hx, R.zf, yf, 'rail');   // sloped side edges
+    }
+    edge(`canopyBench.${i}`, c, -4.55, 0.5, 0.51, -0.45, 0.5, 0.51);               // transit bench top
+  });
+  // pipe racks: the steel service line + the cable-tray lip bar along the top of every bay (chained bays weld end to end)
+  SCENERY.PIPE_RACKS.forEach((r, i) => {
+    const hl = PIPE_RACK.L / 2;
+    edge(`pipeLine.${i}`, r, -hl, PIPE_RACK.line.z, PIPE_RACK.line.y, hl, PIPE_RACK.line.z, PIPE_RACK.line.y, 'rail');
+    edge(`pipeLip.${i}`, r, -hl, PIPE_RACK.lip.z, PIPE_RACK.lip.y, hl, PIPE_RACK.lip.z, PIPE_RACK.lip.y, 'ledge');
+  });
+  // portal plinths: ledge loop round each pylon's plinth
+  SCENERY.PORTALS.forEach((p, i) => {
+    for (const sx of [-1, 1]) { const [x, z] = poseXZ(p, sx * 11.5, 0); loop(`portalPlinth.${i}.${sx}`, { ...p, x, z }, 2.22, 1.82, p.y + 1.02 * (p.s ?? 1)); }
+  });
+  // vent clusters: air-handler top front edge + the two precast curbs in front
+  SCENERY.VENT_CLUSTERS.forEach((v, i) => {
+    edge(`ventHandler.${i}`, v, -2.52, 1.27, 2.05, 0.12, 1.27, 2.05);
+    for (const x of [-1.6, 1.2]) edge(`ventCurb.${i}.${x}`, v, x - 1, 2.0, 0.16, x + 1, 2.0, 0.16);
+  });
+  SCENERY.CURB_STOPS.forEach((c, i) => edge(`curb.${i}`, c, -1, 0, 0.16, 1, 0, 0.16));
+  // waterfront guardrail + wall-bay handrail top bars (same coordinates environment.js draws)
+  const bar = (id, r, y) => {
+    const len = Math.hypot(r.x1 - r.x0, r.z1 - r.z0), n = Math.max(1, Math.ceil(len / 1.5)), pts = [];
+    for (let i = 0; i <= n; i++) pts.push([r.x0 + (r.x1 - r.x0) * i / n, y, r.z0 + (r.z1 - r.z0) * i / n]);
+    add(id, 'rail', pts);
+  };
+  for (const r of QUAY_RAILS) bar(`quayRail.${r.id}`, r, r.y + QUAY_RAIL_H);
+  for (const r of WALL_RAILS) bar(`wallRail.${r.id}`, r, r.y + WALL_RAIL_H);
+  return out;
+}
+
 // ---------- render mesh ----------
 const _cols = COLORS.map(c => new THREE.Color(c));
+const CHECKER = new Set([0, 1, 2, 3, 4, 5, 6, 15, 17, 18, 21, 22, 26]);   // poured slabs: varied tones + worn paths
+// 4 m slabs laid in running bond (odd rows offset 2 m, matching the ground texture's joints), each with one
+// of three hashed cream tones instead of a binary checkerboard.
+const SLAB_TONE = [1, 0.976, 0.955];
+function slabTone(qx, qz) {
+  const row = qz >> 2, colI = (qx + ((row & 1) << 1)) >> 2;
+  let h = (colI * 374761393 + row * 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) % 3;
+}
+// Darker worn skate lines where riders actually carve (world-space segments: x0, z0, x1, z1, half-width).
+export const WEAR = [
+  [-66, 81, -18, 79, 1.6], [-18, 79, -6, 81, 1.6],         // spawn → down the roll-in → starter yard
+  [-66, 81, -112, 81, 1.3],                                 // overlook promenade toward the west terraces
+  [-6, 81, 14, 92, 1.3], [14, 92, 44, 100, 1.1],            // plaza south loop toward the quay
+  [-2, 1, -2, 13, 1.6],                                     // up the Harbor Steps ramp
+  [-2, 13, -2, 32, 2.0], [-2, 32, 10, 40, 1.2],             // Harbor Steps runout
+  [-53, -30, -53, 38, 1.1], [-53, 5, -46, 5, 1.0],          // scrap low service lane → plaza stairs
+  [49, 44, 49, 106, 1.2],                                   // east lane under the Long Climb
+];
+const WEAR_K = [1, 0.968, 0.94];
+function wearAt(qx, qz) {
+  const x = qx - HALF_W + 0.5, z = qz - HALF_H + 0.5;
+  let best = 0;
+  for (const [x0, z0, x1, z1, w] of WEAR) {
+    const dx = x1 - x0, dz = z1 - z0, l2 = dx * dx + dz * dz;
+    const u = Math.max(0, Math.min(1, ((x - x0) * dx + (z - z0) * dz) / l2));
+    const d = Math.hypot(x - x0 - dx * u, z - z0 - dz * u);
+    if (d < w) return 2;
+    if (d < w + 1.1) best = 1;
+  }
+  return best;
+}
+/** Per-quad shading variant: slab tone (0..2) x wear (0..2), or the tread parity for stairs. */
+function quadAlt(col, qx, qz) {
+  if (CHECKER.has(col)) return slabTone(qx, qz) * 3 + wearAt(qx, qz);
+  if (col === 13) return qz & 1;
+  if (col === 24) return qx & 1;
+  return 0;
+}
 const _wallCols = WALL_OF.map(c => new THREE.Color(c));
 const _cap = new THREE.Color(CAP);
+const _capOchre = new THREE.Color(CAP_OCHRE), _capCoral = new THREE.Color(CAP_CORAL);
+const _aoTint = new THREE.Color(AO_TINT);
+const _wallFoot = new THREE.Color(), _wallKnee = new THREE.Color(), _wallPanel = new THREE.Color();
+const _wallStreak = new THREE.Color(), _wallStreakTop = new THREE.Color(), _wallUnder = new THREE.Color();
+
+/**
+ * Baked ambient occlusion at a surface point of height h: how much higher ground (retaining walls,
+ * stair risers, cliff feet) crowds it within ~1.5 m. Reads the raw 0.5 m bake grid. Returns 0..1.
+ */
+function aoAt(terrain, x, z, h) {
+  const H = terrain.H, nx = terrain.nx, nz = terrain.nz;
+  const ci = Math.round((x + HALF_W) / RES), cj = Math.round((z + HALF_H) / RES);
+  let occ = 0, norm = 0;
+  for (let dj = -AO_REACH; dj <= AO_REACH; dj++) for (let di = -AO_REACH; di <= AO_REACH; di++) {
+    if (!di && !dj) continue;
+    const d = Math.hypot(di, dj) * RES;
+    if (d > AO_REACH * RES + 0.01) continue;
+    const w = 1 - d / (AO_REACH * RES + 0.5);
+    norm += w;
+    const i = ci + di, j = cj + dj;
+    if (i < 0 || j < 0 || i >= nx || j >= nz) continue;
+    const dh = H[i + j * nx] - h;
+    if (dh > 0.3) occ += w * Math.min(1, dh / 1.2);
+  }
+  // a straight wall fills about half the neighbourhood; saturate there
+  const broad = norm ? Math.min(1, (occ / norm) * 2.1) : 0;
+  // contact crease: share of the 8 immediate (0.5 m) neighbours standing proud. A straight wall foot
+  // scores 3/8, an inside corner 5/8 -> a crisp dark seam right where wall meets deck.
+  let near = 0;
+  for (let dj = -1; dj <= 1; dj++) for (let di = -1; di <= 1; di++) {
+    if (!di && !dj) continue;
+    const i = ci + di, j = cj + dj;
+    if (i < 0 || j < 0 || i >= nx || j >= nz) continue;
+    if (H[i + j * nx] - h > 0.3) near++;
+  }
+  return Math.max(broad * 0.85, Math.min(1, near / 8 * 2.4));
+}
+// cheap 2D hash -> [0, 1)
+function hash01(a, b) {
+  let h = (Math.round(a * 7) * 374761393 + Math.round(b * 7) * 668265263) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) / 4294967296;
+}
 
 /**
  * Cel terrain mesh in 80 m chunks: greedy-merged flat terraces, smooth-normalled slopes and
@@ -330,12 +1132,22 @@ export function buildTerrainMeshes(terrain, { groundMat, wallMat, chunk = 80 } =
   const tint = (col, qx, qz, outC) => {
     outC.copy(_cols[col]);
     // subtle 4 m slab checker on concrete-ish surfaces
-    if (col <= 6 || col === 15 || col === 17) { if (((qx >> 2) + (qz >> 2)) & 1) outC.multiplyScalar(0.965); }
-    else if (col === 13 && (qz & 1)) outC.multiplyScalar(0.93);
+    const alt = quadAlt(col, qx, qz);
+    if (CHECKER.has(col)) outC.multiplyScalar(SLAB_TONE[(alt / 3) | 0] * WEAR_K[alt % 3]);
+    else if ((col === 13 || col === 24) && alt) outC.multiplyScalar(0.93);
     return outC;
   };
   const corners = new Float32Array(4);
   const tmpC = new THREE.Color();
+  // corner AO is shared by up to 4 quads: memoise per 1 m node (keyed on the corner height)
+  const NN = N + 1, aoH = new Float32Array(NN * NN).fill(NaN), aoV = new Float32Array(NN * NN);
+  const nodeAo = (qx, qz, h) => {
+    const n = qx + qz * NN;
+    if (aoH[n] === h) return aoV[n];
+    const a = aoAt(terrain, qx - HALF_W, qz - HALF_H, h);
+    aoH[n] = h; aoV[n] = a;
+    return a;
+  };
   const chunks = N / chunk;
   const hAt = (x, z) => terrain.heightAt(x, z);
 
@@ -345,34 +1157,40 @@ export function buildTerrainMeshes(terrain, { groundMat, wallMat, chunk = 80 } =
     const qx0 = cx * chunk, qz0 = cz * chunk;
     // per-quad info for this chunk (+1 ring for wall checks)
     const W = chunk;
-    const flat = new Uint8Array(W * W), qh = new Float32Array(W * W * 4), qc = new Uint8Array(W * W);
+    const flat = new Uint8Array(W * W), qh = new Float32Array(W * W * 4), qc = new Uint8Array(W * W), qa = new Uint8Array(W * W);
+    const qao = new Float32Array(W * W * 4), hasAo = new Uint8Array(W * W);
     for (let lz = 0; lz < W; lz++) for (let lx = 0; lx < W; lx++) {
       const qx = qx0 + lx, qz = qz0 + lz, k = lx + lz * W;
       quadCorners(qx, qz, corners);
       qh.set(corners, k * 4);
       qc[k] = ctr(qx, qz);
+      qa[k] = quadAlt(qc[k], qx, qz);
       flat[k] = (Math.abs(corners[0] - corners[1]) < 1e-4 && Math.abs(corners[0] - corners[2]) < 1e-4 && Math.abs(corners[0] - corners[3]) < 1e-4) ? 1 : 0;
+      if (qc[k] === 14 || qc[k] === 12) continue;       // seabed + boundary embankment slope: no AO
+      let any = 0;
+      for (let c = 0; c < 4; c++) {
+        const a = nodeAo(qx + (c & 1), qz + (c >> 1), corners[c]);
+        qao[k * 4 + c] = a; if (a > 0.01) any = 1;
+      }
+      hasAo[k] = any;
     }
+    const shade = (c, a, out) => out.copy(c).lerp(_aoTint, a * AO_MAX);
+    const aoC = [new THREE.Color(), new THREE.Color(), new THREE.Color(), new THREE.Color()];
     const pushV = (arrP, arrN, arrC, arrU, x, y, z, nx, ny, nz, c, u, v) => {
       arrP.push(x, y, z); arrN.push(nx, ny, nz); arrC.push(c.r, c.g, c.b); arrU.push(u, v);
     };
     // greedy flat rects: same height + same tinted colour
     const used = new Uint8Array(W * W);
-    const colKey = (lx, lz) => {
-      const k = lx + lz * W, qx = qx0 + lx, qz = qz0 + lz;
-      const col = qc[k];
-      const alt = (col <= 6 || col === 15 || col === 17) ? (((qx >> 2) + (qz >> 2)) & 1) : (col === 13 ? (qz & 1) : 0);
-      return col * 2 + alt;
-    };
+    const colKey = (lx, lz) => { const k = lx + lz * W; return qc[k] * 16 + qa[k]; };
     for (let lz = 0; lz < W; lz++) for (let lx = 0; lx < W; lx++) {
       const k = lx + lz * W;
-      if (used[k] || !flat[k]) continue;
+      if (used[k] || !flat[k] || hasAo[k]) continue;
       const h = qh[k * 4], key = colKey(lx, lz);
       let w = 1;
-      while (lx + w < W) { const k2 = k + w; if (used[k2] || !flat[k2] || qh[k2 * 4] !== h || colKey(lx + w, lz) !== key) break; w++; }
+      while (lx + w < W) { const k2 = k + w; if (used[k2] || !flat[k2] || hasAo[k2] || qh[k2 * 4] !== h || colKey(lx + w, lz) !== key) break; w++; }
       let d = 1;
       outer: while (lz + d < W) {
-        for (let a = 0; a < w; a++) { const k2 = lx + a + (lz + d) * W; if (used[k2] || !flat[k2] || qh[k2 * 4] !== h || colKey(lx + a, lz + d) !== key) break outer; }
+        for (let a = 0; a < w; a++) { const k2 = lx + a + (lz + d) * W; if (used[k2] || !flat[k2] || hasAo[k2] || qh[k2 * 4] !== h || colKey(lx + a, lz + d) !== key) break outer; }
         d++;
       }
       for (let b = 0; b < d; b++) for (let a = 0; a < w; a++) used[lx + a + (lz + b) * W] = 1;
@@ -385,6 +1203,18 @@ export function buildTerrainMeshes(terrain, { groundMat, wallMat, chunk = 80 } =
       pushV(pos, nor, colA, uv, X1, h, Z0, 0, 1, 0, c, X1 / 8, Z0 / 8);
       pushV(pos, nor, colA, uv, X0, h, Z1, 0, 1, 0, c, X0 / 8, Z1 / 8);
       pushV(pos, nor, colA, uv, X1, h, Z1, 0, 1, 0, c, X1 / 8, Z1 / 8);
+    }
+    // flat quads touching a wall / riser foot: per-corner baked AO
+    for (let lz = 0; lz < W; lz++) for (let lx = 0; lx < W; lx++) {
+      const k = lx + lz * W;
+      if (!flat[k] || !hasAo[k]) continue;
+      const X0 = qx0 + lx - HALF_W, Z0 = qz0 + lz - HALF_H, h = qh[k * 4];
+      const c = tint(qc[k], qx0 + lx, qz0 + lz, tmpC);
+      for (let ci = 0; ci < 4; ci++) shade(c, qao[k * 4 + ci], aoC[ci]);
+      for (const vi of [0, 2, 1, 1, 2, 3]) {
+        const x = X0 + (vi & 1), z = Z0 + (vi >> 1);
+        pushV(pos, nor, colA, uv, x, h, z, 0, 1, 0, aoC[vi], x / 8, z / 8);
+      }
     }
     // sloped quads with smooth normals
     const nrm = new THREE.Vector3();
@@ -405,9 +1235,10 @@ export function buildTerrainMeshes(terrain, { groundMat, wallMat, chunk = 80 } =
         nrm.set(-gx / 0.6, 1, -gz / 0.6).normalize();
         return [nrm.x, nrm.y, nrm.z];
       });
+      for (let ci = 0; ci < 4; ci++) shade(c, qao[k * 4 + ci], aoC[ci]);
       for (const vi of [0, 2, 1, 1, 2, 3]) {
         const [x, z, y] = vtx[vi], n = ns[vi];
-        pushV(pos, nor, colA, uv, x, y, z, n[0], n[1], n[2], c, x / 8, z / 8);
+        pushV(pos, nor, colA, uv, x, y, z, n[0], n[1], n[2], aoC[vi], x / 8, z / 8);
       }
     }
     // retaining walls between this chunk's quads and their +x / +z neighbours (and chunk seams)
@@ -425,20 +1256,46 @@ export function buildTerrainMeshes(terrain, { groundMat, wallMat, chunk = 80 } =
       const top0 = Math.max(la0, lb0), bot0 = Math.min(la0, lb0), top1 = Math.max(la1, lb1), bot1 = Math.min(la1, lb1);
       if (top0 - bot0 < 0.05 && top1 - bot1 < 0.05) return;
       const wc = _wallCols[colHi] ?? _wallCols[0];
-      const capH = 0.28;
       const len = Math.hypot(x1 - x0, z1 - z0);
-      const strip = (y0a, y1a, y0b, y1b, c) => {
+      const strip = (y0a, y1a, y0b, y1b, cb, ct = cb) => {
         // quad: (x0, y0a)-(x1, y0b) bottom, (x0, y1a)-(x1, y1b) top; wind so the normal faces (nx, nz)
-        const v = [[x0, y0a, z0, 0, y0a], [x1, y0b, z1, len, y0b], [x0, y1a, z0, 0, y1a], [x1, y1b, z1, len, y1b]];
+        const v = [[x0, y0a, z0, 0, y0a, cb], [x1, y0b, z1, len, y0b, cb], [x0, y1a, z0, 0, y1a, ct], [x1, y1b, z1, len, y1b, ct]];
         // decide winding: cross((p1-p0),(p2-p0)) · n
         const ex = x1 - x0, ez = z1 - z0;
         const flip = (ez * 1 * nx - ex * 1 * nz) > 0; // (e × up) · n
         const order = flip ? [0, 2, 1, 1, 2, 3] : [0, 1, 2, 1, 3, 2];
-        for (const i of order) pushV(wpos, wnor, wcol, wuv, v[i][0], v[i][1], v[i][2], nx, 0, nz, c, v[i][3] / 4, v[i][4] / 4);
+        for (const i of order) pushV(wpos, wnor, wcol, wuv, v[i][0], v[i][1], v[i][2], nx, 0, nz, v[i][5], v[i][3] / 4, v[i][4] / 4);
       };
-      const m0 = Math.max(bot0, top0 - capH), m1 = Math.max(bot1, top1 - capH);
-      strip(bot0, m0, bot1, m1, wc);
-      strip(m0, top0, m1, top1, _cap);
+      const h0 = top0 - bot0, h1 = top1 - bot1;
+      if (Math.max(h0, h1) < 0.6) {                  // kerb / riser: plain slate, darker foot
+        strip(bot0, top0, bot1, top1, _wallFoot.copy(wc).lerp(_aoTint, 0.45).multiplyScalar(0.78), wc);
+        return;
+      }
+      // weathering: every 1 m wall panel gets its own slight tone, and roughly one in six carries a
+      // darker rain streak bleeding down from the coping
+      const hv = hash01(Math.floor((x0 + x1) / 8), Math.floor((z0 + z1) / 8));
+      const panel = _wallPanel.copy(wc).multiplyScalar(0.955 + hv * 0.07);
+      const streak = hash01(x0 + x1 + 0.3, z0 + z1 - 0.7) > 0.84;
+      // coping: cream cap over an accent band (coral on the tall deck / foundry walls, ochre elsewhere)
+      const capH = 0.16, bandH = 0.14;
+      const accent = Math.max(h0, h1) > 4.5 ? _capCoral : _capOchre;
+      const c0 = top0 - capH, c1 = top1 - capH, b0 = Math.max(bot0, c0 - bandH), b1 = Math.max(bot1, c1 - bandH);
+      // AO: the foot of the wall darkens toward slate over ~1.2 m (crisper + deeper at the contact)
+      const f0 = Math.min(b0, bot0 + 1.2), f1 = Math.min(b1, bot1 + 1.2);
+      const k0 = Math.min(f0, bot0 + 0.3), k1 = Math.min(f1, bot1 + 0.3);
+      const foot = _wallFoot.copy(panel).lerp(_aoTint, 0.5).multiplyScalar(0.66);
+      strip(bot0, k0, bot1, k1, foot, _wallKnee.copy(panel).lerp(_aoTint, 0.32).multiplyScalar(0.84));
+      strip(k0, f0, k1, f1, _wallKnee, panel);
+      if (streak) {
+        // the streak fades from just under the coping (darkest) down to clean wall over ~60 % of the height
+        const m0 = b0 - (b0 - f0) * 0.6, m1 = b1 - (b1 - f1) * 0.6;
+        strip(f0, m0, f1, m1, panel, _wallStreak.copy(panel).multiplyScalar(0.93));
+        strip(m0, b0, m1, b1, _wallStreak, _wallStreakTop.copy(panel).lerp(_aoTint, 0.2).multiplyScalar(0.8));
+      } else {
+        strip(f0, b0, f1, b1, panel, _wallUnder.copy(panel).multiplyScalar(0.9));   // shade under the coping lip
+      }
+      strip(b0, c0, b1, c1, accent);
+      strip(c0, top0, c1, top1, _cap);
     };
     for (let lz = 0; lz < W; lz++) for (let lx = 0; lx < W; lx++) {
       const qx = qx0 + lx, qz = qz0 + lz;

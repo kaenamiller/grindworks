@@ -9,6 +9,7 @@ const MARKS = ['starterSpot', 'ladle', 'coolingPond', 'crusherRow', 'theSpur'];
 const LADLE_D = 10 * CELL;
 const idle = {
   stick: () => ({ x: 0, y: 0 }), held: () => false, pressed: () => false, dirName: () => 'n',
+  manualTap: () => null, manualDir: () => null, manualBuffered: () => null, consumeManualTap: () => {},
 };
 
 function hideTitle() {

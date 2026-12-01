@@ -21,11 +21,13 @@ const CARS = [
 ];
 const BOOM = { u0: 4.2, v0: 1.2, y0: 0.22, u1: CRUSH_W - 0.6, v1: CRUSH_D - 0.8, y1: 2.5 };
 
-// ---------- Daylight street-plaza palette (matches src/style.css HUD) ----------
+// ---------- Direction G (Vertical Skyway Drydock) architectural palette ----------
+// Warm-cream concrete, matte architectural white, charcoal-navy structure, slate-blue shade,
+// restrained safety coral / industrial amber and crisp harbour cyan / teal. Legacy keys kept.
 const P = {
-  white: '#f4f1ea', cream: '#e2ddd2', slate: '#7f8fb0', slateD: '#5a6a90', ink: '#1b1230', paper: '#fff6e0',
-  cyan: '#18d8ff', yellow: '#ffd624', coral: '#ff3b7f', lime: '#a6f226', cobalt: '#2e6bff',
-  tang: '#ff7a1a', violet: '#8a4bff', turq: '#3ee0b0',
+  white: '#f2f1ec', cream: '#efe2c8', slate: '#7488ad', slateD: '#4a5878', ink: '#1b2038', paper: '#f7f2e6',
+  cyan: '#24c8f0', yellow: '#f2b430', coral: '#f06438', lime: '#8fbf4a', cobalt: '#34529a',
+  tang: '#f58a3a', violet: '#6a72d8', turq: '#2fb5c4', navy: '#252d40', grey: '#d8d4ca',
 };
 const DISPLAY = '"Stardos Stencil", Impact, sans-serif';
 
@@ -35,8 +37,9 @@ const M = {
   cream: toon(P.cream, { grime: 0.1 }),
   slate: toon(P.slate, { grime: 0.08 }),
   slateD: toon(P.slateD, { grime: 0.08 }),
+  navy: toon(P.navy, { grime: 0.04 }),
   ink: toon(P.ink, { grime: 0 }),
-  chrome: toon('#eef2fb', { grime: 0.03 }),
+  chrome: toon('#dce7f2', { grime: 0.03 }),
   coral: toon(P.coral, { grime: 0.05 }),
   yellow: toon(P.yellow, { grime: 0.05 }),
   cobalt: toon(P.cobalt, { grime: 0.05 }),
@@ -125,8 +128,8 @@ function signMaterial() {
 
 function signBoard(g, index, x, y, z, ry = 0, both = false) {
   const h = 2.55, w = 8.6;
-  add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.slateD, x - w * 0.42, (y + h / 2) / 2, z, 0, ry, 0);
-  add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.slateD, x + w * 0.42, (y + h / 2) / 2, z, 0, ry, 0);
+  add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.navy, x - w * 0.42, (y + h / 2) / 2, z, 0, ry, 0);
+  add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.navy, x + w * 0.42, (y + h / 2) / 2, z, 0, ry, 0);
   add(g, new THREE.BoxGeometry(w, h, 0.16), M.ink, x, y, z, 0, ry, 0);
   const geo = new THREE.PlaneGeometry(w - 0.28, h - 0.32);
   const uv = geo.attributes.uv;
@@ -387,14 +390,14 @@ function tileGrid(g, x0, y0, cols, rows, size, colorAt, grout = '#eefaff', gw = 
 function pondWallTex() {
   return canvasTex('pond-wall', 256, 1024, (g, W, H) => {
     const r = rng(41), cell = H / 16;
-    const sky = new THREE.Color('#6fd6ff'), deep = new THREE.Color('#29c3cf');
+    const sky = new THREE.Color('#8fd6ea'), deep = new THREE.Color('#2fb0c2');
     tileGrid(g, 0, 0, 4, 16, cell, (c, row) => {
       const col = sky.clone().lerp(deep, Math.min(1, row / 7));
       if (r() < 0.07) col.set(P.turq);
       return col.offsetHSL(0, 0, (r() - 0.5) * 0.06).getStyle();
     });
     // waterline course directly under the coping
-    tileGrid(g, 0, 0, 16, 2, 16, () => (r() < 0.2 ? '#4f86ff' : P.cobalt), '#eefaff', 2);
+    tileGrid(g, 0, 0, 16, 2, 16, () => (r() < 0.2 ? '#4a6cb4' : P.cobalt), '#eef6f8', 2);
     g.fillStyle = P.white; g.fillRect(0, 32, W, 5);
     g.fillStyle = P.yellow; g.fillRect(0, 37, W, 3);
   });
@@ -402,7 +405,7 @@ function pondWallTex() {
 function pondFloorTex() {
   return canvasTex('pond-floor', 256, 256, (g) => {
     const r = rng(77);
-    tileGrid(g, 0, 0, 4, 4, 64, () => shade(r() < 0.12 ? P.turq : '#2ec9d6', (r() - 0.5) * 0.06));
+    tileGrid(g, 0, 0, 4, 4, 64, () => shade(r() < 0.12 ? '#5cc6d2' : '#3bb6c6', (r() - 0.5) * 0.05));
   });
 }
 function pondDeckTex() {
@@ -543,7 +546,7 @@ function podMaterial(color) {
     g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
     g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath(); g.fill();
     g.save(); g.clip();
-    g.fillStyle = 'rgba(24,216,255,.75)';
+    g.fillStyle = 'rgba(36,200,240,.7)';
     for (const ox of [40, 70]) { g.beginPath(); g.moveTo(x + ox, y); g.lineTo(x + ox + 22, y); g.lineTo(x + ox - 18, y + h); g.lineTo(x + ox - 40, y + h); g.fill(); }
     g.restore();
     g.fillStyle = P.ink;
@@ -552,7 +555,7 @@ function podMaterial(color) {
   }, { wrap: false });
   return toon(0xffffff, { map: tex, grime: 0.05 });
 }
-const POD_COLORS = [[P.coral], [P.yellow], [P.cobalt, P.cyan], [P.violet, P.turq], [P.tang, P.lime]];
+const POD_COLORS = [[P.coral], [P.yellow], [P.navy, P.cyan], [P.slate, P.turq], [P.grey, P.coral]];
 
 function rotBox(u, v, cx, cz, w, d, ang, h) {
   const du = u - cx, dv = v - cz, c = Math.cos(-ang), s = Math.sin(-ang);
@@ -599,7 +602,7 @@ function liveryMaterial(main, accent) {
     // window strip with mullions + glare
     band(0.5, 0.78, P.ink);
     g.save(); g.beginPath(); g.rect(0, H * 0.22, W, H * 0.28); g.clip();
-    g.fillStyle = 'rgba(24,216,255,.7)';
+    g.fillStyle = 'rgba(36,200,240,.65)';
     for (let x = 0; x < W; x += 128) { g.beginPath(); g.moveTo(x + 30, H * 0.22); g.lineTo(x + 58, H * 0.22); g.lineTo(x + 26, H * 0.5); g.lineTo(x - 2, H * 0.5); g.fill(); }
     g.restore();
     g.fillStyle = P.white; for (let x = 0; x < W; x += 64) g.fillRect(x, H * 0.22, 6, H * 0.28);
@@ -627,12 +630,12 @@ export const LANDMARK_PIECES = {
       const g = new THREE.Group(), def = LANDMARK_PIECES.starterSpot;
       add(g, new THREE.BoxGeometry(2 * CELL - 0.55, 0.32, 3 * CELL), M.concrete, -0.275, 0.16, 0);
       add(g, new THREE.BoxGeometry(0.55, 0.55, 3 * CELL), M.cream, CELL - 0.275, 0.275, 0);
-      add(g, new THREE.BoxGeometry(0.57, 0.1, 3 * CELL + 0.02), M.cyan, CELL - 0.275, 0.12, 0);
-      grindTubes(g, def, M.yellow, 0.04);
+      add(g, new THREE.BoxGeometry(0.57, 0.1, 3 * CELL + 0.02), M.navy, CELL - 0.275, 0.12, 0);
+      grindTubes(g, def, M.chrome, 0.04);
       // Pad trim: tread-plate nosing on the low pad front, glowing kick strip, end bollards.
       const K = new Kit();
       K.add(new THREE.BoxGeometry(2 * CELL - 0.6, 0.05, 0.3), { color: P.cream, trim: 'tread', scale: .5, at: [-0.3, 0.3, -1.5 * CELL + 0.16] });
-      K.add(new THREE.BoxGeometry(0.05, 0.06, 3 * CELL - 0.4), { color: P.cyan, glow: 1.5, at: [CELL - 0.58, 0.42, 0] });
+      K.add(new THREE.BoxGeometry(0.05, 0.06, 3 * CELL - 0.4), { color: P.coral, at: [CELL - 0.58, 0.42, 0] });
       for (const z of [-1.5 * CELL - .35, 1.5 * CELL + .35]) {
         K.add(chamferBox(.26, .8, .26, .07), { color: P.yellow, at: [CELL - .27, .4, z] });
         K.add(new THREE.BoxGeometry(.27, .08, .27), { color: P.ink, at: [CELL - .27, .62, z] });
@@ -680,7 +683,7 @@ export const LANDMARK_PIECES = {
         K.add(new THREE.BoxGeometry(1.04, .1, 1.04), { color: P.turq, at: [x, .45, z] });
         const leaf = nextInkId();
         for (const [dx, dy, dz, r] of [[0, .78, 0, .42], [.22, .7, .18, .3], [-.2, .68, -.16, .3], [.05, 1.02, -.05, .26]]) {
-          K.add(new THREE.IcosahedronGeometry(r, 1), { color: dy > .9 ? '#8fe07a' : '#4cc46a', ink: leaf, at: [x + dx, dy, z + dz] });
+          K.add(new THREE.IcosahedronGeometry(r, 1), { color: dy > .9 ? '#9ccf7c' : '#5aa86c', ink: leaf, at: [x + dx, dy, z + dz] });
         }
       }
       const kx = -POND_W / 2 + .75, kz = POND_D / 2 - .85;
@@ -713,7 +716,7 @@ export const LANDMARK_PIECES = {
         layers.forEach((lh, k) => { add(g, new THREE.BoxGeometry(w, lh, d), podMaterial(cols[k]), x, y + lh / 2, z); y += lh; });
         // White roof cap: its top is exactly crushH() so manuals stay flush.
         add(g, new THREE.BoxGeometry(w, cap, d), M.white, x, c.h - cap / 2, z);
-        add(g, new THREE.BoxGeometry(w * 0.7, 0.012, 0.1), M.lime, x, c.h + 0.006, z);
+        add(g, new THREE.BoxGeometry(w * 0.7, 0.012, 0.1), M.yellow, x, c.h + 0.006, z);
         // Crushed-pod detail on the vertical faces only (tops stay flush manual pads).
         const t = Math.min(0.18, c.h * 0.3);
         K.add(new THREE.BoxGeometry(w * 0.9, t, 0.14), { color: P.ink, at: [x, t / 2 + 0.03, z - d / 2 - 0.05] });
@@ -724,7 +727,7 @@ export const LANDMARK_PIECES = {
         }
       });
       const A = localPt(def, BOOM.u0, BOOM.v0, BOOM.y0), B = localPt(def, BOOM.u1, BOOM.v1, BOOM.y1);
-      const boom = new THREE.Mesh(railSegmentGeometry(A, B, 0.16), M.tang);
+      const boom = new THREE.Mesh(railSegmentGeometry(A, B, 0.16), M.coral);
       boom.castShadow = true; g.add(boom);
       grindTubes(g, def, M.yellow, 0.08);
       // Yellow hazard sleeves along the painted boom.
@@ -739,7 +742,7 @@ export const LANDMARK_PIECES = {
       addGlow(g, new THREE.SphereGeometry(0.14, 10, 6), P.coral, B.x, B.y + 0.12, B.z);
       // Fallen crane's cab: the boom rests across its roof near the high end.
       const C = A.clone().lerp(B, 0.82), dir = B.clone().sub(A), yaw = Math.atan2(dir.x, dir.z);
-      K.add(chamferBox(1.5, 1.9, 1.7, .25), { color: P.tang, at: [C.x, .95, C.z], rot: [0, yaw, 0] });
+      K.add(chamferBox(1.5, 1.9, 1.7, .25), { color: P.white, at: [C.x, .95, C.z], rot: [0, yaw, 0] });
       K.add(new THREE.BoxGeometry(1.2, .55, .05).translate(0, 0, -.86), { color: P.cyan, trim: 'glass', scale: .5, at: [C.x, 1.3, C.z], rot: [0, yaw, 0] });
       K.add(new THREE.BoxGeometry(1.56, .16, 1.76), { color: P.ink, at: [C.x, .08, C.z], rot: [0, yaw, 0] });
       K.add(new THREE.BoxGeometry(1.6, .14, 1.8), { color: P.yellow, at: [C.x, 1.84, C.z], rot: [0, yaw, 0] });
@@ -789,7 +792,7 @@ export const LANDMARK_PIECES = {
         return m;
       };
       car(8.4, 11.2, 0.28, liveryMaterial(P.coral, P.yellow));
-      car(9.6, 15.4, -0.22, liveryMaterial(P.cobalt, P.cyan));
+      car(9.6, 15.4, -0.22, liveryMaterial(P.navy, P.cyan));
       const ramp = heightField(SPUR_W - 6.2, 7.5, (u, v) => Math.min(CAR_Y, v / 7.5 * CAR_Y), 4, 8, M.cream);
       ramp.position.set(3.1, 0, -SPUR_D / 2 + 3.75); g.add(ramp);
       const kick = heightField(5, kickLen, (u, v) => 1.35 * Math.pow(Math.min(1, v / kickLen), 1.7), 4, 8, M.coral);
@@ -806,9 +809,9 @@ export const LANDMARK_PIECES = {
         K.add(chamferBox(.24, 4.6, .24, .06), { color: P.white, at: [x, 2.3, gz] });
         K.add(new THREE.BoxGeometry(.4, .2, .4), { color: P.slateD, at: [x, .1, gz] });
       }
-      K.add(new THREE.BoxGeometry(gx1 - gx0 + .3, .3, .36), { color: P.cobalt, at: [(gx0 + gx1) / 2, 4.55, gz] });
+      K.add(new THREE.BoxGeometry(gx1 - gx0 + .3, .3, .36), { color: P.navy, at: [(gx0 + gx1) / 2, 4.55, gz] });
       K.add(new THREE.BoxGeometry(gx1 - gx0 - .2, .1, .2), { color: P.cream, trim: 'grate', scale: .5, at: [(gx0 + gx1) / 2, 4.36, gz] });
-      for (const [u, col] of [[1.35, P.lime], [3.55, P.coral]]) {
+      for (const [u, col] of [[1.35, P.turq], [3.55, P.coral]]) {
         K.add(chamferBox(.42, .8, .3, .1), { color: P.ink, at: [u - SPUR_W / 2, 4.0, gz] });
         K.add(new THREE.CylinderGeometry(.11, .11, .05, 12).rotateX(Math.PI / 2), { color: col, glow: 2, at: [u - SPUR_W / 2, 4.15, gz - .17] });
         K.add(new THREE.CylinderGeometry(.11, .11, .05, 12).rotateX(Math.PI / 2), { color: P.yellow, glow: 1, at: [u - SPUR_W / 2, 3.85, gz - .17] });

@@ -87,6 +87,12 @@ export class BuildController {
     this.snapMode = 'smart'; // 'smart' | 'grid' | 'free'
     this.placeYaw = Math.PI / 2;
     this.rot = 1;
+    // Live rotation telemetry for the HUD: { freeRotating, angleDeg, rotLock }
+    this.rotState = { freeRotating: false, angleDeg: 90, rotLock: true };
+    this._rotHold = 0;          // seconds the rotate button has been held
+    this._rotRaw = this.placeYaw; // unsnapped yaw accumulator while free-rotating
+    this._rotShiftAtPress = false;
+    this._mouseDX = 0;
     this.altHeld = false;
     this.target = new THREE.Vector3();
     this.dist = 52;
@@ -201,6 +207,7 @@ export class BuildController {
     });
     window.addEventListener('keyup', (e) => { if (e.key === 'Alt') this.altHeld = false; });
     window.addEventListener('blur', () => { this.altHeld = false; });
+    window.addEventListener('mousemove', (e) => { if (this.active) this._mouseDX += e.movementX || 0; });
     dom.addEventListener('wheel', (e) => {
       if (!this.active) return;
       if (e.shiftKey && this.effectiveSnapMode() !== 'grid') {
@@ -233,7 +240,60 @@ export class BuildController {
   rotateBy(delta, silent = false) {
     this.placeYaw = normalizeAngle(this.placeYaw + delta);
     this.rot = ((Math.round(this.placeYaw / (Math.PI / 2)) % 4) + 4) % 4;
+    this._syncRotState();
     if (!silent) this.g.sfx.click();
+  }
+
+  _syncRotState() {
+    const rs = this.rotState;
+    rs.angleDeg = ((Math.round((normalizeAngle(this.placeYaw) * 180) / Math.PI * 10) / 10) % 360 + 360) % 360;
+    rs.rotLock = this.rotLock !== false;
+  }
+
+  /** Hold-to-free-rotate / tap-for-90° handling. Called once per frame from update(). */
+  _updateRotate(dt, input, usingPad, held, shift) {
+    const rs = this.rotState;
+    const mouseDX = this._mouseDX; this._mouseDX = 0;
+    if (input.framePressed.has('KeyL') && this.active) {
+      this.rotLock = !(this.rotLock !== false);
+      this.g.hud.toast(this.rotLock ? 'ROTATE LOCK: 15° detents' : 'ROTATE LOCK: OFF (free angle)', 'info');
+    }
+    const pressed = held && !this._rotWasHeld;
+    const released = !held && this._rotWasHeld;
+    this._rotWasHeld = held;
+    if (pressed) {
+      this._rotHold = 0;
+      this._rotShiftAtPress = shift;
+      this._rotRaw = this.placeYaw;
+    }
+    if (held) {
+      this._rotHold += dt;
+      const rsx = usingPad ? input.rightStick().x : 0;
+      const move = usingPad ? rsx : mouseDX;
+      if (!rs.freeRotating && (this._rotHold > 0.16 || Math.abs(move) > (usingPad ? 0.25 : 2))) {
+        rs.freeRotating = true;
+        this._rotRaw = this.placeYaw;
+      }
+      if (rs.freeRotating) {
+        this._rotRaw += usingPad ? -rsx * dt * 3.2 : mouseDX * 0.012;
+        const modLock = (this.rotLock !== false) !== (shift || this.altHeld) ; // Shift/Alt inverts lock
+        const lock = this.effectiveSnapMode() === 'grid' ? Math.PI / 2 : (modLock ? ANGLE_STEP : 0);
+        const yaw = lock ? Math.round(this._rotRaw / lock) * lock : this._rotRaw;
+        if (lock && yaw !== this.placeYaw) this.g.sfx.click();
+        this.placeYaw = normalizeAngle(yaw);
+        this.rot = ((Math.round(this.placeYaw / (Math.PI / 2)) % 4) + 4) % 4;
+        rs.rotLock = !!lock;
+      }
+    }
+    if (released) {
+      if (!rs.freeRotating) {
+        const q = Math.PI / 2, k = Math.round(this.placeYaw / q) + (this._rotShiftAtPress ? -1 : 1);
+        this.rotateBy(k * q - this.placeYaw);
+      }
+      rs.freeRotating = false;
+    }
+    this._syncRotState();
+    if (rs.freeRotating) rs.rotLock = !!(this.effectiveSnapMode() === 'grid' || ((this.rotLock !== false) !== (shift || this.altHeld)));
   }
 
   snapAngleDeg() {
@@ -742,13 +802,11 @@ export class BuildController {
     if (input.framePressed.has('KeyC') || input.framePressed.has('BracketLeft') || input.framePressed.has('BracketRight')) {
       this.setCat(this.cat === 'skate' ? 'factory' : 'skate');
     }
-    if (input.framePressed.has('KeyV')) this.cycleSnapMode();
+    if (input.framePressed.has('KeyV') || (usingPad && input.padButtons[2] && !input.prevPadButtons[2])) this.cycleSnapMode();
 
     const shift = input.keys?.has('ShiftLeft') || input.keys?.has('ShiftRight');
-    if (input.framePressed.has('KeyR') || (usingPad && input.pressed('rotate'))) {
-      const step = this.effectiveSnapMode() === 'grid' ? Math.PI / 2 : ANGLE_STEP;
-      this.rotateBy(shift ? -step : step);
-    }
+    const rotHeld = input.keys?.has('KeyR') || (usingPad && input.held('rotate'));
+    this._updateRotate(dt, input, usingPad, !!rotHeld, !!shift);
 
     // Undo: U (Ctrl/Cmd+Z handled by keydown listener)
     const mod = input.keys?.has('ControlLeft') || input.keys?.has('ControlRight') || input.keys?.has('MetaLeft') || input.keys?.has('MetaRight');

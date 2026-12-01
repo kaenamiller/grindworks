@@ -1,32 +1,32 @@
-// Industrial machines: the same solid profiles drive meshes and skate heights.
-// u/v are local world units; machine zones remain independent of the solid terrain.
-// Look: clean white/cream retro-futurist enamel housings, each with one bold signature accent
-// and a unique sculptural crown above the skate volume (top-40% silhouette rule).
+// Industrial factory buildings — ground-up monumental skate-factory architecture.
+// Every interactive building is a substantial multi-cell industrial hall (8–12 m footprint,
+// 9–12.5 m tall) with bespoke machinery, dark gunmetal + safety-amber visual identity, and
+// long built-in skateable rail/pipe/ledge grind lines so factory structures command the plaza.
 import * as THREE from 'three';
-import { CELL, LEDGE_Y, ITEMS } from '../../config.js';
+import { CELL, LEDGE_Y, RAIL_Y, ITEMS } from '../../config.js';
 import { neon, toon } from '../../render/toon.js';
 import { Kit, packKit, kitMaterial, kitGlowMaterial, nextInkId, chamferBox, tiers, lathe, sweep, helix, iBeam, trapezoid, extrude, bladeRing } from './geometry.js';
 
-const PILLAR = 1.35, GATE_H = 3.7;
-const INK = '#1b1230', CREAM = '#f4f1ea', CHROME = '#d5dde9';
+const INK = '#1b2038', CHROME = '#aab8ca';
+const GUN = '#2c384b', GUN_DEEP = '#1e2736', GUN_LIGHT = '#394860', HAZARD_AMBER = '#ffbf1f';
+const CREAM = GUN;
+const DG = { white: GUN, grey: GUN_LIGHT, navy: GUN_DEEP, coral: '#f06438', amber: HAZARD_AMBER, cyan: '#28d8ff', warm: '#ff9f2e' };
 const signAtlases = new Map();
 
-// Per-machine palette. Terrain/decor `kind` strings resolve through it:
-//   metal → enamel body, corrugated → seamed white panels, rust → signature frame,
-//   accent / trim / chrome / ink → explicit detail colours, hazard → signature stripes.
 const PALETTES = {
-  smelter: { accent: '#ff6a3d', trim: '#ffd624', glow: '#ffa526' },
-  press: { accent: '#ffd624', frame: '#2a1f55', trim: '#2a1f55' },
-  mill: { accent: '#18d8ff', trim: '#ffffff' },
-  ship: { accent: '#18d8ff', trim: '#ffd624', stripe: ['#ffd624', '#ff3b7f'] },
-  foundry: { accent: '#ff2d6f', trim: '#eef3fb', glow: '#ff7a3a' },
-  drawer: { accent: '#3ee0b0', trim: '#e9a23b' },
-  lathe: { accent: '#8a4bff', trim: '#eef2f8' },
-  winder: { accent: '#a6f226', trim: '#18d8ff' },
-  assembler: { accent: '#2e6bff', trim: '#ffc83a', stripe: ['#ffc83a', INK] },
-  stash: { accent: '#3ee0b0', trim: '#ffd624', stripe: ['#ffd624', INK] },
-  booster: { accent: '#18d8ff', trim: '#ffd624', stripe: ['#ffd624', INK] },
+  smelter: { accent: DG.coral, frame: DG.white, trim: DG.amber, glow: DG.warm },
+  press: { accent: DG.amber, trim: DG.navy, glow: DG.warm },
+  mill: { accent: '#28c8f0', trim: DG.white, glow: DG.cyan },
+  ship: { accent: '#24c8f0', trim: DG.amber, glow: DG.cyan },
+  foundry: { accent: '#e0483a', trim: DG.white, glow: DG.warm },
+  drawer: { accent: '#2fbfa5', trim: DG.amber, glow: DG.cyan },
+  lathe: { accent: '#6a72d8', trim: DG.white, glow: '#9aa4ff' },
+  winder: { accent: '#8fbf4a', trim: '#28c8f0', glow: '#b4ff5c' },
+  assembler: { accent: '#3a6ad8', trim: DG.amber, glow: DG.cyan },
+  stash: { accent: '#2fbfa5', trim: DG.amber, glow: '#3affd0' },
+  booster: { accent: '#28c8f0', trim: DG.amber, glow: DG.cyan },
 };
+
 function canvas2d(w, h) {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
   return { c, g: c.getContext('2d') };
@@ -40,15 +40,14 @@ const texCache = new Map();
 const cachedTex = (key, fn) => { if (!texCache.has(key)) texCache.set(key, fn()); return texCache.get(key); };
 const luma = hex => { const c = new THREE.Color(hex); return .299 * c.r + .587 * c.g + .114 * c.b; };
 
-// Machine name plates: accent plates for titles, white plates with an accent tab otherwise.
 function plateTexture(text, color, accent) {
   return cachedTex(`plate:${text}:${color}:${accent}`, () => {
     const { c, g } = canvas2d(256, 64);
-    const bg = accent ? color : CREAM, fg = accent ? (luma(color) > .55 ? INK : '#ffffff') : INK;
+    const bg = accent ? color : '#182130', fg = accent ? (luma(color) > .55 ? INK : '#ffffff') : '#eef5ff';
     g.fillStyle = bg; g.fillRect(0, 0, 256, 64);
     g.fillStyle = INK; g.fillRect(0, 0, 256, 5); g.fillRect(0, 59, 256, 5);
     if (accent) {
-      g.fillStyle = fg === INK ? 'rgba(255,255,255,.55)' : 'rgba(27,18,48,.35)';
+      g.fillStyle = fg === INK ? 'rgba(255,255,255,.55)' : 'rgba(27,32,56,.35)';
       for (let k = 0; k < 3; k++) { const x = 222 + k * 10; g.beginPath(); g.moveTo(x, 59); g.lineTo(x + 6, 59); g.lineTo(x + 14, 5); g.lineTo(x + 8, 5); g.fill(); }
     } else {
       g.fillStyle = color; g.fillRect(0, 5, 18, 54);
@@ -60,7 +59,7 @@ function plateTexture(text, color, accent) {
     return canvasTex(c);
   });
 }
-// Transparent chevron strip; colours alternate and each arrow gets an ink keyline.
+
 function chevronTexture(colors, count = 3) {
   return cachedTex(`chev:${colors.join(',')}:${count}`, () => {
     const { c, g } = canvas2d(256, 64);
@@ -83,6 +82,7 @@ function glowDecal(colors, count, intensity = 1.35) {
   }
   return glowMats.get(key);
 }
+
 const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
 const path = (pts, kind = 'rail') => ({ pts, kind });
 const slab = (u0, v0, u1, v1, h, kind = 'metal') => ({ rect: [u0, v0, u1, v1], profile: [[v0, h], [v1, h]], kind });
@@ -100,8 +100,7 @@ function terrainHeight(surfaces, u, v) {
   for (const s of surfaces) if (u >= s.rect[0] && v >= s.rect[1] && u <= s.rect[2] && v <= s.rect[3]) h = Math.max(h, top(s, v));
   return h;
 }
-const gateZone = () => ({ u0: PILLAR, u1: 3 * CELL - PILLAR, v0: -0.3, v1: CELL + 0.3, y0: -1, y1: GATE_H - 0.2 });
-const laneZone = (u0, u1, d, y1 = 2.5) => ({ u0, u1, v0: -0.15, v1: d + 0.15, y0: -1, y1 });
+const hallZone = (fw, fd, y1 = 4.6) => ({ u0: -0.25, u1: fw * CELL + 0.25, v0: -0.25, v1: fd * CELL + 0.25, y0: -1, y1 });
 function machine(name, id, fw, fd, color, terrain, grind, zone, decorate, extra = {}) {
   return {
     name, machine: id, fw, fd, color, category: 'factory', terrain, grind, zone,
@@ -112,24 +111,20 @@ function machine(name, id, fw, fd, color, terrain, grind, zone, decorate, extra 
 }
 
 // ---------------------------------------------------------------------------------------------
-// Kit pipeline. Every static housing part is packed into ONE merged mesh on the shared kit cel
-// material (palette colour + Surface-ID ink + trim tile per part); every animated glow of a
-// machine is ONE mesh; each moving assembly is ONE mesh inside its pivot group.
-// Draws per machine: body 1 + glow 1 + sign atlas 1 + moving groups (1 each) + floor arrows 1.
+// Kit pipeline: single batched cel body + single glow mesh + atlased signage + moving pivots.
 // ---------------------------------------------------------------------------------------------
-const COPPER = '#e98a3b', GLASS = '#bfefff';
+const COPPER = '#e3904a', GLASS = '#bfe6f5';
 const kindCache = new Map();
 function kinds(id, fallback) {
   if (kindCache.has(id)) return kindCache.get(id);
   const p = PALETTES[id] ?? { accent: fallback, trim: CHROME };
-  const stripe = p.stripe ?? [p.accent, INK];
   const k = {
-    metal: { color: CREAM }, corrugated: { color: '#fbfaf6', trim: 'panel', scale: 1 },
-    rust: { color: p.frame ?? p.accent }, accent: { color: p.accent }, trim: { color: p.trim },
-    chrome: { color: CHROME }, ink: { color: INK }, hazard: { color: stripe[0], trim: 'hazard', scale: .5 },
-    louver: { color: '#eef1f8', trim: 'louver', scale: .5 }, grille: { color: CREAM, trim: 'grille', scale: .5 },
-    tread: { color: '#dfe4ef', trim: 'tread', scale: .5 }, brick: { color: '#f3e9e2', trim: 'brick', scale: .5 },
-    ribs: { color: CREAM, trim: 'ribs', scale: .5 }, rivets: { color: p.trim, trim: 'rivets', scale: .5 },
+    metal: { color: CREAM }, corrugated: { color: DG.grey, trim: 'panel', scale: 1 },
+    rust: { color: GUN_DEEP }, accent: { color: p.accent }, trim: { color: HAZARD_AMBER },
+    chrome: { color: CHROME }, ink: { color: INK }, hazard: { color: HAZARD_AMBER, trim: 'hazard', scale: .5 },
+    louver: { color: GUN_LIGHT, trim: 'louver', scale: .5 }, grille: { color: CREAM, trim: 'grille', scale: .5 },
+    tread: { color: DG.grey, trim: 'tread', scale: .5 }, brick: { color: GUN_LIGHT, trim: 'brick', scale: .5 },
+    ribs: { color: CREAM, trim: 'ribs', scale: .5 }, rivets: { color: HAZARD_AMBER, trim: 'rivets', scale: .5 },
     copper: { color: COPPER }, glass: { color: GLASS, trim: 'glass', scale: .5 },
     glowc: { color: p.glow ?? p.accent, glow: 1.5 }, hub: { color: p.accent, glow: 1 },
   };
@@ -139,7 +134,6 @@ const kindOf = (c, kind) => (typeof kind === 'string' ? c.kinds[kind] : kind) ??
 const L = (c, u, y, v) => [u - c.w / 2, y, v - c.d / 2];
 const AXIS_ROT = { x: [0, 0, Math.PI / 2], y: [0, 0, 0], z: [Math.PI / 2, 0, 0] };
 
-/** Add a geometry at local (u, y, v). `o.kit` targets a moving part's kit; `o.ink` shares an id. */
 function part(c, geo, u, y, v, kind = 'metal', o = {}) {
   const kit = o.kit ?? c.kit;
   return kit.add(geo, { ...kindOf(c, kind), ...o.k, ink: o.ink, at: o.local ? [u, y, v] : L(c, u, y, v), rot: o.rot });
@@ -153,95 +147,309 @@ function ring(c, r, t, u, y, v, axis = 'y', kind = 'ink', o = {}) {
   const rot = { x: [0, Math.PI / 2, 0], y: [Math.PI / 2, 0, 0], z: [0, 0, 0] }[axis];
   return part(c, new THREE.TorusGeometry(r, t, 6, 28), u, y, v, kind, { ...o, rot });
 }
-/** Animated glow (one merged mesh per machine; world.js pulses its emissiveIntensity). */
 function glow(c, name, u, y, v, w, h, d = .04, color = c.color) {
   c.glowKit.add(new THREE.BoxGeometry(w, h, d), { color, glow: 1, at: L(c, u, y, v) });
 }
 function glowGeo(c, geo, u, y, v, color = c.color, rot) { c.glowKit.add(geo, { color, glow: 1, at: L(c, u, y, v), rot }); }
-/** Pivot group for a moving assembly; parts go into `.kit` in the group's local space. */
 function mover(c, name, motion, u, y, v, parent = c.root) {
   const g = new THREE.Group(); g.position.set(...(parent === c.root ? L(c, u, y, v) : [u, y, v])); parent.add(g);
   if (motion.kind === 'stroke') motion.base = g.position[motion.axis];
   g.name = name; g.userData.machineMotion = motion;
   const m = { g, kit: new Kit() }; c.movers.push(m); return m;
 }
-const lp = (m, extra = {}) => ({ kit: m.kit, local: true, ...extra });
 function rotor(c, name, u, y, v, radius, axis = 'z', kind = 'chrome', spokeKind = 'chrome', blades = 0) {
   const m = mover(c, name, { kind: 'rotate', axis, speed: 5.2, idle: 0 }, u, y, v);
   const rot = AXIS_ROT[axis];
-  m.kit.add(new THREE.CylinderGeometry(radius, radius, .2, 28), { ...kindOf(c, kind), rot });
-  m.kit.add(new THREE.TorusGeometry(radius * .97, .06, 6, 28), { ...c.kinds.ink, rot: { x: [0, Math.PI / 2, 0], y: [Math.PI / 2, 0, 0], z: [0, 0, 0] }[axis] });
+  m.kit.add(new THREE.CylinderGeometry(radius, radius, .24, 28), { ...kindOf(c, kind), rot });
+  m.kit.add(new THREE.TorusGeometry(radius * .97, .07, 6, 28), { ...c.kinds.ink, rot: { x: [0, Math.PI / 2, 0], y: [Math.PI / 2, 0, 0], z: [0, 0, 0] }[axis] });
   if (blades) {
-    const g = bladeRing(blades, radius * .25, radius * .92, radius * .38, .06, .5);
-    g.translate(0, -.14, 0); m.kit.add(g, { ...kindOf(c, spokeKind), rot });
+    const g = bladeRing(blades, radius * .25, radius * .92, radius * .38, .07, .5);
+    g.translate(0, -.16, 0); m.kit.add(g, { ...kindOf(c, spokeKind), rot });
   } else {
     for (let k = 0; k < 6; k++) {
-      const s = new THREE.BoxGeometry(radius * 1.65, .26, .1); s.rotateY(k * Math.PI / 3);
+      const s = new THREE.BoxGeometry(radius * 1.65, .3, .12); s.rotateY(k * Math.PI / 3);
       m.kit.add(s, { ...kindOf(c, k % 2 ? spokeKind : 'trim'), rot });
     }
   }
-  m.kit.add(new THREE.SphereGeometry(.16, 12, 8), { ...c.kinds.hub, at: [0, 0, 0] });
+  m.kit.add(new THREE.SphereGeometry(.2, 12, 8), { ...c.kinds.hub, at: [0, 0, 0] });
   return m;
 }
-function panel(c, u, y, v, w = .65, h = .6) {
-  const id = box(c, w, h, .08, u, y, v, 'corrugated');
-  box(c, w + .02, .08, .1, u, y + h / 2 - .04, v - .01, 'accent');
-  box(c, w * .6, h * .42, .04, u, y - .06, v - .05, 'louver', { ink: id });
-}
-function hazard(c, u, y, v, w, h = .14, d = .035) { return box(c, w, h, d, u, y, v, 'hazard'); }
-function sign(c, text, u, y, v, w, accent = false) {
+function hazard(c, u, y, v, w, h = .16, d = .05) { return box(c, w, h, d, u, y, v, 'hazard'); }
+function sign(c, text, u, y, v, w, accent = false, rotY = 0) {
   const texture = plateTexture(text, c.color, accent);
-  const m = new THREE.Mesh(new THREE.BoxGeometry(w, w / 4, .025), new THREE.MeshBasicMaterial({ map: texture }));
-  m.position.set(...L(c, u, y, v)); c.root.add(m);
+  const m = new THREE.Mesh(new THREE.BoxGeometry(w, w / 4, .04), new THREE.MeshBasicMaterial({ map: texture }));
+  m.position.set(...L(c, u, y, v)); m.rotation.y = rotY; c.root.add(m);
   m.castShadow = false; m.userData.noOutline = true; m.userData.ownedMaterial = true; return m;
 }
-function gauge(c, u, y, v) {
-  tube(c, .2, .08, u, y, v, 'z', 'ink');
-  const m = new THREE.Mesh(new THREE.CircleGeometry(.17, 24), new THREE.MeshBasicMaterial({ map: gaugeTexture(c.color) }));
-  m.position.set(...L(c, u, y, v - .05)); c.root.add(m);
-  m.rotation.y = Math.PI; m.castShadow = false; m.userData.noOutline = true; m.userData.ownedMaterial = true;
+const flat = m => { m.castShadow = false; m.userData.noOutline = true; m.userData.ownedMaterial = false; };
+
+/** Structural riveted steel column with amber collar bands. */
+function col(c, u, v, y0, y1, w = .52, d = w, kind = 'rust') {
+  const id = nextInkId();
+  cbox(c, w, y1 - y0, d, u, (y0 + y1) / 2, v, kind, .07, { ink: id });
+  for (let y = y0 + .7; y < y1 - .4; y += 1.4) box(c, w + .08, .12, d + .08, u, y, v, 'trim', { ink: id });
 }
-function portal(c, y, u0, u1, v, title) {
-  const id = cbox(c, u1 - u0, .26, .24, (u0 + u1) / 2, y, v, 'rust', .06);
-  box(c, u1 - u0 + .04, .07, .28, (u0 + u1) / 2, y + .13, v, 'trim');
-  box(c, u1 - u0 - .3, .06, .2, (u0 + u1) / 2, y - .14, v, 'grille', { ink: id });
-  hazard(c, (u0 + u1) / 2, y - .03, v - .125, u1 - u0 - .08, .1);
-  sign(c, title, (u0 + u1) / 2, y + .29, v - .13, Math.min(u1 - u0, 2.4), true);
-  // Painted arrows on the floor make the feed route readable from both ends.
-  const arrows = glowDecal([c.color], 3, 1.15);
-  for (const z of [.18, c.d - .18]) {
-    const m = new THREE.Mesh(new THREE.PlaneGeometry(.65, .16), arrows);
-    m.position.set(...L(c, (u0 + u1) / 2, c.def.height((u0 + u1) / 2, z) + .012, z)); c.root.add(m);
-    m.rotation.x = -Math.PI / 2; m.rotation.z = Math.PI / 2; m.castShadow = false; m.userData.noOutline = true; m.userData.ownedMaterial = false;
+
+/** Open-web Warren truss spanning u0..u1 at depth v, centre height y. */
+function truss(c, u0, u1, v, y, h, kind = 'trim') {
+  const id = nextInkId(), n = Math.max(3, Math.round((u1 - u0) / h)), seg = (u1 - u0) / n, len = Math.hypot(seg, h), ang = Math.atan2(h, seg);
+  box(c, u1 - u0, .16, .22, (u0 + u1) / 2, y + h / 2, v, kind, { ink: id });
+  box(c, u1 - u0, .16, .22, (u0 + u1) / 2, y - h / 2, v, kind, { ink: id });
+  for (let i = 0; i < n; i++) box(c, len, .09, .12, u0 + seg * (i + .5), y, v, 'rust', { ink: id, rot: [0, 0, (i % 2 ? -1 : 1) * ang] });
+}
+
+/** Industrial control booth with glowing cyan observation windows on front and back. */
+function booth(c, u, y, v, w = 2.0, h = 1.5, d = 1.6) {
+  cbox(c, w, h, d, u, y + h / 2, v, 'metal', .12);
+  box(c, w + .14, .16, d + .14, u, y + h + .08, v, 'accent');
+  for (const s of [-1, 1]) {
+    box(c, w * .82, h * .5, .06, u, y + h * .58, v + s * (d / 2 + .01), 'ink');
+    glow(c, 'booth', u, y + h * .58, v + s * (d / 2 + .05), w * .72, h * .38, .03, DG.cyan);
   }
 }
+
+/** Illuminated beacon tower mast. */
+function beacon(c, u, y, v, h, color = DG.warm) {
+  tube(c, .09, h, u, y + h / 2, v, 'y', 'ink');
+  cbox(c, .48, .18, .48, u, y + h, v, 'rust', .05);
+  glowGeo(c, new THREE.SphereGeometry(.28, 12, 8), u, y + h + .28, v, color);
+  tube(c, .06, .45, u, y + h + .68, v, 'y', 'chrome');
+}
+
+/** Tapered industrial refractory smokestack with amber collars and glowing rim. */
+function smokestack(c, u, y0, v, rBase, h, glowCol) {
+  part(c, tiers([[rBase, h * .35], [rBase * .84, h * .4], [rBase * .72, h * .25]], 16), u, y0, v, 'brick');
+  tube(c, rBase * 1.08, .14, u, y0 + h * .35, v, 'y', 'trim');
+  tube(c, rBase * .92, .14, u, y0 + h * .75, v, 'y', 'trim');
+  tube(c, rBase * .8, .18, u, y0 + h - .08, v, 'y', 'accent');
+  if (glowCol) {
+    glowGeo(c, new THREE.TorusGeometry(rBase * .72, .07, 6, 20), u, y0 + h + .04, v, glowCol, [Math.PI / 2, 0, 0]);
+    glowGeo(c, new THREE.CylinderGeometry(rBase * .62, rBase * .62, .06, 16), u, y0 + h - .02, v, glowCol);
+  }
+}
+
+/** Visual steel rail tube + vertical stanchions matching a grindable path along v0..v1. */
+function visualRailV(c, u, v0, v1, y, yFloor = 0, kind = 'chrome') {
+  const len = v1 - v0;
+  tube(c, .065, len, u, y, (v0 + v1) / 2, 'z', kind);
+  const n = Math.max(2, Math.round(len / 2.2));
+  for (let i = 0; i <= n; i++) {
+    const v = v0 + len * i / n;
+    tube(c, .05, y - yFloor, u, (y + yFloor) / 2, v, 'y', 'trim');
+    box(c, .2, .06, .2, u, yFloor + .03, v, 'ink');
+  }
+}
+
+/** Twin overhead industrial pipes along v0..v1 with flanged collars. */
+function pipeRunV(c, u, v0, v1, y, r = .14) {
+  const id = nextInkId(), len = v1 - v0;
+  tube(c, r, len, u, y, (v0 + v1) / 2, 'z', 'chrome', { ink: id });
+  tube(c, r * .85, len, u, y - r * 2.4, (v0 + v1) / 2, 'z', 'trim', { ink: id });
+  const n = Math.max(2, Math.round(len / 2.4));
+  for (let i = 0; i <= n; i++) {
+    const v = v0 + len * i / n;
+    tube(c, r * 1.35, .1, u, y, v, 'z', 'ink');
+  }
+}
+
+// ---------------------------------------------------------------------------------------------
+// FACTORY SIGNATURE — every hall shares one unmistakable spine: a big glowing center tunnel rail
+// riding over an animated chevron conveyor belt. Rail + belt follow the tunnel floor profile
+// (including entry/exit banks); the belt scrolls in world.js (`machineMotion.kind === 'conveyor'`).
+// ---------------------------------------------------------------------------------------------
+const BELT_TILE = 1.0; // metres of belt per texture repeat (two chevrons per tile)
+const SIG_ABOVE = RAIL_Y; // center rail grind height above the tunnel floor (matches placed rails)
+const sigColor = hex => { const k = new THREE.Color(hex), hsl = {}; k.getHSL(hsl); return '#' + k.setHSL(hsl.h, Math.min(1, hsl.s * 1.08 + .04), Math.max(hsl.l, .58)).getHexString(); };
+
+/** Piecewise-linear floor profile [[v, h]] along a lane at `u`, from the hall's own terrain. */
+function profileAlong(terrain, u, v0, v1) {
+  const vs = [v0, v1];
+  for (const s of terrain) if (u >= s.rect[0] && u <= s.rect[2]) for (const v of [s.rect[1], s.rect[3], ...s.profile.map(q => q[0])]) if (v > v0 + .01 && v < v1 - .01) vs.push(v);
+  const pts = [...new Set(vs.map(v => +v.toFixed(4)))].sort((a, b) => a - b).map(v => [v, terrainHeight(terrain, u, v)]);
+  return pts.filter((q, k) => {
+    if (k === 0 || k === pts.length - 1) return true;
+    const a = pts[k - 1], b = pts[k + 1];
+    return Math.abs(a[1] + (b[1] - a[1]) * (q[0] - a[0]) / (b[0] - a[0]) - q[1]) > 1e-4;
+  });
+}
+/** Grind path for the signature center rail: follows the tunnel floor SIG_ABOVE metres up. */
+const centerRail = (terrain, u, d, inset = .2) => path(profileAlong(terrain, u, inset, d - inset).map(([v, h]) => [u, v, h + SIG_ABOVE]), 'rail');
+
+function beltTexture(a, b) {
+  return cachedTex(`belt:${a}:${b}`, () => {
+    const { c, g } = canvas2d(128, 256);
+    g.fillStyle = '#10141c'; g.fillRect(0, 0, 128, 256);
+    // Rubber belt slats.
+    for (let y = 0; y < 256; y += 32) { g.fillStyle = '#080b11'; g.fillRect(0, y, 128, 3); g.fillStyle = '#1b2230'; g.fillRect(0, y + 3, 128, 1); }
+    // Gunmetal belt lips with amber hazard dashes.
+    for (const x of [0, 116]) { g.fillStyle = '#273142'; g.fillRect(x, 0, 12, 256); }
+    g.fillStyle = HAZARD_AMBER;
+    for (let y = 0; y < 256; y += 32) { g.fillRect(3, y + 8, 6, 14); g.fillRect(119, y + 8, 6, 14); }
+    // Two crisp luminous chevrons per tile, apex toward +travel (canvas top).
+    g.lineJoin = 'miter';
+    for (let k = 0; k < 2; k++) {
+      const yc = 64 + k * 128;
+      g.beginPath(); g.moveTo(64, yc - 40); g.lineTo(108, yc + 6); g.lineTo(108, yc + 32); g.lineTo(64, yc - 14); g.lineTo(20, yc + 32); g.lineTo(20, yc + 6); g.closePath();
+      g.lineWidth = 6; g.strokeStyle = INK; g.stroke();
+      g.fillStyle = k ? b : a; g.fill();
+      g.lineWidth = 2; g.strokeStyle = 'rgba(255,255,255,.5)';
+      g.beginPath(); g.moveTo(26, yc + 10); g.lineTo(64, yc - 30); g.lineTo(102, yc + 10); g.stroke();
+    }
+    const t = canvasTex(c, true); t.anisotropy = 8; return t;
+  });
+}
+
+const _sq = new THREE.Quaternion(), _sv = new THREE.Vector3(), _sd = new THREE.Vector3(), _ss = new THREE.Vector3(1, 1, 1);
+const Y_UP = new THREE.Vector3(0, 1, 0), Z_FWD = new THREE.Vector3(0, 0, 1);
+/** Transform that centres `geo` between local points a,b with its `axis` along b-a. */
+function spanMatrix(c, a, b, axis, drop = 0) {
+  const pa = L(c, a[0], a[2] - drop, a[1]), pb = L(c, b[0], b[2] - drop, b[1]);
+  _sd.set(pb[0] - pa[0], pb[1] - pa[1], pb[2] - pa[2]); const len = _sd.length(); _sd.normalize();
+  _sq.setFromUnitVectors(axis, _sd); _sv.set((pa[0] + pb[0]) / 2, (pa[1] + pb[1]) / 2, (pa[2] + pb[2]) / 2);
+  return { m: new THREE.Matrix4().compose(_sv, _sq, _ss), len };
+}
+const pathLength = pts => pts.reduce((s, q, k) => s + (k ? Math.hypot(q[0] - pts[k - 1][0], q[1] - pts[k - 1][1], q[2] - pts[k - 1][2]) : 0), 0);
+function pointAt(pts, s) {
+  for (let k = 1; k < pts.length; k++) {
+    const a = pts[k - 1], b = pts[k], l = Math.hypot(b[0] - a[0], b[1] - a[1], b[2] - a[2]);
+    if (s <= l || k === pts.length - 1) { const t = clamp(s / l, 0, 1); return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t]; }
+    s -= l;
+  }
+  return pts.at(-1);
+}
+
+/**
+ * Signature center rail visual over grind path `pts` ([u, v, y]): crisp chrome riding bar on a
+ * chunky high-emissive core (own glow mesh, brighter than any other glow), glowing end caps and
+ * bracket collars. `brace` > 0 straddles the belt with twin posts + crossbar; 0 = single posts.
+ */
+function signatureRail(c, pts, { brace = 0, floor = () => 0, color = c.sig, along = 'v' } = {}) {
+  const rk = c.railKit, core = { color, glow: 1 }, chrome = c.kinds.chrome, ink = c.kinds.ink;
+  for (let k = 1; k < pts.length; k++) {
+    const a = pts[k - 1], b = pts[k];
+    let { m, len } = spanMatrix(c, a, b, Y_UP);
+    c.kit.add(new THREE.CylinderGeometry(.09, .09, len + .02, 16), { ...chrome, matrix: m });
+    // Core is wider than the chrome bar so it flares on both sides even from straight above.
+    ({ m, len } = spanMatrix(c, a, b, Z_FWD, .17));
+    rk.add(new THREE.BoxGeometry(.32, .13, len + .14), { ...core, matrix: m });
+    ({ m, len } = spanMatrix(c, a, b, Z_FWD, .272));
+    c.kit.add(new THREE.BoxGeometry(.36, .035, len + .14), { ...ink, matrix: m });
+  }
+  for (const q of pts.slice(1, -1)) c.kit.add(new THREE.SphereGeometry(.092, 14, 10), { ...chrome, at: L(c, q[0], q[2], q[1]) });
+  // Glowing end caps + chrome collars.
+  for (const [q, n] of [[pts[0], pts[1]], [pts.at(-1), pts.at(-2)]]) {
+    rk.add(new THREE.SphereGeometry(.13, 14, 10), { ...core, at: L(c, q[0], q[2], q[1]) });
+    const { m } = spanMatrix(c, q, [q[0] + (n[0] - q[0]) * .02, q[1] + (n[1] - q[1]) * .02, q[2] + (n[2] - q[2]) * .02], Y_UP);
+    c.kit.add(new THREE.CylinderGeometry(.125, .125, .035, 16).translate(0, .2, 0), { ...c.kinds.trim, matrix: m });
+  }
+  // Brackets / stanchions with glowing collars.
+  const total = pathLength(pts.map(q => [q[0], q[2], q[1]])), n = Math.max(2, Math.round(total / 1.7));
+  for (let i = 0; i <= n; i++) {
+    const [u, y, v] = pointAt(pts.map(q => [q[0], q[2], q[1]]), .3 + (total - .6) * i / n), top = y - .29;
+    const id = nextInkId();
+    for (const du of brace ? [-brace, brace] : [0]) {
+      const f = floor(u + du, v) + (brace ? .09 : 0), h = top - f; if (h < .04) continue;
+      tube(c, .052, h, u + du, f + h / 2, v, 'y', 'rust', { ink: id });
+      box(c, .2, .04, .2, u + du, f + .02, v, 'ink', { ink: id });
+      glowGeo(c, new THREE.TorusGeometry(.07, .022, 6, 16), u + du, top - .05, v, color, [Math.PI / 2, 0, 0]);
+    }
+    if (brace) box(c, brace * 2 + .14, .07, .14, u, top - .035, v, 'rust', { ink: id });
+    rk.add(new THREE.TorusGeometry(.1, .025, 6, 18), { ...core, at: L(c, u, y, v), rot: along === 'v' ? [0, 0, 0] : [0, Math.PI / 2, 0] });
+  }
+}
+
+/** Animated chevron conveyor belt (UV v = arc length) along `pts` ([u, v, floorY]) + gunmetal curbs. */
+function conveyorBelt(c, pts, width, { colors = [c.sig, c.sig], idle = .55, busy = 2.6, glowIdle = 1.25, glowBusy = 2.0, curbs = true, lift = .022 } = {}) {
+  const pos = [], uv = [], idx = [], hw = width / 2;
+  let s = 0;
+  for (let k = 0; k < pts.length; k++) {
+    const q = pts[k], o = pts[Math.min(k + 1, pts.length - 1)], pq = pts[Math.max(k - 1, 0)];
+    if (k) s += Math.hypot(q[0] - pq[0], q[1] - pq[1], q[2] - pq[2]);
+    let du = o[0] - pq[0], dv = o[1] - pq[1]; const l = Math.hypot(du, dv) || 1; du /= l; dv /= l;
+    for (const side of [-1, 1]) {
+      const p = L(c, q[0] + side * dv * hw, q[2] + lift, q[1] - side * du * hw);
+      pos.push(...p); uv.push(side < 0 ? 0 : 1, s / BELT_TILE);
+    }
+    if (k) { const a = (k - 1) * 2; idx.push(a, a + 2, a + 1, a + 1, a + 2, a + 3); }
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); geo.setIndex(idx); geo.computeVertexNormals();
+  // Per-belt texture clone shares the canvas Source (one GPU upload) but scrolls independently.
+  const map = beltTexture(...colors).clone(); map.needsUpdate = true;
+  const mat = new THREE.MeshBasicMaterial({ map, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
+  mat.color.setScalar(glowIdle);
+  const belt = new THREE.Mesh(geo, mat); belt.name = 'conveyor';
+  belt.castShadow = belt.receiveShadow = false; belt.userData.noOutline = belt.userData.noBatch = true; belt.userData.ownedMaterial = true;
+  belt.userData.machineMotion = { kind: 'conveyor', idle, busy, glowIdle, glowBusy, tile: BELT_TILE, speed: idle, glow: glowIdle };
+  c.root.add(belt);
+  if (!curbs) return belt;
+  for (let k = 1; k < pts.length; k++) {
+    const a = pts[k - 1], b = pts[k];
+    let du = b[0] - a[0], dv = b[1] - a[1]; const l = Math.hypot(du, dv) || 1; du /= l; dv /= l;
+    for (const side of [-1, 1]) {
+      const off = side * (hw + .07), A = [a[0] + dv * off, a[1] - du * off, a[2]], B = [b[0] + dv * off, b[1] - du * off, b[2]];
+      let { m, len } = spanMatrix(c, A, B, Z_FWD, -.045);
+      c.kit.add(new THREE.BoxGeometry(.14, .09, len + .02), { ...c.kinds.rust, matrix: m });
+      ({ m, len } = spanMatrix(c, A, B, Z_FWD, -.095));
+      c.kit.add(new THREE.BoxGeometry(.14, .012, len + .02), { ...c.kinds.hazard, matrix: m });
+      const inner = side * (hw - .004), IA = [a[0] + dv * inner, a[1] - du * inner, a[2]], IB = [b[0] + dv * inner, b[1] - du * inner, b[2]];
+      ({ m, len } = spanMatrix(c, IA, IB, Z_FWD, -.032));
+      c.glowKit.add(new THREE.BoxGeometry(.024, .024, len), { color: c.sig, glow: 1, matrix: m });
+    }
+  }
+  return belt;
+}
+
+/** Hall signature: full-length conveyor under the tunnel + glowing center rail from `rail` path. */
+function tunnelSignature(c, rail, width, terrain = c.def.terrain) {
+  const u = rail.pts[0][0];
+  conveyorBelt(c, profileAlong(terrain, u, .05, c.d - .05).map(([v, h]) => [u, v, h]), width);
+  signatureRail(c, rail.pts, { brace: width / 2 + .1, floor: (uu, v) => terrainHeight(terrain, uu, v) });
+}
+
+/** Monumental factory portal arch spanning across the drive-through hall with front + back signage. */
+function portalBridge(c, u0, u1, v, yBeam, hBeam, dBeam, title) {
+  const mid = (u0 + u1) / 2, span = u1 - u0;
+  cbox(c, span, hBeam, dBeam, mid, yBeam, v, 'metal', .12);
+  box(c, span + .12, .16, dBeam + .12, mid, yBeam + hBeam / 2 + .06, v, 'trim');
+  box(c, span + .12, .14, dBeam + .12, mid, yBeam - hBeam / 2 - .05, v, 'accent');
+  for (const s of [-1, 1]) {
+    hazard(c, mid, yBeam - hBeam * .28, v + s * (dBeam / 2 + .03), span - .5, .18);
+    sign(c, title, mid, yBeam + hBeam * .12, v + s * (dBeam / 2 + .04), Math.min(span * .58, 4.4), true, s > 0 ? 0 : Math.PI);
+  }
+  glow(c, 'archStrip', mid, yBeam - hBeam / 2 - .14, v, span - 1.2, .08, .18, c.kinds.glowc.color);
+}
+
+/** Ribbed architectural bay panels along the side facade of a hall wing. */
+function wingFacade(c, u, v0, v1, y0, y1, side = 1) {
+  const id = nextInkId(), len = v1 - v0, h = y1 - y0;
+  const n = Math.max(2, Math.round(len / 2.2));
+  for (let i = 0; i <= n; i++) {
+    const v = v0 + len * i / n;
+    box(c, .22, h, .24, u + side * .06, (y0 + y1) / 2, v, 'rust', { ink: id });
+  }
+  box(c, .08, .22, len + .08, u + side * .04, y1 - .28, (v0 + v1) / 2, 'accent');
+  box(c, .08, .14, len + .08, u + side * .05, y0 + .22, (v0 + v1) / 2, 'hazard');
+  // Glowing clerestory factory windows along upper wall.
+  for (let i = 0; i < n; i++) {
+    const v = v0 + len * (i + .5) / n;
+    box(c, .08, .62, len / n * .64, u + side * .03, y1 - .92, v, 'ink');
+    glow(c, 'win', u + side * .07, y1 - .92, v, .04, .48, len / n * .54, c.kinds.glowc.color);
+  }
+}
+
 function rollerBank(c, u0, u1, v0, v1, y) {
   const positions = [];
-  for (let v = v0; v <= v1 + .01; v += .42) positions.push([(u0 + u1) / 2 - c.w / 2, y - .1, v - c.d / 2]);
-  const geometry = packKit(new THREE.CylinderGeometry(.1, .1, u1 - u0, 14).rotateZ(Math.PI / 2), { ...c.kinds.chrome, ink: nextInkId() });
-  const bank = new THREE.InstancedMesh(geometry, kitMaterial(), positions.length), matrix = new THREE.Matrix4();
-  positions.forEach((p, k) => bank.setMatrixAt(k, matrix.makeTranslation(...p)));
-  bank.castShadow = bank.receiveShadow = true; bank.userData.noOutline = true;
-  bank.instanceMatrix.setUsage(THREE.DynamicDrawUsage); c.root.add(bank);
-  bank.name = 'roller'; bank.userData.machineMotion = { kind: 'rollers', positions, angle: 0, speed: 6 };
+  for (let v = v0; v <= v1 + .01; v += .5) positions.push([(u0 + u1) / 2 - c.w / 2, y - .1, v - c.d / 2]);
+  const geometry = packKit(new THREE.CylinderGeometry(.11, .11, u1 - u0, 14).rotateZ(Math.PI / 2), { ...c.kinds.chrome, ink: nextInkId() });
+  const bankMesh = new THREE.InstancedMesh(geometry, kitMaterial(), positions.length), matrix = new THREE.Matrix4();
+  positions.forEach((p, k) => bankMesh.setMatrixAt(k, matrix.makeTranslation(...p)));
+  bankMesh.castShadow = bankMesh.receiveShadow = true; bankMesh.userData.noOutline = true;
+  bankMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage); c.root.add(bankMesh);
+  bankMesh.name = 'roller'; bankMesh.userData.machineMotion = { kind: 'rollers', positions, angle: 0, speed: 6 };
 }
-/** Hydraulic ram: static cylinder barrel + collar, moving rod + platen with bellows boot. */
-function ram(c, name, u, y, v, w, d, travel, { rods = [0], barrel = 'accent', head = 'trim' } = {}) {
-  for (const dx of rods) {
-    tube(c, .17, .7, u + dx, y + .95, v, 'y', barrel);
-    tube(c, .21, .1, u + dx, y + .62, v, 'y', 'chrome');
-    tube(c, .21, .1, u + dx, y + 1.27, v, 'y', 'chrome');
-  }
-  const m = mover(c, name, { kind: 'stroke', axis: 'y', travel: -travel, speed: 6 }, u, y, v);
-  m.kit.add(chamferBox(w, .28, d, .07), { ...kindOf(c, head) });
-  m.kit.add(new THREE.BoxGeometry(w * .92, .1, .04), { ...c.kinds.hazard, at: [0, -.02, -d / 2 - .02] });
-  for (const dx of rods) {
-    m.kit.add(new THREE.CylinderGeometry(.08, .08, 1.1, 12), { ...c.kinds.chrome, at: [dx, .6, 0] });
-    const boot = c.kinds.ink, ink = nextInkId();
-    for (let k = 0; k < 3; k++) m.kit.add(new THREE.CylinderGeometry(.13 - k * .015, .13 - k * .015, .07, 12), { ...boot, ink, at: [dx, .2 + k * .09, 0] });
-  }
-  return m;
-}
+
 function surfaceMesh(c, surface) {
   const [u0, v0, u1, v1] = surface.rect, positions = [];
   const vertex = ([u, y, v]) => positions.push(u - c.w / 2, y, v - c.d / 2);
@@ -259,25 +467,10 @@ function surfaceMesh(c, surface) {
   c.kit.add(geometry, { ...kindOf(c, surface.kind) });
 }
 
-function gaugeTexture(color) {
-  return cachedTex(`gauge:${color}`, () => {
-    const { c, g } = canvas2d(128, 128);
-    g.fillStyle = INK; g.fillRect(0, 0, 128, 128);
-    g.beginPath(); g.arc(64, 64, 56, 0, Math.PI * 2); g.fillStyle = '#fbfaf6'; g.fill();
-    // Coloured "green zone" arc, then ticks and needle.
-    g.lineWidth = 10; g.strokeStyle = color; g.beginPath(); g.arc(64, 64, 44, Math.PI * 1.55, Math.PI * 2.25); g.stroke();
-    g.strokeStyle = INK; g.lineWidth = 4;
-    for (let k = 0; k < 11; k++) { const a = Math.PI * .75 + k * Math.PI * .15; g.beginPath(); g.moveTo(64 + Math.cos(a) * 38, 64 + Math.sin(a) * 38); g.lineTo(64 + Math.cos(a) * 50, 64 + Math.sin(a) * 50); g.stroke(); }
-    g.lineWidth = 7; g.lineCap = 'round'; g.beginPath(); g.moveTo(64, 64); g.lineTo(100, 40); g.stroke();
-    g.beginPath(); g.arc(64, 64, 9, 0, Math.PI * 2); g.fillStyle = color; g.fill(); g.lineWidth = 3; g.stroke();
-    return canvasTex(c);
-  });
-}
-// Pack each machine's plate/gauge art into one cached atlas material.
 function atlasSigns(root) {
   const meshes = [], textures = new Map();
   root.traverse(m => {
-    if (m.isMesh && m.material.isMeshBasicMaterial && !m.material.transparent && m.material.map) {
+    if (m.isMesh && m.material.isMeshBasicMaterial && !m.material.transparent && m.material.map && !m.userData.machineMotion) {
       meshes.push(m); textures.set(m.material.map.uuid, m.material.map);
     }
   });
@@ -294,7 +487,6 @@ function atlasSigns(root) {
     const ctx = canvas.getContext('2d');
     for (const t of tiles.values()) {
       ctx.drawImage(t.image, t.x, t.y, t.w, t.h);
-      // Duplicate edge pixels into the gutter so linear filtering cannot pick up another plate.
       ctx.drawImage(t.image, 0, 0, 1, t.image.height, t.x - 2, t.y, 2, t.h);
       ctx.drawImage(t.image, t.image.width - 1, 0, 1, t.image.height, t.x + t.w, t.y, 2, t.h);
       ctx.drawImage(t.image, 0, 0, t.image.width, 1, t.x - 2, t.y - 2, t.w + 4, 2);
@@ -311,31 +503,25 @@ function atlasSigns(root) {
   }
   obsolete.forEach(m => m.dispose());
 }
+
 function buildMachine(def, decorate) {
   const root = new THREE.Group(), body = new THREE.Group(); root.add(body);
   const color = typeof def.color === 'string' ? def.color : '#' + new THREE.Color(def.color).getHexString();
-  const c = { root, body, def, color, kinds: kinds(def.machine ?? 'booster', color), w: def.fw * CELL, d: def.fd * CELL, kit: new Kit(), glowKit: new Kit(), movers: [] };
+  const c = { root, body, def, color, sig: sigColor(color), kinds: kinds(def.machine ?? 'booster', color), w: def.fw * CELL, d: def.fd * CELL, kit: new Kit(), glowKit: new Kit(), railKit: new Kit(), movers: [] };
   for (const s of def.terrain) surfaceMesh(c, s);
   decorate(c);
-  // Riveted service panels on tall housings, clear of the skate paths.
-  for (const s of def.terrain.filter(s => s.profile[0][1] > 1.7 && s.rect[2] - s.rect[0] > .55)) {
-    const [u0, v0, u1] = s.rect;
-    panel(c, (u0 + u1) / 2, .8, v0 - .025, Math.min(.75, u1 - u0 - .06), .62);
-    hazard(c, (u0 + u1) / 2, .19, v0 - .03, u1 - u0 - .08);
-  }
-  // Signature racing band + a cornice lip (just under the skate top, so heights stay exact).
-  for (const s of def.terrain) {
-    const p = s.profile, h = p[0][1];
-    if (p.length !== 2 || p[1][1] !== h || h < 1.7) continue;
-    const [u0, v0, u1, v1] = s.rect, band = c.kinds[s.kind] === c.kinds.accent ? 'trim' : 'accent';
-    box(c, u1 - u0 + .04, .18, v1 - v0 + .04, (u0 + u1) / 2, h - .32, (v0 + v1) / 2, band);
-    if (u1 - u0 > .4 && v1 - v0 > .4) box(c, u1 - u0 + .1, .1, v1 - v0 + .1, (u0 + u1) / 2, h - .1, (v0 + v1) / 2, 'trim');
-  }
   const bodyMesh = c.kit.mesh(); if (bodyMesh) { bodyMesh.name = 'machineBody'; body.add(bodyMesh); }
   if (c.glowKit.size) {
     const g = c.glowKit.mesh(kitGlowMaterial(), { cast: false, receive: false });
     g.name = 'glow'; g.userData.ownedMaterial = true; g.userData.noOutline = true;
     g.userData.machineMotion = { kind: 'glow', idle: .65, busy: 2.0 };
+    root.add(g);
+  }
+  // Signature center rail core: own glow mesh so it reads brighter than every other emissive.
+  if (c.railKit.size) {
+    const g = c.railKit.mesh(kitGlowMaterial(1.7), { cast: false, receive: false });
+    g.name = 'centerRailGlow'; g.userData.ownedMaterial = true; g.userData.noOutline = true;
+    g.userData.machineMotion = { kind: 'glow', idle: 1.7, busy: 1.3 };
     root.add(g);
   }
   for (const m of c.movers) {
@@ -346,48 +532,207 @@ function buildMachine(def, decorate) {
   return root;
 }
 
-const smeltTerrain = [slab(0, 1.4, .26, CELL, 3.6, 'rust'), slab(3 * CELL - .25, 1.55, 3 * CELL - .01, 1.75, 3.6), slab(3 * CELL - PILLAR, 0, 3 * CELL, CELL, 2.75, 'rust'), bank(.26, 0, PILLAR, CELL, [[0, 0], [CELL, 1.1]], 'corrugated')];
-const pressTerrain = [bank(0, 0, CELL, 3 * CELL, [[0, 0], [.8, .28], [3 * CELL - .8, .28], [3 * CELL, 0]]), bank(.18, 0, .4, 3 * CELL, [[0, 0], [1.3, .9], [3 * CELL - 1.3, .9], [3 * CELL, 0]]), bank(CELL - .4, 0, CELL - .18, 3 * CELL, [[0, 0], [1.3, .9], [3 * CELL - 1.3, .9], [3 * CELL, 0]]), slab(0, 2.65, .18, 3.25, 3.625, 'rust'), slab(CELL - .18, 2.65, CELL, 3.25, 3.625, 'rust')];
-const millTerrain = [bank(0, 0, PILLAR, CELL, [[0, 0], [.9, 1.1], [CELL, 1.1]], 'corrugated'), slab(3 * CELL - PILLAR, 0, 3 * CELL, CELL, 2.8), slab(0, 1.65, .22, CELL, 3.47, 'rust'), slab(3 * CELL - .25, 1.55, 3 * CELL - .01, 1.75, 3.47)];
-const shipTerrain = [bank(CELL / 2 - .62, 0, CELL / 2 + .62, 3 * CELL, [[0, 0], [.8, LEDGE_Y], [3 * CELL - .8, LEDGE_Y], [3 * CELL, 0]], 'corrugated'), slab(0, 2.65, .22, 3.25, 1.8, 'rust')];
-const foundryTerrain = [slab(1.22, 5.1, 1.38, 5.3, 4.02), slab(4 * CELL - 1.38, 5.1, 4 * CELL - 1.22, 5.3, 4.02), bank(0, 0, 1, 3 * CELL, [[0, 0], [2.2, 1.2], [3 * CELL, 1.2]], 'rust'), slab(1, .25, 2.4, 3 * CELL - .25, 2.9, 'rust'), slab(4 * CELL - 2.4, .6, 4 * CELL - .8, 3 * CELL - .6, 2.3, 'corrugated'), bank(4 * CELL - .8, 0, 4 * CELL, 3 * CELL, [[0, 0], [2, 1], [3 * CELL, 1]], 'metal')];
-const drawerTerrain = [slab(.42, 3.2, .58, 3.4, 2.92), slab(3 * CELL - .58, 3.2, 3 * CELL - .42, 3.4, 2.92), slab(0, .2, 1.6, 2 * CELL - .2, 1.8, 'corrugated'), slab(3 * CELL - 1.2, 0, 3 * CELL, 2 * CELL, 2.3), bank(3 * CELL - 1.95, 0, 3 * CELL - 1.2, 2 * CELL, [[0, 0], [2, 1.05], [2 * CELL, 1.05]]), bank(1.6, 0, 3 * CELL - 1.95, 2 * CELL, [[0, 0], [.5, .18], [2 * CELL - .5, .18], [2 * CELL, 0]], 'corrugated')];
-const latheTerrain = [slab(.72, 3.22, .88, 3.42, 3.3), slab(4 * CELL - .88, 3.22, 4 * CELL - .72, 3.42, 3.3), slab(0, 0, 1.6, 2 * CELL, 2.6, 'corrugated'), slab(4 * CELL - 1.6, 0, 4 * CELL, 2 * CELL, 2.7), bank(1.6, 0, 4 * CELL - 1.6, 2 * CELL, [[0, 0], [1.2, .65], [2 * CELL - 1.2, .65], [2 * CELL, 0]])];
-const winderTerrain = [slab(.37, 5.4, .53, 5.6, 3.92), slab(3 * CELL - .53, 5.4, 3 * CELL - .37, 5.6, 3.92), slab(0, .4, 1.3, 3 * CELL - .4, 2.2, 'corrugated'), slab(3 * CELL - 1.3, 3.5, 3 * CELL, 5.5, 2.6), bank(1.6, 0, 3.2, 2, [[0, 0], [2, 1.15]], 'rust')];
-const assemblyTerrain = [slab(.5, 2.9, .7, 3.1, 3.975), slab(4 * CELL - .7, 2.9, 4 * CELL - .5, 3.1, 3.975), bank(1.2, 0, 4 * CELL - 1.2, 3 * CELL, [[0, 0], [1.5, 1], [3 * CELL - 1.5, 1], [3 * CELL, 0]], 'corrugated'), slab(0, 1.5, 1.05, 3 * CELL - 1.5, 2.65), slab(4 * CELL - 1.05, 1.5, 4 * CELL, 3 * CELL - 1.5, 2.65, 'rust')];
-const coil = Array.from({ length: 19 }, (_, k) => { const a = k * Math.PI / 36; return [1.6 + 3 * (1 - Math.cos(a)), 2 + 3 * Math.sin(a), 1.15]; });
-const STASH_LIP = .9, STASH_SIDE = 1.05;
-const stashTerrain = [bank(0, 0, STASH_SIDE, 2 * CELL, [[0, 0], [.5, STASH_LIP], [2 * CELL - .5, STASH_LIP], [2 * CELL, 0]], 'metal'), slab(2 * CELL - .7, 0, 2 * CELL, 2 * CELL, .35, 'rust')];
+// ---------------------------------------------------------------------------------------------
+// 1. SMELTER HALL — 5×4 cells (10 m × 8 m, 11.6 m tall)
+//    Drive-through blast-furnace hall with twin side wings, dual molten crucibles, towering
+//    twin smokestacks, sloped intake ramp, and THREE full-length 8 m grindable rail/pipe lines.
+// ---------------------------------------------------------------------------------------------
+const SM_W = 5 * CELL, SM_D = 4 * CELL; // 10m × 8m
+const smeltTerrain = [
+  // Left furnace hall wing (solid 4.2m wall) + outer banked ramp apron
+  bank(0, 0, 1.3, SM_D, [[0, 0], [1.8, 1.15], [SM_D - 1.8, 1.15], [SM_D, 0]], 'corrugated'),
+  slab(1.3, .2, 3.1, SM_D - .2, 4.2, 'metal'),
+  // Right ore-bunker wing (solid 3.8m wall) + outer skateable ledge bench
+  slab(SM_W - 3.1, .2, SM_W - 1.3, SM_D - .2, 3.8, 'metal'),
+  bank(SM_W - 1.3, 0, SM_W, SM_D, [[0, 0], [1.4, .95], [SM_D - 1.4, .95], [SM_D, 0]], 'corrugated'),
+];
+const smeltGrind = [
+  // Outer left elevated pipe rail above the sloped bank + outer right ledge coping
+  path([[1.1, .15, 1.45], [1.1, SM_D - .15, 1.45]], 'pipe'),
+  path([[SM_W - 1.25, 1.4, .95], [SM_W - 1.25, SM_D - 1.4, .95]], 'ledge'),
+  // Primary glowing center tunnel rail over the chevron conveyor
+  centerRail(smeltTerrain, SM_W / 2, SM_D),
+];
+
+// ---------------------------------------------------------------------------------------------
+// 2. DISPATCH TERMINAL — 4×6 cells (8 m × 12 m, 11.4 m tall)
+//    Grand 12-meter-long freight terminal: full-length 12 m elevated roller deck with 3 long
+//    grind lines, twin monumental portal gantries, traveling overhead freight hoist & beacon.
+// ---------------------------------------------------------------------------------------------
+const SH_W = 4 * CELL, SH_D = 6 * CELL; // 8m × 12m
+const shipTerrain = [
+  // Center 12 m express roller-conveyor dock deck (banked entry + exit, skateable or grindable)
+  bank(2.5, 0, SH_W - 2.5, SH_D, [[0, 0], [1.6, LEDGE_Y], [SH_D - 1.6, LEDGE_Y], [SH_D, 0]], 'corrugated'),
+  // Left freight control hall wing (tall substantial building flank)
+  slab(0, 1.0, 1.65, SH_D - 1.0, 4.4, 'metal'),
+  // Right loading bay bulkhead wing
+  slab(SH_W - 1.65, 1.0, SH_W, SH_D - 1.0, 3.6, 'metal'),
+];
+const shipGrind = [
+  // Primary 12 m glowing center express dispatch rail
+  centerRail(shipTerrain, SH_W / 2, SH_D),
+];
+
+// ---------------------------------------------------------------------------------------------
+// 3. HYDRAULIC PRESS HALL — 4×5 cells (8 m × 10 m, 11.4 m tall)
+//    Wide 10-meter stamping hall: central manual conveyor runway, twin 10 m raised side rails,
+//    massive H-frame columns, 3 synchronized stroking hydraulic rams & accumulator silos.
+// ---------------------------------------------------------------------------------------------
+const PR_W = 4 * CELL, PR_D = 5 * CELL; // 8m × 10m
+const pressTerrain = [
+  bank(1.6, 0, PR_W - 1.6, PR_D, [[0, 0], [1.2, .32], [PR_D - 1.2, .32], [PR_D, 0]], 'metal'),
+  bank(1.5, 0, 2.25, PR_D, [[0, 0], [1.6, 1.05], [PR_D - 1.6, 1.05], [PR_D, 0]], 'corrugated'),
+  bank(PR_W - 2.25, 0, PR_W - 1.5, PR_D, [[0, 0], [1.6, 1.05], [PR_D - 1.6, 1.05], [PR_D, 0]], 'corrugated'),
+  slab(0, .6, 1.5, PR_D - .6, 4.6, 'rust'),
+  slab(PR_W - 1.5, .6, PR_W, PR_D - .6, 4.6, 'rust'),
+];
+const pressGrind = [
+  centerRail(pressTerrain, PR_W / 2, PR_D, .25),
+];
+
+// ---------------------------------------------------------------------------------------------
+// 4. SPIN MILL HOUSE — 5×4 cells (10 m × 8 m, 10.6 m tall)
+//    Turbine hall with dual counter-rotating giant cyan turbines, rooftop exhaust fans,
+//    pass-through bay, sloped service bank, and 3 long 8 m grind lines.
+// ---------------------------------------------------------------------------------------------
+const MI_W = 5 * CELL, MI_D = 4 * CELL; // 10m × 8m
+const millTerrain = [
+  bank(0, 0, 1.5, MI_D, [[0, 0], [1.6, 1.15], [MI_D - 1.6, 1.15], [MI_D, 0]], 'corrugated'),
+  slab(1.5, .25, 3.2, MI_D - .25, 4.2, 'metal'),
+  slab(MI_W - 3.2, .25, MI_W, MI_D - .25, 4.4, 'metal'),
+];
+const millGrind = [
+  path([[1.3, .2, 1.35], [1.3, MI_D - .2, 1.35]], 'ledge'),
+  centerRail(millTerrain, MI_W / 2, MI_D, .15),
+];
+
+// ---------------------------------------------------------------------------------------------
+// 5. ALLOY FOUNDRY HALL — 6×5 cells (12 m × 10 m, 12.2 m tall)
+//    Sprawling steel mill with 10 m drive-through ingot bay, twin 10 m molten pipe rails,
+//    full-span 12 m traveling bridge crane + molten ladle, twin refractory kiln chimneys.
+// ---------------------------------------------------------------------------------------------
+const FN_W = 6 * CELL, FN_D = 5 * CELL; // 12m × 10m
+const foundryTerrain = [
+  bank(0, 0, 1.6, FN_D, [[0, 0], [2.0, 1.25], [FN_D - 2.0, 1.25], [FN_D, 0]], 'rust'),
+  slab(1.6, .3, 3.7, FN_D - .3, 4.6, 'metal'),
+  slab(FN_W - 3.7, .3, FN_W - 1.6, FN_D - .3, 4.2, 'corrugated'),
+  bank(FN_W - 1.6, 0, FN_W, FN_D, [[0, 0], [2.0, 1.1], [FN_D - 2.0, 1.1], [FN_D, 0]], 'metal'),
+];
+const foundryGrind = [
+  path([[.35, .2, 1.4], [.35, FN_D - .2, 1.4]], 'pipe'),
+  path([[FN_W - .35, .2, 1.25], [FN_W - .35, FN_D - .2, 1.25]], 'pipe'),
+  centerRail(foundryTerrain, FN_W / 2, FN_D),
+];
+
+// ---------------------------------------------------------------------------------------------
+// 6. WIRE DRAW WORKS — 5×4 cells (10 m × 8 m, 9.8 m tall)
+//    Long-span copper drawing plant with giant copper pay-off / take-up reels, capstan tower,
+//    and triple 8 m draw-line rails + ledge.
+// ---------------------------------------------------------------------------------------------
+const DR_W = 5 * CELL, DR_D = 4 * CELL, DR_CENTER = 4.6; // 10m × 8m; tunnel 2.4..6.8
+const drawerTerrain = [
+  slab(0, .3, 2.4, DR_D - .3, 3.6, 'corrugated'),
+  slab(DR_W - 2.2, .3, DR_W, DR_D - .3, 4.0, 'metal'),
+  bank(DR_W - 3.2, 0, DR_W - 2.2, DR_D, [[0, 0], [1.8, 1.1], [DR_D - 1.8, 1.1], [DR_D, 0]], 'metal'),
+  bank(2.4, 0, DR_W - 3.2, DR_D, [[0, 0], [.9, .22], [DR_D - .9, .22], [DR_D, 0]], 'corrugated'),
+];
+const drawerGrind = [
+  centerRail(drawerTerrain, DR_CENTER, DR_D),
+];
+
+// ---------------------------------------------------------------------------------------------
+// 7. BEARING MACHINING HALL — 6×4 cells (12 m × 8 m, 10.8 m tall)
+//    Heavy machining hall with giant spinning chuck, monumental overhead cutaway ball bearing,
+//    stroking carriage bed, and twin 8 m precision rails + banked floor.
+// ---------------------------------------------------------------------------------------------
+const LA_W = 6 * CELL, LA_D = 4 * CELL; // 12m × 8m
+const latheTerrain = [
+  slab(0, .2, 2.7, LA_D - .2, 4.2, 'corrugated'),
+  slab(LA_W - 2.7, .2, LA_W, LA_D - .2, 4.2, 'metal'),
+  bank(2.7, 0, LA_W - 2.7, LA_D, [[0, 0], [1.5, .7], [LA_D - 1.5, .7], [LA_D, 0]], 'metal'),
+];
+const latheGrind = [
+  centerRail(latheTerrain, LA_W / 2, LA_D),
+];
+
+// ---------------------------------------------------------------------------------------------
+// 8. COIL & MOTOR WORKS — 5×5 cells (10 m × 10 m, 11.4 m tall)
+//    High-voltage winding plant with sweeping curved copper coil rail, towering Tesla spire,
+//    giant overhead spinning stator drum, and flanking 10 m busbar rails.
+// ---------------------------------------------------------------------------------------------
+const WI_W = 5 * CELL, WI_D = 5 * CELL; // 10m × 10m
+const winderTerrain = [
+  slab(0, .3, 2.2, WI_D - .3, 4.0, 'corrugated'),
+  slab(WI_W - 2.2, .3, WI_W, WI_D - .3, 4.2, 'metal'),
+  bank(2.6, 0, 4.2, 2.6, [[0, 0], [2.6, 1.2]], 'rust'), // coil launch ramp, kept clear of the center lane
+];
+const coil = Array.from({ length: 19 }, (_, k) => {
+  const a = k * Math.PI / 36;
+  return [2.7 + 4.4 * (1 - Math.cos(a)), 2.4 + 4.8 * Math.sin(a), 1.22];
+});
+const winderGrind = [
+  path(coil, 'pipe'),
+  centerRail(winderTerrain, WI_W / 2, WI_D),
+];
+
+// ---------------------------------------------------------------------------------------------
+// 9. TRUCK ASSEMBLY MEGAHALL — 6×5 cells (12 m × 10 m, 12.6 m tall)
+//    Flagship factory hall: huge 12 m × 10 m assembly plant, 4 sweeping robotic arms,
+//    traveling gantry crusher, twin giant interlocking roof gears, rotating Holo-Truck,
+//    and 4 full-length 10 m skateable assembly ledges & rails!
+// ---------------------------------------------------------------------------------------------
+const AS_W = 6 * CELL, AS_D = 5 * CELL; // 12m × 10m
+const assemblyTerrain = [
+  bank(2.4, 0, AS_W - 2.4, AS_D, [[0, 0], [1.8, 1.05], [AS_D - 1.8, 1.05], [AS_D, 0]], 'corrugated'),
+  slab(0, .5, 2.2, AS_D - .5, 4.6, 'metal'),
+  slab(AS_W - 2.2, .5, AS_W, AS_D - .5, 4.6, 'rust'),
+];
+const assemblyGrind = [
+  centerRail(assemblyTerrain, AS_W / 2, AS_D),
+];
+
+// ---------------------------------------------------------------------------------------------
+// 10. STASH TRANSFER BAY — 3×4 cells (6 m × 8 m, 6.8 m tall)
+//     Substantial drive-through armored cargo transfer terminal with an 8 m banked steel
+//     deposit grind lip, illuminated 24-slot cage, and overhead hoist gantry.
+// ---------------------------------------------------------------------------------------------
+const ST_W = 3 * CELL, ST_D = 4 * CELL; // 6m × 8m
+const STASH_LIP = .95, STASH_SIDE = 1.6, STASH_CENTER = 3.1;
+const stashTerrain = [
+  bank(0, 0, STASH_SIDE, ST_D, [[0, 0], [1.0, STASH_LIP], [ST_D - 1.0, STASH_LIP], [ST_D, 0]], 'metal'),
+  slab(ST_W - 1.35, .3, ST_W, ST_D - .3, 3.2, 'rust'),
+];
+const STASH_CENTER_RAIL = centerRail(stashTerrain, STASH_CENTER, ST_D, .3);
+
 let cargoMaterial;
 function stashCargo(c) {
   cargoMaterial ??= toon(0xffffff, { roughness: .82, metalness: .15, wear: 0, grime: .12 });
-  const cargo = new THREE.InstancedMesh(new THREE.BoxGeometry(.36, .21, .62), cargoMaterial, 24);
+  const cargo = new THREE.InstancedMesh(new THREE.BoxGeometry(.48, .24, .74), cargoMaterial, 24);
   cargo.name = 'stashContents'; cargo.userData.noBatch = cargo.userData.noOutline = true;
   cargo.castShadow = false; cargo.receiveShadow = true; cargo.count = 0;
   const m = new THREE.Matrix4();
   for (let k = 0; k < 24; k++) {
     const layer = Math.floor(k / 8), slot = k % 8;
-    cargo.setMatrixAt(k, m.makeTranslation(.27 + (slot % 2) * .48 - c.w / 2, .165 + layer * .24, .82 + Math.floor(slot / 2) * .78 - c.d / 2));
+    cargo.setMatrixAt(k, m.makeTranslation(.42 + (slot % 2) * .68 - c.w / 2, .18 + layer * .27, 1.45 + Math.floor(slot / 2) * 1.65 - c.d / 2));
     cargo.setColorAt(k, new THREE.Color(0xffffff));
   }
   cargo.instanceColor.setUsage(THREE.DynamicDrawUsage); cargo.count = 24; cargo.computeBoundingSphere(); cargo.count = 0; c.root.add(cargo);
 }
-// 24-segment fill gauge along the lip's outer face: one instanced draw, lit with item colours.
-const LED_OFF = new THREE.Color('#2a2150');
+
+const LED_OFF = new THREE.Color('#2a3148');
 let ledMaterial;
 function stashLeds(c) {
   ledMaterial ??= new THREE.MeshBasicMaterial({ color: 0xffffff });
-  const leds = new THREE.InstancedMesh(new THREE.BoxGeometry(.05, .1, .1), ledMaterial, 24);
+  const leds = new THREE.InstancedMesh(new THREE.BoxGeometry(.06, .14, .18), ledMaterial, 24);
   leds.name = 'stashLeds'; leds.userData.noBatch = leds.userData.noOutline = true; leds.castShadow = false;
   const m = new THREE.Matrix4();
   for (let k = 0; k < 24; k++) {
-    leds.setMatrixAt(k, m.makeTranslation(-.03 - c.w / 2, STASH_LIP - .27, .62 + k * (c.d - 1.24) / 23 - c.d / 2));
+    leds.setMatrixAt(k, m.makeTranslation(-.04 - c.w / 2, STASH_LIP - .3, 1.1 + k * (c.d - 2.2) / 23 - c.d / 2));
     leds.setColorAt(k, LED_OFF);
   }
   leds.instanceColor.setUsage(THREE.DynamicDrawUsage); c.root.add(leds);
 }
 
-/** Instanced item boxes stay separate from the batched crate housing. */
 export function updateStashContents(root, items) {
   const cargo = root.getObjectByName('stashContents');
   if (!cargo) return;
@@ -403,356 +748,430 @@ export function updateStashContents(root, items) {
   }
 }
 
-// Motor Booster: low plate, scrolling neon chevrons, side motor and a grindable guide rail.
-const BOOST_W = 2 * CELL, BOOST_D = CELL, BOOST_PLATE = .06, BOOST_RAIL_V = 1.55, BOOST_RAIL_Y = .72;
-const boosterTerrain = [slab(0, 0, BOOST_W, BOOST_D, BOOST_PLATE, 'metal'), slab(1.25, 1.72, BOOST_W - 1.25, BOOST_D, .5, 'rust')];
-let boostChevrons;
-function boosterChevronMaterial() {
-  if (boostChevrons) return boostChevrons;
-  const canvas = document.createElement('canvas'); canvas.width = 256; canvas.height = 64;
-  const g = canvas.getContext('2d'); g.fillStyle = '#1b1230'; g.fillRect(0, 0, 256, 64);
-  // Thin white lane edges, then alternating cyan / yellow chevrons with an ink keyline.
-  g.fillStyle = '#f4f1ea'; g.fillRect(0, 0, 256, 3); g.fillRect(0, 61, 256, 3);
-  g.lineJoin = 'miter';
-  for (let k = 0; k < 4; k++) {
-    const x = 14 + k * 64;
-    g.beginPath(); g.moveTo(x, 8); g.lineTo(x + 14, 8); g.lineTo(x + 38, 32); g.lineTo(x + 14, 56); g.lineTo(x, 56); g.lineTo(x + 24, 32); g.closePath();
-    g.fillStyle = k % 2 ? '#ffd624' : '#18d8ff'; g.fill();
-  }
-  const map = new THREE.CanvasTexture(canvas); map.colorSpace = THREE.SRGBColorSpace;
-  map.wrapS = map.wrapT = THREE.RepeatWrapping; map.repeat.set(3, 1);
-  const material = neon(0xffffff, 1.6); material.map = map; material.needsUpdate = true;
-  boostChevrons = material; return material;
-}
+// ---------------------------------------------------------------------------------------------
+// 11. MOTOR BOOSTER — 3×1 cells (6 m × 2 m)
+// ---------------------------------------------------------------------------------------------
+const BOOST_W = 3 * CELL, BOOST_D = CELL, BOOST_PLATE = .06, BOOST_RAIL_V = 1.55, BOOST_RAIL_Y = .78;
+const boosterTerrain = [slab(0, 0, BOOST_W, BOOST_D, BOOST_PLATE, 'metal'), slab(1.2, 1.72, BOOST_W - 1.2, BOOST_D, .58, 'rust')];
+/** Turbo strip = the same animated chevron conveyor system as the halls, always at full throttle. */
 function boosterChevrons(c) {
-  const material = boosterChevronMaterial();
-  const strip = new THREE.Mesh(new THREE.PlaneGeometry(BOOST_W - .3, 1.05), material);
-  strip.position.set(...L(c, BOOST_W / 2, BOOST_PLATE + .012, .7)); c.root.add(strip);
-  strip.rotation.x = -Math.PI / 2; strip.name = 'boostChevrons';
-  strip.castShadow = false; strip.userData.noBatch = strip.userData.noOutline = true; strip.userData.ownedMaterial = false;
-  // Self-driven scroll: every booster shares one texture, so a single clock keeps them in sync.
-  strip.onBeforeRender = () => { material.map.offset.x = -((performance.now() / 1000) * 1.8 % 1); };
+  const strip = conveyorBelt(c, [[.15, .7, BOOST_PLATE], [BOOST_W - .15, .7, BOOST_PLATE]], 1.1,
+    { colors: [DG.cyan, DG.amber], idle: 2.6, busy: 2.6, glowIdle: 1.6, glowBusy: 1.6, curbs: false, lift: .012 });
+  strip.name = 'boostChevrons';
 }
 
+// =============================================================================================
+// EXPORTED FACTORY PIECES
+// =============================================================================================
 export const FACTORY_PIECES = {
-  // Smelter: tangerine-coral frame, yellow trim and a warm amber furnace core.
-  smelter: machine('Smelter', 'smelter', 3, 1, '#ff6a3d', smeltTerrain, [path([[.32, CELL, 1.1], [PILLAR, CELL, 1.1]], 'coping'), path([[PILLAR, .1, 1.1], [PILLAR, CELL, 1.1]], 'pipe'), path([[3 * CELL - PILLAR - .1, 0, 1.05], [3 * CELL - PILLAR - .1, CELL, 1.05]], 'pipe')], gateZone(), c => {
-    const u = c.w - .68;
-    // Furnace mouth: ink bezel, yellow lintel, chrome grate bars over the animated glow.
-    box(c, 1.18, .85, .08, u, 1.4, .015, 'ink'); box(c, 1.26, .1, .12, u, 1.86, .01, 'trim');
-    glow(c, 'furnace', u, 1.4, -.035, .82, .58, .04, c.kinds.glowc.color);
-    for (let k = 0; k < 3; k++) box(c, .08, .64, .06, u + (k - 1) * .26, 1.4, -.07, 'chrome');
-    gauge(c, u, 2.25, -.04);
-    // Induction tower crown: refractory plinth, stepped stack, glowing core in a copper coil.
-    const tu = u, tv = 1.0, y0 = 2.75;
-    cbox(c, .98, .3, .98, tu, y0 + .15, tv, 'rust', .2);
-    part(c, tiers([[.44, .7]], 16), tu, y0 + .3, tv, 'brick');
-    tube(c, .48, .1, tu, y0 + 1.05, tv, 'y', 'trim');
-    glowGeo(c, new THREE.CylinderGeometry(.3, .3, .6, 16), tu, y0 + 1.4, tv, c.kinds.glowc.color);
-    part(c, helix(.36, 4, .52, .045), tu, y0 + 1.4, tv, 'copper');
-    tube(c, .48, .1, tu, y0 + 1.75, tv, 'y', 'trim');
-    part(c, tiers([[.34, .3], [.42, .1]], 16), tu, y0 + 1.8, tv, 'accent');
-    // Feed pipes climb the outer face into the tower plinth.
-    for (const [v, top] of [[.45, 3.25], [.75, 3.0]]) {
-      part(c, sweep([[.08, -2.5, 0], [.08, top - 2.75, 0], [-.3, top - 2.75, .35]], .09), c.w, 2.75, v, 'trim');
-      tube(c, .13, .08, c.w + .08, 1.0, v, 'y', 'accent');
+  smelter: machine('Smelter Hall', 'smelter', 5, 4, '#f06438', smeltTerrain, smeltGrind, hallZone(5, 4), c => {
+    const W = c.w, D = c.d, gl = c.kinds.glowc.color;
+    // Architectural facades on both wings
+    wingFacade(c, 1.3, .2, D - .2, 1.15, 4.2, -1);
+    wingFacade(c, 3.1, .2, D - .2, 0, 4.2, 1);
+    wingFacade(c, W - 3.1, .2, D - .2, 0, 3.8, -1);
+    wingFacade(c, W - 1.3, .2, D - .2, .95, 3.8, 1);
+    // Glowing molten furnace hearth windows facing into the central skate bay
+    for (const v of [2.4, D - 2.4]) {
+      box(c, .12, 1.8, 2.2, 3.12, 1.75, v, 'ink');
+      glow(c, 'furnace', 3.18, 1.75, v, .06, 1.5, 1.9, gl);
+      for (let k = -2; k <= 2; k++) box(c, .08, 1.55, .09, 3.22, 1.75, v + k * .42, 'chrome');
+      box(c, .12, 1.4, 2.0, W - 3.12, 1.65, v, 'ink');
+      glow(c, 'furnaceR', W - 3.18, 1.65, v, .06, 1.15, 1.7, gl);
     }
-    // Ore funnel capping the left post.
-    part(c, lathe([[.08, 0], [.12, .08], [.42, .5], [.46, .56]], 14), .13, 3.6, 1.7, 'accent');
-    box(c, 1.03, .1, .1, .81, 1.06, CELL - .04, 'rust');
-    portal(c, 3.48, .13, c.w - .13, 1.65, 'SMELTER');
-    hazard(c, .81, 1.03, CELL - .03, .96, .1); sign(c, 'ORE / HEAT', u, .5, -.07, 1.1);
-  }, { key: '4', blurb: 'Feed ORE + HEAT through the furnace lane. Hopper bank and pipe guards are skateable.', labelY: 5.5 }),
-  // Manual press: sunshine-yellow head on an indigo frame.
-  press: machine('Hydraulic Press', 'press', 1, 3, '#ffd624', pressTerrain, [.35, CELL - .35].map(u => path([[u, 1.3, .9], [u, 3 * CELL - 1.3, .9]], 'rail')), { u0: 0, u1: CELL, v0: 0, v1: 3 * CELL, y0: -1, y1: 1.6 }, c => {
-    // Crosshead: chamfered head, ink seam, A-frame gable crown and a beacon.
-    cbox(c, c.w, .4, 1.05, c.w / 2, 3.45, 2.95, 'accent', .14);
-    box(c, c.w + .03, .08, 1.08, c.w / 2, 3.22, 2.95, 'ink');
-    part(c, trapezoid(1.0, 1.2, .7, .42), c.w / 2, 3.65, 2.95, 'rust');
-    box(c, .74, .12, 1.04, c.w / 2, 4.13, 2.95, 'trim');
-    glow(c, 'beacon', c.w / 2, 4.3, 2.95, .32, .22, .32, '#ffd624');
-    // Twin hydraulic rams with chrome collars and bellows boots; the platen strokes down.
-    ram(c, 'piston', c.w / 2, 2.9, 2.95, 1.4, .65, .55, { rods: [-.6, .6], barrel: 'chrome' });
-    // Accumulator tanks + hose loops on the outer flanks of the head.
-    for (const s of [-1, 1]) {
-      const x = c.w / 2 + s * .82;
-      part(c, lathe([[.001, -.35], [.16, -.3], [.2, -.15], [.2, .15], [.16, .3], [.001, .35]], 14), x, 4.05, 2.62, 'accent');
-      part(c, sweep([[0, .25, 0], [0, .45, .25], [0, .1, .55]], .05), x, 4.0, 2.62, 'ink');
+    // Exterior elevated pipe rail on the left bank
+    visualRailV(c, 1.1, .15, D - .15, 1.45, 1.15, 'trim');
+    // Monumental twin portal bridges & upper furnace gallery (height 4.2 → 7.4 m)
+    for (const v of [.75, D - .75]) {
+      col(c, 2.2, v, 4.2, 7.2, .56);
+      col(c, W - 2.2, v, 3.8, 7.2, .56);
+      portalBridge(c, 1.3, W - 1.3, v, 5.2, 1.1, .95, 'SMELTER HALL');
     }
-    // Gusset plates brace each frame post at the floor.
-    for (const u of [.09, c.w - .09]) {
-      const s = new THREE.Shape(); s.moveTo(-.55, 0); s.lineTo(.55, 0); s.lineTo(.3, .9); s.lineTo(-.3, .9); s.closePath();
-      part(c, extrude(s, .12), u, 0, 2.95, 'rust', { rot: [0, Math.PI / 2, 0] });
+    // Full roof deck spanning the central furnace hall with trusses
+    cbox(c, W - 2.4, .55, D - 1.0, W / 2, 7.35, D / 2, 'metal', .12);
+    box(c, W - 2.2, .14, D - .8, W / 2, 7.66, D / 2, 'trim');
+    for (const v of [1.6, D - 1.6]) truss(c, 2.2, W - 2.2, v, 6.6, .8);
+    // Twin towering blast-furnace stacks (reaching 11.6 m!) + glowing molten cores
+    for (const [u, v] of [[2.2, 2.8], [2.2, D - 2.8]]) {
+      cbox(c, 1.8, 1.6, 1.8, u, 5.0, v, 'rust', .1);
+      smokestack(c, u, 7.65, v, .78, 3.9, gl);
     }
-    glow(c, 'indicator', .25, 3.46, 2.39, .14, .14);
-    rollerBank(c, .45, c.w - .45, 1.2, c.d - 1.2, .28);
-    sign(c, 'PRESS', c.w / 2, 3.5, 2.41, 1.75, true); gauge(c, .1, 2.2, 2.55);
-    hazard(c, c.w / 2, .15, .78, 1.75, .07); hazard(c, c.w / 2, .15, c.d - .78, 1.75, .07);
-  }, { key: '5', blurb: 'Manual the low conveyor for PRESSURE. Side banks lead into grindable guide rails.', labelY: 5 }),
-  // Spin mill: electric-cyan frame with a cyan/white turbine flywheel.
-  mill: machine('Spin Mill', 'mill', 3, 1, '#18d8ff', millTerrain, [path([[1.2, .9, 1.1], [1.2, CELL, 1.1]], 'ledge'), path([[.26, .9, 1.1], [1.2, .9, 1.1]], 'coping'), path([[3 * CELL - PILLAR - .1, 0, 1.05], [3 * CELL - PILLAR - .1, CELL, 1.05]], 'pipe')], gateZone(), c => {
-    // Front turbine flywheel: 9 twisted blades inside a static ink-and-cyan shroud.
-    const fu = c.w - .68;
-    rotor(c, 'flywheel', fu, 1.6, -.1, .62, 'z', 'accent', 'trim', 9);
-    ring(c, .72, .09, fu, 1.6, -.12, 'z', 'trim'); ring(c, .66, .05, fu, 1.6, -.2, 'z', 'ink');
-    cbox(c, .5, .5, .2, fu, 1.6, .02, 'rust', .1);
-    // Rooftop exhaust fan crown on the right housing.
-    const ru = fu, rv = .85, ry = 2.8;
-    part(c, tiers([[.5, .32], [.46, .08]], 18), ru, ry, rv, 'metal');
-    ring(c, .62, .07, ru, ry + .52, rv, 'y', 'accent');
-    const fan = mover(c, 'spool', { kind: 'rotate', axis: 'y', speed: 7, idle: 0 }, ru, ry + .52, rv);
-    fan.kit.add(bladeRing(7, .1, .56, .2, .05, .55), { ...c.kinds.chrome });
-    fan.kit.add(new THREE.SphereGeometry(.12, 10, 6), { ...c.kinds.hub });
-    // Overhead line shaft with bearing collars across the gate.
-    tube(c, .12, c.w - .3, c.w / 2, 3.08, 1.45, 'x');
-    for (const x of [.8, c.w / 2, c.w - .8]) cbox(c, .22, .34, .34, x, 3.08, 1.45, 'accent', .07);
-    panel(c, fu, 2.45, -.035); glow(c, 'indicator', fu - .39, 2.4, -.095, .14, .14);
-    portal(c, 3.35, .11, c.w - .11, 1.65, 'SPIN MILL');
-    sign(c, 'OIL DAILY', .72, .7, .92, .8); hazard(c, .7, 1.04, .86, 1.1, .1);
-  }, { key: '6', blurb: 'Bring PLATE + SPIN + LIFT through the mill. Service bank, coping and pipe rail.', labelY: 5.3 }),
-  // Ship ledge: white/cyan express dock with glowing yellow/coral chevrons down both flanks.
-  ledge: machine('Dispatch Ledge', 'ship', 1, 3, '#18d8ff', shipTerrain, [path([[CELL / 2, .8, LEDGE_Y], [CELL / 2, 3 * CELL - .8, LEDGE_Y]], 'ledge'), ...[CELL / 2 - .62, CELL / 2 + .62].map(u => path([[u, .8, LEDGE_Y], [u, 3 * CELL - .8, LEDGE_Y]], 'ledge'))], { u0: -.2, u1: CELL + .2, v0: 0, v1: 3 * CELL, y0: LEDGE_Y - .5, y1: LEDGE_Y + 1.8 }, c => {
-    rollerBank(c, .43, c.w - .43, 1.1, c.d - 1.1, LEDGE_Y);
-    for (const u of [.24, c.w - .24]) box(c, .1, .14, c.d - 1.6, u, LEDGE_Y - .07, c.d / 2, 'hazard');
-    const arrows = glowDecal(['#ffd624', '#ff3b7f'], 4, 1.5);
-    for (const [u, ry] of [[CELL / 2 - .62 - .006, -Math.PI / 2], [CELL / 2 + .62 + .006, Math.PI / 2]]) {
-      box(c, .03, .08, c.d - 1.8, u + Math.sign(u - c.w / 2) * .006, .2, c.d / 2, 'accent');
-      for (const v of [1.9, 4.1]) {
-        const m = new THREE.Mesh(new THREE.PlaneGeometry(1.9, .42), arrows); m.position.set(...L(c, u, .5, v)); c.root.add(m);
-        m.rotation.y = ry; if (ry > 0) m.scale.x = -1; m.castShadow = false; m.userData.noOutline = true; m.userData.ownedMaterial = false;
+    // Right wing giant ore intake hopper, exhaust hood, overhead induction coil, and control booth
+    part(c, lathe([[.18, 0], [.34, .45], [1.1, 1.8], [1.22, 2.0]], 16), W - 2.2, 7.65, 2.6, 'accent');
+    tube(c, 1.28, .12, W - 2.2, 9.6, 2.6, 'y', 'trim');
+    booth(c, W - 2.2, 7.65, D - 2.4, 2.1, 1.45, 1.9);
+    // Central glowing slag induction ring over the hall roof
+    ring(c, 1.25, .14, W / 2, 8.95, D / 2, 'z', 'metal');
+    ring(c, 1.02, .08, W / 2, 8.95, D / 2, 'z', 'accent');
+    glowGeo(c, new THREE.TorusGeometry(.88, .05, 6, 28), W / 2, 8.95, D / 2, DG.warm);
+    pipeRunV(c, 1.15, .5, D - .5, 4.85, .16);
+    pipeRunV(c, W - 1.15, .5, D - .5, 4.45, .16);
+    beacon(c, W - 2.2, 9.1, D - 2.4, 2.0, DG.warm);
+    tunnelSignature(c, smeltGrind.at(-1), 1.5);
+  }, { key: '4', blurb: '10×8 m Blast-Furnace Hall: ORE + HEAT → INGOT. Skate the central bay or grind 3 long 8 m rails.', labelY: 12.2, labelW: 5.4 }),
+
+  press: machine('Hydraulic Press Hall', 'press', 4, 5, '#f2b430', pressTerrain, pressGrind, hallZone(4, 5), c => {
+    const W = c.w, D = c.d;
+    wingFacade(c, 0, .6, D - .6, 0, 4.6, -1);
+    wingFacade(c, 1.5, .6, D - .6, 1.05, 4.6, 1);
+    wingFacade(c, W - 1.5, .6, D - .6, 1.05, 4.6, -1);
+    wingFacade(c, W, .6, D - .6, 0, 4.6, 1);
+    // Twin roller lanes flank the signature conveyor + center rail.
+    rollerBank(c, 2.45, 3.1, 1.3, D - 1.3, .32);
+    rollerBank(c, W - 3.1, W - 2.45, 1.3, D - 1.3, .32);
+    tunnelSignature(c, pressGrind.at(-1), 1.4);
+    // Monumental 4-column hydraulic gantry superstructure (up to 11.4 m)
+    for (const v of [1.8, D / 2, D - 1.8]) {
+      for (const u of [.75, W - .75]) col(c, u, v, 4.6, 8.2, .65);
+    }
+    cbox(c, W + .2, .9, D - 1.2, W / 2, 8.65, D / 2, 'accent', .14);
+    box(c, W + .3, .16, D - 1.0, W / 2, 9.15, D / 2, 'trim');
+    box(c, W + .3, .14, D - 1.0, W / 2, 8.15, D / 2, 'ink');
+    for (const v of [1.2, D - 1.2]) portalBridge(c, .2, W - .2, v, 5.8, 1.0, .85, 'PRESS HALL');
+    // 3 synchronized stroking hydraulic stamping rams down the 10 m runway
+    for (let i = 0; i < 3; i++) {
+      const v = 2.6 + i * 2.4;
+      for (const dx of [-.7, .7]) {
+        tube(c, .32, 1.8, W / 2 + dx, 9.95, v, 'y', 'chrome');
+        tube(c, .38, .16, W / 2 + dx, 10.85, v, 'y', 'trim');
+      }
+      const ramM = mover(c, `pressRam${i}`, { kind: 'stroke', axis: 'y', travel: -.85, speed: 4.5 + i * .6 }, W / 2, 7.6, v);
+      for (const dx of [-.7, .7]) ramM.kit.add(new THREE.CylinderGeometry(.14, .14, 2.8, 12), { ...c.kinds.chrome, at: [dx, -1.2, 0] });
+      ramM.kit.add(chamferBox(2.4, .55, 1.3, .09), { ...c.kinds.trim, at: [0, -2.7, 0] });
+      ramM.kit.add(new THREE.BoxGeometry(2.25, .14, 1.34), { ...c.kinds.hazard, at: [0, -2.85, 0] });
+      glow(c, `die${i}`, W / 2, 4.75, v, 2.1, .06, 1.1, DG.warm);
+    }
+    // Rooftop hydraulic accumulator silos + control booth
+    for (const v of [2.0, D - 2.0]) {
+      part(c, lathe([[.001, -.7], [.45, -.62], [.55, -.25], [.55, .25], [.45, .62], [.001, .7]], 16), .85, 9.95, v, 'chrome');
+      part(c, lathe([[.001, -.7], [.45, -.62], [.55, -.25], [.55, .25], [.45, .62], [.001, .7]], 16), W - .85, 9.95, v, 'chrome');
+    }
+    booth(c, W / 2, 9.2, 1.3, 2.2, 1.4, 1.4);
+    beacon(c, W / 2, 10.6, 1.3, 1.2, DG.warm);
+  }, { key: '5', blurb: '8×10 m Stamping Hall: Manual the 10 m runway for PRESSURE or grind twin 10 m guide rails.', labelY: 12.2, labelW: 5.4 }),
+
+  mill: machine('Spin Mill House', 'mill', 5, 4, '#28c8f0', millTerrain, millGrind, hallZone(5, 4), c => {
+    const W = c.w, D = c.d;
+    wingFacade(c, 1.5, .25, D - .25, 1.15, 4.2, -1);
+    wingFacade(c, 3.2, .25, D - .25, 0, 4.2, 1);
+    wingFacade(c, W - 3.2, .25, D - .25, 0, 4.4, -1);
+    wingFacade(c, W, .25, D - .25, 0, 4.4, 1);
+    visualRailV(c, 1.3, .2, D - .2, 1.35, 1.15, 'chrome');
+    // Twin portal bridges + wide mill hall roof deck
+    for (const v of [.75, D - .75]) {
+      col(c, 2.35, v, 4.2, 7.2, .56);
+      col(c, W - 1.6, v, 4.4, 7.2, .56);
+      portalBridge(c, 1.5, W - .2, v, 5.2, 1.05, .9, 'SPIN MILL');
+    }
+    cbox(c, W - 1.7, .55, D - 1.0, W / 2 + .7, 7.35, D / 2, 'metal', .12);
+    box(c, W - 1.5, .14, D - .8, W / 2 + .7, 7.66, D / 2, 'accent');
+    // TWO huge counter-rotating cyan-shrouded turbine wheels on front and back gables!
+    for (const [v, dir] of [[.18, 1], [D - .18, -1]]) {
+      const m = rotor(c, `turbine${v > 2 ? 'B' : 'F'}`, W / 2 + .4, 6.2, v, 1.55, 'z', 'accent', 'trim', 11);
+      m.g.userData.machineMotion.speed = 5.5 * dir;
+      ring(c, 1.68, .14, W / 2 + .4, 6.2, v, 'z', 'trim');
+      glowGeo(c, new THREE.TorusGeometry(1.42, .05, 6, 36), W / 2 + .4, 6.2, v - dir * .16, DG.cyan);
+    }
+    // Twin rooftop turbine exhaust cowls with spinning blades
+    for (const v of [2.5, D - 2.5]) {
+      part(c, tiers([[.82, .65], [.72, .55]], 18), W - 1.7, 7.65, v, 'brick');
+      ring(c, .88, .1, W - 1.7, 8.85, v, 'y', 'accent');
+      const fan = mover(c, `roofFan${v}`, { kind: 'rotate', axis: 'y', speed: 7.5, idle: 0 }, W - 1.7, 8.95, v);
+      fan.kit.add(bladeRing(7, .16, .78, .3, .06, .55), { ...c.kinds.chrome });
+      fan.kit.add(new THREE.SphereGeometry(.16, 10, 6), { ...c.kinds.hub });
+    }
+    booth(c, 2.4, 7.65, D / 2, 2.0, 1.45, 2.2);
+    beacon(c, 2.4, 9.1, D / 2, 1.6, DG.cyan);
+    tunnelSignature(c, millGrind.at(-1), 1.5);
+  }, { key: '6', blurb: '10×8 m Turbine Mill: PLATE + SPIN + LIFT → GEAR. Three 8 m rails and a full pass-through bay.', labelY: 11.4, labelW: 5.4 }),
+
+  ledge: machine('Dispatch Terminal', 'ship', 4, 6, '#24c8f0', shipTerrain, shipGrind, hallZone(4, 6), c => {
+    const W = c.w, D = c.d;
+    // Tall architectural freight-terminal flanks along both sides
+    wingFacade(c, 0, 1.0, D - 1.0, 0, 4.4, -1);
+    wingFacade(c, 1.65, 1.0, D - 1.0, 0, 4.4, 1);
+    wingFacade(c, W - 1.65, 1.0, D - 1.0, 0, 3.6, -1);
+    wingFacade(c, W, 1.0, D - 1.0, 0, 3.6, 1);
+    // 12 m express roller conveyor deck + illuminated glowing dispatch runway chevrons
+    rollerBank(c, 2.8, 3.15, 1.8, D - 1.8, LEDGE_Y);
+    rollerBank(c, W - 3.15, W - 2.8, 1.8, D - 1.8, LEDGE_Y);
+    for (const u of [2.55, W - 2.55]) box(c, .16, .16, D - 3.2, u, LEDGE_Y - .08, D / 2, 'hazard');
+    tunnelSignature(c, shipGrind[0], 1.3);
+    const arrows = glowDecal([DG.cyan, DG.amber], 5, 1.5);
+    for (const v of [2.8, D / 2, D - 2.8]) {
+      for (const [u, ry] of [[2.48, -Math.PI / 2], [W - 2.48, Math.PI / 2]]) {
+        const m = new THREE.Mesh(new THREE.PlaneGeometry(2.6, .52), arrows);
+        m.position.set(...L(c, u, .48, v)); m.rotation.y = ry; if (ry > 0) m.scale.x = -1;
+        flat(m); c.root.add(m);
       }
     }
-    // Scanner arch over the outfeed: the left leg tops the existing post; a light bar sweeps under it.
-    cbox(c, .22, 1.3, .3, .11, 1.8 + .65, 2.95, 'rust', .05);
-    cbox(c, .2, 3.1, .3, c.w - .1, 1.55, 2.95, 'rust', .05);
-    cbox(c, c.w + .1, .32, .42, c.w / 2, 3.2, 2.95, 'accent', .1);
-    box(c, c.w - .3, .08, .3, c.w / 2, 3.0, 2.95, 'grille');
-    glow(c, 'scanner', c.w / 2, 2.93, 2.95, c.w - .45, .06, .12, '#ffd624');
-    sign(c, 'DISPATCH', .12, 1.85, 2.55, 1.55, true); glow(c, 'indicator', .12, 1.55, 2.55, .12, .13, .04, '#ffd624');
-    sign(c, 'SHIP >>>', c.w / 2, .43, .39, 1.04);
-  }, { key: '7', blurb: 'Bank onto the outfeed and grind its center or edges to ship every item in your bag.' }),
-  // Alloy foundry: hot magenta frame with polished chrome pipework.
-  foundry: machine('Alloy Foundry', 'foundry', 4, 3, '#ff2d6f', foundryTerrain, [path([[.22, 0, 1.35], [.22, 3 * CELL, 1.35]], 'pipe'), path([[4 * CELL - .25, 0, 1.15], [4 * CELL - .25, 3 * CELL, 1.15]], 'pipe'), path([[.12, 2.2, 1.2], [.92, 2.2, 1.2]], 'coping')], laneZone(2.4, 4 * CELL - 2.4, 3 * CELL, 3.4), c => {
-    // Crucible on trunnions: lathe pot in a yoke, glowing melt pool, pour spout.
-    const u = 1.7, cv = 3, cy = 2.9;
-    part(c, lathe([[.42, 0], [.62, .12], [.68, .5], [.72, .62], [.6, .66]], 18), u, cy + .08, cv, 'rust');
-    ring(c, .7, .06, u, cy + .4, cv, 'y', 'trim');
-    glowGeo(c, new THREE.CylinderGeometry(.56, .56, .04, 20), u, cy + .72, cv, c.kinds.glowc.color);
-    for (const s of [-1, 1]) {
-      cbox(c, .2, .95, .3, u, cy + .47, cv + s * .86, 'trim', .06);
-      tube(c, .1, .3, u, cy + .62, cv + s * .72, 'z', 'chrome');
+    // THREE monumental freight gantry frames spanning the 12 m terminal up to 8.4 m!
+    for (const v of [1.6, D / 2, D - 1.6]) {
+      col(c, .82, v, 4.4, 8.2, .62);
+      col(c, W - .82, v, 3.6, 8.2, .62);
     }
-    box(c, .3, .1, .2, u + .7, cy + .66, cv, 'rust');
-    glow(c, 'furnace', u, 1.5, .19, .85, .68, .04, c.kinds.glowc.color); box(c, .98, .8, .05, u, 1.5, .22, 'ink');
-    gauge(c, u, 2.45, .17);
-    for (const v of [.8, 2.5, 4.6]) tube(c, .07, 1.35, .22, .675, v, 'y', 'trim');
-    // Kiln chimney crown: banded refractory tiers stepping in toward a cap.
-    const ku = c.w - 1.5, kv = 4.9, ky = 2.3;
-    part(c, tiers([[.46, .7]], 16), ku, ky, kv, 'brick');
-    tube(c, .5, .14, ku, ky + .72, kv, 'y', 'accent');
-    part(c, tiers([[.38, 1.0]], 16), ku, ky + .79, kv, 'metal');
-    tube(c, .42, .14, ku, ky + 1.5, kv, 'y', 'accent');
-    part(c, tiers([[.3, .7], [.38, .12]], 16), ku, ky + 1.79, kv, 'trim');
-    // Radiator fin bank on the right housing face.
-    const fid = nextInkId();
-    for (let k = 0; k < 8; k++) box(c, .1, .6, .24, c.w - 2.25 + k * .16, 1.5, .5, 'chrome', { ink: fid });
-    box(c, 1.3, .1, .3, c.w - 1.69, 1.18, .5, 'ink');
-    portal(c, 3.9, 1.3, c.w - 1.3, 5.2, 'FOUNDRY');
-    sign(c, 'INGOT/SCRAP', c.w / 2, .18, .12, 2.6);
-  }, { blurb: 'INGOT + SCRAP + HEAT → STEEL. Long pipe rails and the hopper-side service bank.', labelY: 5.8, labelW: 4.8 }),
-  // Wire drawer: mint/turquoise frame and copper-gold coils.
-  drawer: machine('Wire Draw Bench', 'drawer', 3, 2, '#3ee0b0', drawerTerrain, [path([[3 * CELL - 1.9, 2, 1.05], [3 * CELL - 1.9, 2 * CELL, 1.05]], 'ledge'), path([[1.65, .2, .75], [1.65, 2 * CELL - .2, .75]], 'rail')], laneZone(1.6, 3 * CELL - 1.2, 2 * CELL, 2), c => {
-    // Front pay-off spool: copper winding ring on a spoked reel.
-    const sp = rotor(c, 'spool', .8, 1.05, .1, .7, 'z', 'trim', 'accent');
-    sp.kit.add(new THREE.TorusGeometry(.48, .12, 8, 28), { ...c.kinds.copper, at: [0, 0, -.06] });
-    // Capstan crown: three graduated drums turning on the left housing.
-    const cap = mover(c, 'capstan', { kind: 'rotate', axis: 'y', speed: 3, idle: 0 }, .8, 1.8, 2.2);
-    [[.62, .26, 'accent'], [.5, .26, 'trim'], [.38, .26, 'copper']].forEach(([r, h, k], i) => {
+    for (const v of [1.6, D - 1.6]) {
+      portalBridge(c, .2, W - .2, v, 7.8, 1.15, 1.0, 'DISPATCH TERMINAL');
+      // Glowing scanner arch framing both terminal portals
+      glowGeo(c, new THREE.TorusGeometry(1.7, .09, 6, 28, Math.PI), W / 2, 5.2, v, DG.cyan);
+    }
+    // Longitudinal overhead crane runway beams along the entire 12 m terminal
+    for (const u of [.82, W - .82]) {
+      cbox(c, .65, .65, D - 2.4, u, 8.4, D / 2, 'rust', .08);
+      truss(c, 1.2, W - 1.2, 1.6, 6.7, .7);
+      truss(c, 1.2, W - 1.2, D - 1.6, 6.7, .7);
+    }
+    // Overhead traveling container hoist riding the 12 m runway
+    const hoist = mover(c, 'hoist', { kind: 'stroke', axis: 'z', travel: 3.4, speed: 1.2 }, W / 2, 7.7, D / 2);
+    hoist.kit.add(chamferBox(W - 1.8, .48, 1.1, .08), { ...c.kinds.trim });
+    for (const dx of [-.65, .65]) hoist.kit.add(new THREE.CylinderGeometry(.045, .045, 1.6, 8), { ...c.kinds.chrome, at: [dx, -1.0, 0] });
+    hoist.kit.add(chamferBox(1.8, 1.0, 2.2, .08), { ...c.kinds.accent, at: [0, -2.2, 0] });
+    hoist.kit.add(new THREE.BoxGeometry(1.86, .12, 2.26), { color: DG.cyan, glow: 1.8, at: [0, -2.72, 0] });
+    // Elevated dispatch control tower + sweeping harbor beacon (11.4 m!)
+    booth(c, .85, 8.75, 2.6, 1.9, 1.5, 2.8);
+    beacon(c, .85, 10.25, 2.6, 1.1, DG.warm);
+    const sweepLamp = mover(c, 'beaconSweep', { kind: 'rotate', axis: 'y', speed: 3, idle: 1 }, .85, 11.4, 2.6);
+    for (const s of [-1, 1]) sweepLamp.kit.add(new THREE.ConeGeometry(.18, 1.1, 8), { color: DG.warm, glow: 2.2, at: [s * .65, 0, 0], rot: [0, 0, -s * Math.PI / 2] });
+  }, { key: '7', blurb: '8×12 m Freight Terminal: Hit any of 5 long 12 m express grind lines to ship your entire bag!', labelY: 12.4, labelW: 5.8 }),
+
+  foundry: machine('Alloy Foundry Mill', 'foundry', 6, 5, '#e0483a', foundryTerrain, foundryGrind, hallZone(6, 5), c => {
+    const W = c.w, D = c.d, gl = c.kinds.glowc.color;
+    wingFacade(c, 1.6, .3, D - .3, 1.25, 4.6, -1);
+    wingFacade(c, 3.7, .3, D - .3, 0, 4.6, 1);
+    wingFacade(c, W - 3.7, .3, D - .3, 0, 4.2, -1);
+    wingFacade(c, W - 1.6, .3, D - .3, 1.1, 4.2, 1);
+    visualRailV(c, .35, .2, D - .2, 1.4, 1.25, 'trim');
+    visualRailV(c, W - .35, .2, D - .2, 1.25, 1.1, 'trim');
+    // Massive 4-bay bridge-crane superstructure (up to 12.2 m)
+    for (const v of [1.2, D / 2, D - 1.2]) {
+      col(c, 2.65, v, 4.6, 8.2, .64);
+      col(c, W - 2.65, v, 4.2, 8.2, .64);
+    }
+    for (const v of [1.2, D - 1.2]) portalBridge(c, 1.6, W - 1.6, v, 7.8, 1.15, 1.0, 'ALLOY FOUNDRY');
+    for (const u of [2.65, W - 2.65]) cbox(c, .65, .7, D - 1.8, u, 8.45, D / 2, 'rust', .08);
+    // Traveling overhead foundry bridge crane + glowing molten ladle
+    const cr = mover(c, 'bridgeCrane', { kind: 'stroke', axis: 'z', travel: 2.8, speed: 1.0 }, W / 2, 7.9, D / 2);
+    cr.kit.add(chamferBox(W - 4.4, .55, 1.0, .08), { ...c.kinds.trim });
+    cr.kit.add(new THREE.CylinderGeometry(.06, .06, 1.8, 8), { ...c.kinds.chrome, at: [0, -1.1, 0] });
+    cr.kit.add(lathe([[.48, 0], [.72, .2], [.8, .85], [.86, 1.02], [.72, 1.08]], 18), { ...c.kinds.rust, at: [0, -2.9, 0] });
+    cr.kit.add(new THREE.CylinderGeometry(.72, .72, .06, 18), { color: gl, glow: 2.0, at: [0, -1.9, 0] });
+    // Twin towering kiln chimneys (12.2 m) + roof molten crucible + booth
+    smokestack(c, W - 2.65, 4.2, 2.5, .75, 8.0, gl);
+    smokestack(c, W - 2.65, 4.2, D - 2.5, .65, 6.8, gl);
+    booth(c, 2.65, 8.8, D / 2, 2.1, 1.5, 2.6);
+    pipeRunV(c, 1.5, .5, D - .5, 5.2, .18);
+    pipeRunV(c, W - 1.5, .5, D - .5, 4.8, .18);
+    beacon(c, 2.65, 10.3, D / 2, 1.5, gl);
+    tunnelSignature(c, foundryGrind.at(-1), 1.6);
+  }, { blurb: '12×10 m Steel Mill: INGOT + SCRAP + HEAT → STEEL. Four 10 m grind rails & traveling molten crane.', labelY: 12.8, labelW: 5.8 }),
+
+  drawer: machine('Wire Draw Mill', 'drawer', 5, 4, '#2fbfa5', drawerTerrain, drawerGrind, hallZone(5, 4), c => {
+    const W = c.w, D = c.d;
+    wingFacade(c, 0, .3, D - .3, 0, 3.6, -1);
+    wingFacade(c, 2.4, .3, D - .3, .22, 3.6, 1);
+    wingFacade(c, W - 2.2, .3, D - .3, 1.1, 4.0, -1);
+    wingFacade(c, W, .3, D - .3, 0, 4.0, 1);
+    for (const v of [1.0, D - 1.0]) {
+      col(c, 1.2, v, 3.6, 7.2, .54);
+      col(c, W - 1.1, v, 4.0, 7.2, .54);
+      portalBridge(c, .2, W - .2, v, 6.9, 1.0, .85, 'WIRE DRAW MILL');
+    }
+    cbox(c, W - .6, .48, D - 1.4, W / 2, 7.45, D / 2, 'metal', .1);
+    // Giant spinning copper pay-off reel & capstan drums
+    const reel = rotor(c, 'bigReel', W / 2, 5.2, .45, 1.35, 'z', 'trim', 'accent');
+    reel.kit.add(new THREE.TorusGeometry(.95, .24, 8, 28), { ...c.kinds.copper, at: [0, 0, -.08] });
+    const cap = mover(c, 'capstan', { kind: 'rotate', axis: 'y', speed: 3.5, idle: 0 }, 1.2, 7.7, D / 2);
+    [[1.05, .45, 'accent'], [.85, .45, 'trim'], [.65, .45, 'copper']].forEach(([r, h, k], i) => {
       cap.kit.add(new THREE.CylinderGeometry(r, r, h, 20), { ...kindOf(c, k), at: [0, h / 2 + i * h, 0] });
     });
-    cap.kit.add(new THREE.CylinderGeometry(.12, .12, .25, 10), { ...c.kinds.chrome, at: [0, .9, 0] });
-    // Draw head: chamfered die block with a cone die, stroking toward the wire.
-    const die = mover(c, 'drawHead', { kind: 'stroke', axis: 'z', travel: .12, speed: 5 }, c.w - .58, 1.3, -.04);
-    die.kit.add(chamferBox(.75, .12, .8, .12), { ...c.kinds.accent, rot: [Math.PI / 2, 0, 0] });
-    die.kit.add(new THREE.CylinderGeometry(.06, .24, .25, 14), { ...c.kinds.chrome, at: [0, 0, -.16], rot: [-Math.PI / 2, 0, 0] });
-    // Take-up coil + tension mast on the right housing.
-    part(c, new THREE.CylinderGeometry(.42, .42, .5, 18), c.w - .6, 2.72, 2.4, 'copper', { rot: [0, 0, Math.PI / 2] });
-    for (const s of [-1, 1]) tube(c, .5, .06, c.w - .6 + s * .28, 2.72, 2.4, 'x', 'trim');
-    tube(c, .07, 1.0, c.w - .6, 2.8, 1.4, 'y', 'ink');
-    box(c, .7, .1, .1, c.w - .6, 3.3, 1.4, 'accent');
-    glow(c, 'indicator', c.w - .59, 2.07, -.07, .7, .1); gauge(c, c.w - .6, 1.75, -.065);
-    portal(c, 2.8, .5, c.w - .5, 3.3, 'WIRE DRAWER'); hazard(c, c.w - 1.57, 1.02, 2.02, .63, .1);
-    sign(c, 'COPPER / DRAW', c.w / 2, .1, .12, 2.3);
-  }, { blurb: 'COPPER + PRESSURE + HEAT → WIRE. Skate the draw lane or grind the bank and feed rail.', labelY: 4.5 }),
-  // Bearing lathe: electric-violet frame with bright silver chuck and carriage.
-  lathe: machine('Bearing Lathe', 'lathe', 4, 2, '#8a4bff', latheTerrain, [path([[1.82, .2, 1.2], [1.82, 2 * CELL - .2, 1.2]], 'rail'), path([[4 * CELL - 1.82, .2, 1.2], [4 * CELL - 1.82, 2 * CELL - .2, 1.2]], 'rail')], laneZone(1.6, 4 * CELL - 1.6, 2 * CELL, 2.2), c => {
-    // Headstock: chamfered hood with louvers; 3-jaw chuck spins on the spindle.
-    const ch = rotor(c, 'chuck', 1.58, 2.62, 2.45, .55, 'x', 'trim', 'accent');
-    for (let k = 0; k < 3; k++) {
-      const a = k * Math.PI * 2 / 3, jaw = new THREE.BoxGeometry(.16, .2, .14);
-      jaw.translate(.16, Math.cos(a) * .3, Math.sin(a) * .3); ch.kit.add(jaw, { ...c.kinds.ink });
+    // Giant overhead copper wire drum + glowing copper runs
+    tube(c, .75, 2.6, W - 1.8, 8.65, D / 2, 'z', 'copper');
+    for (const dz of [-1.35, 1.35]) tube(c, .95, .12, W - 1.8, 8.65, D / 2 + dz, 'z', 'trim');
+    booth(c, 1.4, 7.7, 1.6, 1.9, 1.35, 1.6);
+    beacon(c, W - 1.1, 7.7, 1.0, 1.8, DG.cyan);
+    tunnelSignature(c, drawerGrind.at(-1), 1.4);
+  }, { blurb: '10×8 m Wire Mill: COPPER + PRESSURE + HEAT → WIRE. Triple 8 m copper & rail lines.', labelY: 10.6, labelW: 5.4 }),
+
+  lathe: machine('Bearing Works', 'lathe', 6, 4, '#6a72d8', latheTerrain, latheGrind, hallZone(6, 4), c => {
+    const W = c.w, D = c.d;
+    wingFacade(c, 0, .2, D - .2, 0, 4.2, -1);
+    wingFacade(c, 2.7, .2, D - .2, .7, 4.2, 1);
+    wingFacade(c, W - 2.7, .2, D - .2, .7, 4.2, -1);
+    wingFacade(c, W, .2, D - .2, 0, 4.2, 1);
+    for (const v of [1.0, D - 1.0]) {
+      col(c, 1.35, v, 4.2, 7.6, .6);
+      col(c, W - 1.35, v, 4.2, 7.6, .6);
+      portalBridge(c, .2, W - .2, v, 7.4, 1.05, .95, 'BEARING WORKS');
     }
-    cbox(c, 1.3, .6, 2.3, .82, 2.9, 1.95, 'metal', .25);
-    box(c, 1.34, .14, 2.34, .82, 2.72, 1.95, 'accent');
-    box(c, .9, .32, .04, .82, 2.95, .79, 'louver');
-    // Workpiece bar between centres, tailstock with quill + handwheel on the right housing.
-    tube(c, .16, c.w - 3.2, c.w / 2, 2.62, 2.45, 'x', 'rivets');
-    cbox(c, .9, .45, .8, c.w - 1.0, 2.92, 2.45, 'accent', .12);
-    tube(c, .11, .6, c.w - 1.7, 2.62, 2.45, 'x', 'chrome');
-    ring(c, .22, .04, c.w - .5, 2.92, 2.45, 'x', 'ink');
-    // Carriage: saddle + cross-slide + tool post, strokes along the bed.
-    const car = mover(c, 'carriage', { kind: 'stroke', axis: 'x', travel: 1.1, speed: 3 }, c.w / 2, 2.55, 3.3);
-    car.kit.add(chamferBox(.7, .25, .32, .06), { ...c.kinds.trim });
-    car.kit.add(new THREE.BoxGeometry(.36, .14, .5), { ...c.kinds.accent, at: [0, .18, -.12] });
-    car.kit.add(new THREE.BoxGeometry(.14, .26, .14), { ...c.kinds.ink, at: [0, .36, -.3] });
-    gauge(c, .8, 1.9, -.04);
-    glow(c, 'indicator', .8, 2.33, -.04, .6, .09); cbox(c, c.w - 1.3, .16, .2, c.w / 2, 3.22, 3.32, 'rust', .04); sign(c, 'LATHE', c.w / 2, 3.35, 3.21, 3, true);
-    box(c, c.w - 1.28, .06, .22, c.w / 2, 3.12, 3.32, 'trim');
-    hazard(c, c.w / 2, .6, 1.22, c.w - 3.4, .1); panel(c, c.w - .8, 1.85, -.025, 1.15);
-  }, { blurb: 'STEEL + GEAR + SPIN → BEARING. Launch from the bed bank into either long guide rail.', labelY: 5.2, labelW: 4.8 }),
-  // Coil winder: acid-lime frame with cyan winding spool and coil posts.
-  winder: machine('Coil Winder', 'winder', 3, 3, '#a6f226', winderTerrain, [path(coil, 'pipe'), path([[1.6, 2, 1.15], [3.2, 2, 1.15]], 'coping')], laneZone(1.3, 3 * CELL - 1.3, 3 * CELL, 2.4), c => {
-    const sp = rotor(c, 'spool', .67, 1.45, .3, .64, 'z', 'accent', 'trim');
-    sp.kit.add(new THREE.TorusGeometry(.42, .1, 8, 28), { ...c.kinds.copper, at: [0, 0, -.06] });
-    // Armature cage: two discs, eight bars and a copper winding, spinning on stands.
-    const cu = c.w - .66;
-    for (const v of [3.6, 5.4]) cbox(c, .34, .5, .22, cu, 2.85, v, 'accent', .06);
-    const cage = mover(c, 'windingSpool', { kind: 'rotate', axis: 'z', speed: 7, idle: 0 }, cu, 3.05, 4.5);
-    for (const z of [-.78, .78]) cage.kit.add(new THREE.CylinderGeometry(.44, .44, .08, 20), { ...c.kinds.trim, at: [0, 0, z], rot: [Math.PI / 2, 0, 0] });
-    const bars = nextInkId();
-    for (let k = 0; k < 8; k++) {
-      const a = k * Math.PI / 4;
-      cage.kit.add(new THREE.BoxGeometry(.09, .09, 1.56), { ...c.kinds.chrome, ink: bars, at: [Math.cos(a) * .38, Math.sin(a) * .38, 0] });
+    cbox(c, W - .8, .55, D - 1.4, W / 2, 7.95, D / 2, 'metal', .12);
+    // Monumental spinning cutaway ball-bearing emblem overlooking the plaza!
+    const br = mover(c, 'bearing', { kind: 'rotate', axis: 'z', speed: 2.4, idle: 0 }, W / 2, 5.2, .45);
+    br.kit.add(new THREE.TorusGeometry(1.65, .24, 8, 32), { ...c.kinds.chrome });
+    br.kit.add(new THREE.TorusGeometry(.88, .2, 8, 28), { ...c.kinds.accent });
+    for (let k = 0; k < 10; k++) { const a = k * Math.PI / 5; br.kit.add(new THREE.SphereGeometry(.28, 12, 8), { ...c.kinds.trim, at: [Math.cos(a) * 1.26, Math.sin(a) * 1.26, 0] }); }
+    glowGeo(c, new THREE.TorusGeometry(1.92, .05, 6, 40), W / 2, 5.2, .25, c.kinds.glowc.color);
+    // Overhead giant rotating workpiece + stroking tool carriage
+    const ch = rotor(c, 'chuck', 2.8, 5.2, D / 2, .85, 'x', 'trim', 'accent');
+    void ch;
+    tube(c, .26, W - 5.6, W / 2, 5.2, D / 2, 'x', 'rivets');
+    const car = mover(c, 'carriage', { kind: 'stroke', axis: 'x', travel: 2.2, speed: 2.6 }, W / 2, 4.4, D / 2);
+    car.kit.add(chamferBox(1.2, .4, .8, .08), { ...c.kinds.trim });
+    car.kit.add(new THREE.BoxGeometry(.4, .55, .4), { ...c.kinds.accent, at: [0, .45, 0] });
+    for (const [u, sp] of [[2.0, 1], [W - 2.0, -1]]) {
+      const g = rotor(c, `gear${u}`, u, 9.2, 1.1, .95, 'z', 'trim', 'accent'); g.g.userData.machineMotion.speed = 4.2 * sp;
     }
-    cage.kit.add(helix(.27, 9, 1.3, .05), { ...c.kinds.copper, rot: [Math.PI / 2, 0, 0] });
-    cage.kit.add(new THREE.CylinderGeometry(.08, .08, 1.9, 10), { ...c.kinds.chrome, rot: [Math.PI / 2, 0, 0] });
-    // Insulator tower crown on the left housing, topped by a glowing corona ring.
-    const iu = .65, iv = 4.3, iy = 2.2;
-    cbox(c, .56, .2, .56, iu, iy + .1, iv, 'rust', .1);
-    const ins = nextInkId();
-    for (let k = 0; k < 7; k++) tube(c, k % 2 ? .2 : .3, .14, iu, iy + .27 + k * .16, iv, 'y', k % 2 ? 'metal' : 'trim', { ink: ins });
-    tube(c, .08, .3, iu, iy + 1.45, iv, 'y', 'chrome');
-    glowGeo(c, new THREE.TorusGeometry(.38, .07, 8, 24), iu, iy + 1.6, iv, c.kinds.trim.color, [Math.PI / 2, 0, 0]);
-    for (const [u, v] of coil.filter((_, k) => k % 6 === 0)) tube(c, .06, 1.15, u, .575, v, 'y', 'trim');
-    glow(c, 'indicator', .66, 2, .32, .7, .1); gauge(c, .66, 1.85, .32);
-    portal(c, 3.8, .45, c.w - .45, 5.5, 'COIL WINDER'); hazard(c, 2.4, 1.05, 2.01, 1.45, .12);
-  }, { blurb: 'WIRE + GEAR + LIFT → MOTOR. The feed kicker meets a curved coil rail.', labelY: 5.7, labelW: 4.4 }),
-  // Truck assembler (flagship): royal cobalt frame with gold crusher, pinstripes and stripes.
-  assembler: machine('Truck Assembly Cell', 'assembler', 4, 3, '#2e6bff', assemblyTerrain, [...[1.2, 4 * CELL - 1.2].map(u => path([[u, 1.5, 1], [u, 3 * CELL - 1.5, 1]], 'ledge')), path([[1.2, 1.5, 1], [4 * CELL - 1.2, 1.5, 1]], 'coping')], laneZone(1.2, 4 * CELL - 1.2, 3 * CELL, 2.4), c => {
-    // I-beam gantry with hydraulic posts; a trolley carries the crusher ram along it.
-    part(c, iBeam(c.w, .45, .65, .08), c.w / 2, 3.8, 3, 'rust', { rot: [0, Math.PI / 2, 0] });
-    for (const u of [.6, c.w - .6]) {
-      tube(c, .14, .9, u, 3.05, 3, 'y', 'chrome'); tube(c, .19, .1, u, 3.5, 3, 'y', 'trim');
-      glow(c, 'indicator', u, 2.2, 1.44, .65, .12, .04, '#ffc83a');
+    booth(c, W - 1.5, 8.25, D / 2, 2.0, 1.45, 2.2);
+    beacon(c, 1.35, 8.25, 1.0, 2.0, c.kinds.glowc.color);
+    tunnelSignature(c, latheGrind.at(-1), 1.6);
+  }, { blurb: '12×8 m Machining Hall: STEEL + GEAR + SPIN → BEARING. Twin 8 m precision rails over a wide bed.', labelY: 11.4, labelW: 5.8 }),
+
+  winder: machine('Motor & Coil Plant', 'winder', 5, 5, '#8fbf4a', winderTerrain, winderGrind, hallZone(5, 5), c => {
+    const W = c.w, D = c.d, gl = c.kinds.trim.color;
+    wingFacade(c, 0, .3, D - .3, 0, 4.0, -1);
+    wingFacade(c, 2.2, .3, D - .3, 0, 4.0, 1);
+    wingFacade(c, W - 2.2, .3, D - .3, 0, 4.2, -1);
+    wingFacade(c, W, .3, D - .3, 0, 4.2, 1);
+    for (const [u, v] of coil.filter((_, k) => k % 5 === 0)) tube(c, .08, 1.22, u, .61, v, 'y', 'copper');
+    for (const v of [1.2, D - 1.2]) {
+      col(c, 1.1, v, 4.0, 7.6, .58);
+      col(c, W - 1.1, v, 4.2, 7.6, .58);
+      portalBridge(c, .2, W - .2, v, 7.4, 1.05, .9, 'MOTOR WORKS');
     }
-    const trolley = mover(c, 'trolley', { kind: 'stroke', axis: 'x', travel: .9, speed: 1.3 }, c.w / 2 - .45, 3.45, 3);
-    trolley.kit.add(chamferBox(1.9, .22, .8, .08), { ...c.kinds.trim });
-    trolley.kit.add(new THREE.BoxGeometry(1.8, .08, .82), { ...c.kinds.hazard, at: [0, -.13, 0] });
-    const crusher = mover(c, 'crusher', { kind: 'stroke', axis: 'y', travel: -.25, speed: 6 }, 0, -.22, 0, trolley.g);
-    crusher.kit.add(chamferBox(1.7, .3, .6, .08), { ...c.kinds.trim, at: [0, -.15, 0] });
-    for (const dx of [-.55, .55]) crusher.kit.add(new THREE.CylinderGeometry(.08, .08, .5, 10), { ...c.kinds.chrome, at: [dx, .15, 0] });
-    // Two articulated robot arms on the side blocks: turret sweeps, wrist torch spins.
-    for (const [u, v, s] of [[.52, 2.3, 1], [c.w - .52, 3.7, -1]]) {
-      cbox(c, .56, .22, .56, u, 2.65 + .11, v, 'ink', .12);
-      const arm = mover(c, 'arm', { kind: 'rotate', axis: 'y', speed: 1.4 * s, idle: 0 }, u, 2.87, v);
-      const A = arm.kit;
-      A.add(new THREE.CylinderGeometry(.22, .26, .3, 14), { ...c.kinds.accent, at: [0, .15, 0] });
-      A.add(new THREE.BoxGeometry(.28, .26, .3), { ...c.kinds.trim, at: [0, .4, 0] });
-      const up = new THREE.BoxGeometry(.18, .95, .18); up.rotateZ(-s * .55); A.add(up, { ...c.kinds.accent, at: [s * .25, .78, 0] });
-      A.add(new THREE.SphereGeometry(.14, 10, 8), { ...c.kinds.ink, at: [s * .5, 1.18, 0] });
-      const fore = new THREE.BoxGeometry(.15, .75, .15); fore.rotateZ(-s * 2.1); A.add(fore, { ...c.kinds.trim, at: [s * .82, 1.0, 0] });
-      const wrist = mover(c, 'wrist', { kind: 'rotate', axis: 'y', speed: 8, idle: 0 }, s * 1.12, .78, 0, arm.g);
-      wrist.kit.add(new THREE.CylinderGeometry(.09, .09, .14, 10), { ...c.kinds.ink });
-      wrist.kit.add(new THREE.BoxGeometry(.24, .05, .05), { ...c.kinds.chrome, at: [0, -.08, 0] });
-      wrist.kit.add(new THREE.ConeGeometry(.05, .14, 8), { color: '#ffc83a', glow: 2, at: [0, -.17, 0], rot: [Math.PI, 0, 0] });
+    // Giant overhead spinning stator drum with copper windings
+    const mo = mover(c, 'stator', { kind: 'rotate', axis: 'x', speed: 4, idle: 0 }, W / 2, 5.4, D / 2);
+    mo.kit.add(new THREE.CylinderGeometry(1.15, 1.15, 4.0, 24), { ...c.kinds.accent, rot: AXIS_ROT.x });
+    for (const x of [-1.6, -.8, 0, .8, 1.6]) mo.kit.add(new THREE.TorusGeometry(1.18, .1, 6, 24), { ...c.kinds.trim, at: [x, 0, 0], rot: [0, Math.PI / 2, 0] });
+    mo.kit.add(helix(1.26, 9, 3.0, .07), { ...c.kinds.copper, rot: [0, 0, Math.PI / 2] });
+    for (const u of [3.0, W - 3.0]) glowGeo(c, new THREE.TorusGeometry(1.38, .07, 6, 28), u, 5.4, D / 2, gl, [0, Math.PI / 2, 0]);
+    // Towering 11.4 m Tesla induction coil spire on left wing
+    const tu = 1.1, tv = D / 2;
+    tube(c, .16, 6.2, tu, 7.1, tv, 'y', 'chrome');
+    part(c, helix(.58, 7, 3.6, .08), tu, 6.8, tv, 'copper');
+    for (let k = 0; k < 4; k++) glowGeo(c, new THREE.TorusGeometry(.82 - k * .12, .08, 8, 24), tu, 8.4 + k * .58, tv, gl, [Math.PI / 2, 0, 0]);
+    glowGeo(c, new THREE.SphereGeometry(.42, 12, 8), tu, 10.9, tv, c.kinds.glowc.color);
+    booth(c, W - 1.1, 7.9, D / 2, 1.9, 1.5, 2.4);
+    beacon(c, W - 1.1, 9.4, D / 2, 1.6, c.kinds.glowc.color);
+    tunnelSignature(c, winderGrind.at(-1), 1.2);
+  }, { blurb: '10×10 m Powerworks: WIRE + GEAR + LIFT → MOTOR. Sweeping copper coil pipe & twin 10 m rails.', labelY: 12.0, labelW: 5.4 }),
+
+  assembler: machine('Truck Assembly Plant', 'assembler', 6, 5, '#3a6ad8', assemblyTerrain, assemblyGrind, hallZone(6, 5), c => {
+    const W = c.w, D = c.d, gl = c.kinds.glowc.color;
+    wingFacade(c, 0, .5, D - .5, 0, 4.6, -1);
+    wingFacade(c, 2.2, .5, D - .5, 1.05, 4.6, 1);
+    wingFacade(c, W - 2.2, .5, D - .5, 1.05, 4.6, -1);
+    wingFacade(c, W, .5, D - .5, 0, 4.6, 1);
+    rollerBank(c, 4.0, 5.05, 2.0, D - 2.0, 1.05);
+    rollerBank(c, W - 5.05, W - 4.0, 2.0, D - 2.0, 1.05);
+    tunnelSignature(c, assemblyGrind.at(-1), 1.5);
+    // Monumental 4-bay steel megahall superstructure (up to 12.6 m!)
+    for (const v of [1.2, D / 2, D - 1.2]) {
+      col(c, 1.1, v, 4.6, 8.8, .66);
+      col(c, W - 1.1, v, 4.6, 8.8, .66);
     }
-    // Holographic truck turning above the gantry.
-    const holo = mover(c, 'hologram', { kind: 'rotate', axis: 'y', speed: 1.2, idle: .5 }, c.w / 2, 4.5, 3);
-    const H = { color: '#18d8ff', glow: 2 };
-    holo.kit.add(new THREE.BoxGeometry(.9, .1, .36), { ...H, at: [0, .12, 0] });
-    holo.kit.add(new THREE.BoxGeometry(.3, .24, .34), { ...H, at: [.32, .3, 0] });
-    for (const x of [-.3, .3]) for (const z of [-.2, .2]) holo.kit.add(new THREE.CylinderGeometry(.1, .1, .06, 12), { color: '#ffc83a', glow: 2, at: [x, 0, z], rot: [Math.PI / 2, 0, 0] });
-    holo.kit.add(new THREE.CylinderGeometry(.6, .6, .03, 24), { ...H, at: [0, -.12, 0] });
-    rollerBank(c, 1.45, c.w - 1.45, 1.85, c.d - 1.85, 1);
-    hazard(c, c.w / 2, .94, 1.51, c.w - 2.55, .11); hazard(c, c.w / 2, .94, c.d - 1.51, c.w - 2.55, .11);
-    sign(c, 'ASSEMBLER', c.w / 2, 3.82, 2.65, 3.3, true); sign(c, 'STEEL/BRG', c.w / 2, .26, .4, 2.9);
-    panel(c, .6, 1.65, 1.46, .8); panel(c, c.w - .6, 1.65, 1.46, .8);
-  }, { blurb: 'STEEL + BEARING + all four energies → TRUCK. A wide assembly funbox with ledges and two banks.', labelY: 5.8, labelW: 4.8 }),
+    for (const v of [1.2, D - 1.2]) {
+      portalBridge(c, .2, W - .2, v, 8.4, 1.25, 1.1, 'TRUCK ASSEMBLY');
+      truss(c, 1.5, W - 1.5, v, 7.2, .85);
+    }
+    for (const u of [1.1, W - 1.1]) cbox(c, .7, .75, D - 1.8, u, 9.0, D / 2, 'rust', .08);
+    // Traveling gantry crusher + 4 sweeping robotic welder arms
+    const trolley = mover(c, 'trolley', { kind: 'stroke', axis: 'x', travel: 2.2, speed: 1.2 }, W / 2, 8.1, D / 2);
+    trolley.kit.add(chamferBox(2.8, .38, 1.4, .08), { ...c.kinds.trim });
+    const crusher = mover(c, 'crusher', { kind: 'stroke', axis: 'y', travel: -.45, speed: 5.5 }, 0, -.35, 0, trolley.g);
+    crusher.kit.add(chamferBox(2.4, .45, 1.0, .08), { ...c.kinds.accent, at: [0, -.35, 0] });
+    for (const [u, v, s] of [[1.1, 2.8, 1], [1.1, D - 2.8, 1], [W - 1.1, 2.8, -1], [W - 1.1, D - 2.8, -1]]) {
+      const arm = mover(c, `arm_${u}_${v}`, { kind: 'rotate', axis: 'y', speed: 1.4 * s, idle: 0 }, u, 4.7, v);
+      arm.kit.add(new THREE.CylinderGeometry(.32, .38, .45, 14), { ...c.kinds.accent, at: [0, .22, 0] });
+      const up = new THREE.BoxGeometry(.26, 1.5, .26); up.rotateZ(-s * .55); arm.kit.add(up, { ...c.kinds.trim, at: [s * .4, 1.1, 0] });
+      const fore = new THREE.BoxGeometry(.2, 1.15, .2); fore.rotateZ(-s * 2.1); arm.kit.add(fore, { ...c.kinds.accent, at: [s * 1.25, 1.35, 0] });
+      arm.kit.add(new THREE.ConeGeometry(.1, .28, 8), { color: DG.warm, glow: 2.2, at: [s * 1.75, 1.05, 0], rot: [Math.PI, 0, 0] });
+    }
+    // Giant interlocking twin roof gears + rotating Holographic Truck centerpiece (12.6 m!)
+    for (const [u, sp] of [[2.2, 1], [W - 2.2, -1]]) {
+      const g = rotor(c, `gear${u}`, u, 10.4, 1.2, 1.25, 'z', 'trim', 'accent'); g.g.userData.machineMotion.speed = 3.8 * sp;
+    }
+    const holo = mover(c, 'hologram', { kind: 'rotate', axis: 'y', speed: 1.1, idle: .45 }, W / 2, 10.4, D / 2);
+    const H = { color: DG.cyan, glow: 2.2 };
+    holo.kit.add(new THREE.BoxGeometry(2.6, .3, 1.05), { ...H, at: [0, .35, 0] });
+    holo.kit.add(new THREE.BoxGeometry(.95, .75, .98), { ...H, at: [.85, .88, 0] });
+    for (const x of [-.85, .85]) for (const z of [-.55, .55]) holo.kit.add(new THREE.CylinderGeometry(.3, .3, .18, 12), { color: DG.warm, glow: 2.2, at: [x, 0, z], rot: [Math.PI / 2, 0, 0] });
+    holo.kit.add(new THREE.CylinderGeometry(1.75, 1.75, .06, 28), { ...H, at: [0, -.32, 0] });
+    booth(c, 1.1, 9.38, D / 2, 1.9, 1.5, 2.6);
+    beacon(c, W - 1.1, 9.38, 1.2, 2.2, gl);
+    beacon(c, 1.1, 10.88, D / 2, 1.6, DG.cyan);
+
+  }, { blurb: '12×10 m Flagship Megahall: STEEL + BEARING + 4 energies → TRUCK. Four 10 m assembly rails & ledges.', labelY: 13.2, labelW: 6.0 }),
+
   railBooster: {
-    name: 'Motor Booster', fw: 2, fd: 1, color: 0x18d8ff, category: 'factory', booster: true,
+    name: 'Motor Booster', fw: 3, fd: 1, color: 0x28c8f0, category: 'factory', booster: true,
     terrain: boosterTerrain, height: (u, v) => terrainHeight(boosterTerrain, u, v),
     grind: [path([[.2, BOOST_RAIL_V, BOOST_RAIL_Y], [BOOST_W - .2, BOOST_RAIL_V, BOOST_RAIL_Y]], 'rail')],
-    boostZone: { u0: 0, u1: BOOST_W, v0: .1, v1: 1.3, y0: -.2, y1: 1.2 },
+    boostZone: { u0: 0, u1: BOOST_W, v0: .1, v1: 1.35, y0: -.2, y1: 1.4 },
     get zone() { return this.boostZone; },
-    boostDir: [1, 0], labelY: 2.2, labelW: 3.2,
-    blurb: 'Motor-powered speed strip + side rail. Rockets skaters and Ghosts to full throttle.',
+    boostDir: [1, 0], labelY: 2.4, labelW: 3.8,
+    blurb: '6 m motor-powered speed strip + full-length grind rail. Rockets skaters and Ghosts to full throttle.',
     build() {
       let ctx;
       const root = buildMachine({ ...this, terrain: [] }, c => {
         ctx = c;
         surfaceMesh(c, boosterTerrain[0]);
-        // Signature stripe edges frame the launch lane; the strip itself scrolls toward +u.
         for (const v of [.12, 1.28]) hazard(c, BOOST_W / 2, BOOST_PLATE + .01, v, BOOST_W - .2, .02, .1);
-        for (const u of [.18, BOOST_W - .18]) glow(c, 'indicator', u, BOOST_PLATE + .05, .7, .1, .06, .9);
-        // Compact cyan motor housing tucked behind the guide rail, with yellow cooling fins.
+        for (const u of [.2, BOOST_W - .2]) glow(c, 'indicator', u, BOOST_PLATE + .05, .7, .12, .06, .95);
         surfaceMesh(c, boosterTerrain[1]);
-        box(c, BOOST_W - 2.5 + .02, .06, BOOST_D - 1.72 + .02, BOOST_W / 2, .44, (1.72 + BOOST_D) / 2, 'ink');
-        tube(c, .14, BOOST_W - 2.7, BOOST_W / 2, .64, 1.86, 'x', 'chrome');
+        tube(c, .16, BOOST_W - 2.6, BOOST_W / 2, .72, 1.86, 'x', 'chrome');
         const fins = nextInkId();
-        for (let k = 0; k < 5; k++) box(c, .08, .28, .28, 1.45 + k * .275, .64, 1.86, 'trim', { ink: fins });
-        tube(c, .09, .16, BOOST_W - 1.27, .64, 1.86, 'x', 'hub');
-        box(c, .55, .07, .03, BOOST_W / 2, .38, 1.715, 'hazard');
-        glow(c, 'indicator', 1.4, .42, 1.71, .12, .1);
-        // Guide-rail posts; the rail tube itself is drawn by grindMesh.
-        for (const u of [.35, BOOST_W / 2, BOOST_W - .35]) tube(c, .05, BOOST_RAIL_Y - BOOST_PLATE, u, (BOOST_RAIL_Y + BOOST_PLATE) / 2, BOOST_RAIL_V, 'y', 'ink');
-        sign(c, 'BOOST >>>', BOOST_W / 2, .28, BOOST_D + .015, 1.3);
+        for (let k = 0; k < 9; k++) box(c, .1, .34, .34, 1.55 + k * .36, .72, 1.86, 'trim', { ink: fins });
+        signatureRail(c, this.grind[0].pts, { floor: () => BOOST_PLATE, along: 'u' });
+        sign(c, 'TURBO BOOST >>>', BOOST_W / 2, .32, BOOST_D + .02, 2.0, true);
       });
-      // Added after the sign atlas pass so the scrolling chevron texture keeps its own UVs.
       boosterChevrons(ctx);
       return root;
     },
   },
+
   stash: {
-    name: 'Stash Crate', machine: 'stash', fw: 2, fd: 2, color: '#3ee0b0', category: 'factory',
+    name: 'Stash Terminal', machine: 'stash', fw: 3, fd: 4, color: '#2fbfa5', category: 'factory',
     terrain: stashTerrain, height: (u, v) => terrainHeight(stashTerrain, u, v),
-    grind: [path([[STASH_SIDE, .5, STASH_LIP], [STASH_SIDE, 2 * CELL - .5, STASH_LIP]], 'ledge')],
-    zone: { u0: 0, u1: 2 * CELL, v0: -.15, v1: 2 * CELL + .15, y0: -1, y1: 1.5 },
-    depositZone: { u0: STASH_SIDE - .6, u1: STASH_SIDE + .6, v0: .25, v1: 2 * CELL - .25, y0: .45, y1: 1.5 },
-    pickupZone: { u0: STASH_SIDE + .12, u1: 2 * CELL - .82, v0: -.15, v1: 2 * CELL + .15, y0: -.2, y1: .4 },
-    labelY: 2.6, labelW: 3.9, updateContents: updateStashContents,
-    blurb: 'Grind the steel lip to stash cargo. Roll through the open gap to grab oldest first. Holds 24 mixed items.',
+    grind: [
+      path([[STASH_SIDE, .3, STASH_LIP], [STASH_SIDE, ST_D - .3, STASH_LIP]], 'ledge'),
+      STASH_CENTER_RAIL,
+    ],
+    zone: hallZone(3, 4, 2.2),
+    depositZone: { u0: STASH_SIDE - .8, u1: STASH_SIDE + .8, v0: .1, v1: ST_D - .1, y0: .45, y1: 1.8 },
+    pickupZone: { u0: STASH_SIDE + .1, u1: ST_W - 1.4, v0: -.2, v1: ST_D + .2, y0: -.2, y1: 1.0 },
+    labelY: 7.4, labelW: 4.8, updateContents: updateStashContents,
+    blurb: '6×8 m Cargo Transfer Bay: Grind the 8 m lip to stash cargo; roll through the bay to grab oldest first (24 max).',
     build() {
-      // A thin roof covers the visible cage; its two banked ends share the collision profile.
-      // Painted modular cyber-crate: white shell, mint frame posts, yellow rails and stripes.
       return buildMachine({ ...this, terrain: [] }, c => {
+        const W = c.w, D = c.d, teal = '#2fbfa5';
         const left = stashTerrain[0];
-        surfaceMesh(c, bank(0, 0, STASH_SIDE, .5, left.profile.slice(0, 2)));
-        surfaceMesh(c, bank(0, c.d - .5, STASH_SIDE, c.d, left.profile.slice(2)));
+        surfaceMesh(c, bank(0, 0, STASH_SIDE, 1.0, left.profile.slice(0, 2)));
+        surfaceMesh(c, bank(0, D - 1.0, STASH_SIDE, D, left.profile.slice(2)));
         surfaceMesh(c, stashTerrain[1]);
-        box(c, STASH_SIDE, .12, c.d - 1, STASH_SIDE / 2, STASH_LIP - .06, c.d / 2, 'tread');
-        box(c, STASH_SIDE + .04, .06, c.d - 1, STASH_SIDE / 2, STASH_LIP - .15, c.d / 2, 'accent');
-        box(c, STASH_SIDE, .08, c.d - 1, STASH_SIDE / 2, .04, c.d / 2, 'ink');
-        // Cyber-crate cage: mint posts, yellow rails (all >= 0.08 m so they ink cleanly).
-        const posts = nextInkId(), rails = nextInkId();
-        for (const u of [.05, STASH_SIDE - .05]) {
-          for (const v of [1.3, 2, 2.7]) box(c, .1, .76, .1, u, .44, v, 'rust', { ink: posts });
-          for (const y of [.18, .5]) box(c, .08, .08, c.d - 1.2, u, y, c.d / 2, 'trim', { ink: rails });
+        // Armored 8 m deposit ledge + visible cargo cage
+        box(c, STASH_SIDE, .14, D - 2.0, STASH_SIDE / 2, STASH_LIP - .07, D / 2, 'tread');
+        box(c, STASH_SIDE + .06, .08, D - 2.0, STASH_SIDE / 2, STASH_LIP - .18, D / 2, 'accent');
+        box(c, STASH_SIDE, .08, D - 2.0, STASH_SIDE / 2, .04, D / 2, 'ink');
+        const posts = nextInkId();
+        for (const u of [.08, STASH_SIDE - .08]) {
+          for (let v = 1.4; v <= D - 1.4; v += 1.3) box(c, .12, .84, .12, u, .45, v, 'rust', { ink: posts });
+          box(c, .1, .08, D - 2.2, u, .48, D / 2, 'trim', { ink: posts });
         }
-        // ISO-style corner castings and end frames.
-        for (const v of [.55, c.d - .55]) {
-          for (const u of [.09, STASH_SIDE - .09]) cbox(c, .18, .84, .18, u, .42, v, 'ink', .05);
-          box(c, STASH_SIDE, .09, .12, STASH_SIDE / 2, .76, v, 'hazard');
+        wingFacade(c, W - 1.35, .3, D - .3, 0, 3.2, -1);
+        wingFacade(c, W, .3, D - .3, 0, 3.2, 1);
+        // Full 6×8 m overhead hoist gantry frame (up to 6.8 m)
+        for (const v of [.75, D - .75]) {
+          col(c, .22, v, 0, 5.2, .42);
+          col(c, W - .68, v, 3.2, 5.2, .48);
+          portalBridge(c, .1, W - .1, v, 5.2, .85, .7, 'STASH BAY');
         }
-        sign(c, 'STASH / FIFO', STASH_SIDE / 2, .73, .475, .9, true);
-        sign(c, '24 MAX', c.w - .35, .2, -.035, .6);
-        // Low cargo-bay hood over the pickup slab: louvered side, mint light strip.
-        box(c, .7, .08, c.d - .4, c.w - .35, .39, c.d / 2, 'accent');
-        box(c, .04, .2, c.d - .8, c.w - .02, .2, c.d / 2, 'louver');
-        const arrows = glowDecal(['#3ee0b0', '#ffd624'], 3, 1.1);
-        for (const v of [.2, c.d - .2]) {
-          const m = new THREE.Mesh(new THREE.PlaneGeometry(1.7, .3), arrows); m.position.set(...L(c, 2.16, .012, v)); c.root.add(m);
-          m.rotation.x = -Math.PI / 2; m.castShadow = false; m.userData.noOutline = true; m.userData.ownedMaterial = false;
-        }
+        for (const u of [.22, W - .68]) cbox(c, .44, .44, D - 1.2, u, 5.45, D / 2, 'rust', .06);
+        const h = mover(c, 'hoist', { kind: 'stroke', axis: 'z', travel: 2.0, speed: 1.4 }, W / 2, 4.9, D / 2);
+        h.kit.add(chamferBox(W - 1.4, .32, .8, .06), { ...c.kinds.trim });
+        h.kit.add(new THREE.CylinderGeometry(.04, .04, 1.2, 8), { ...c.kinds.chrome, at: [0, -.75, 0] });
+        h.kit.add(new THREE.BoxGeometry(.9, .6, 1.1), { ...c.kinds.accent, at: [0, -1.65, 0] });
+        h.kit.add(new THREE.BoxGeometry(.94, .08, 1.14), { color: teal, glow: 1.8, at: [0, -1.96, 0] });
+        beacon(c, W - .68, 5.65, D / 2, 1.2, '#3affd0');
+        tunnelSignature(c, STASH_CENTER_RAIL, 1.2, stashTerrain);
         stashCargo(c);
         stashLeds(c);
       });

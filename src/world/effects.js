@@ -15,6 +15,31 @@ function dustMap() {
   dustTexture = new THREE.CanvasTexture(c); dustTexture.colorSpace = THREE.SRGBColorSpace; return dustTexture;
 }
 
+/** Sink the emptied prop while dust spreads from its footprint. */
+export function scrapCollapse(mesh) {
+  const root = new THREE.Group(); root.name = 'Scrap collapse';
+  mesh.parent.add(root); root.add(mesh);
+  const { x, y, z } = mesh.position;
+  const geometry = new THREE.BufferGeometry();
+  const points = new THREE.BufferAttribute(new Float32Array(7 * 3), 3).setUsage(THREE.DynamicDrawUsage);
+  geometry.setAttribute('position', points);
+  const dust = new THREE.Points(geometry, new THREE.PointsMaterial({ map: dustMap(), color: 0xe0bf96, size: 1, transparent: true, opacity: 0, depthWrite: false }));
+  dust.userData.ownedMaterial = true; dust.frustumCulled = false; root.add(dust);
+  let t = 0;
+  return { root, update(dt) {
+    t += dt;
+    const f = Math.min(1, t / .65), sink = Math.min(1, f * 1.35);
+    mesh.scale.setScalar(1 - sink); mesh.position.y = y - sink * .55;
+    for (let k = 0; k < points.count; k++) {
+      const a = k * 2.4, r = (.35 + f * 1.45) * (k % 2 ? .65 : 1);
+      points.setXYZ(k, x + Math.cos(a) * r, y + .12 + f * (.5 + k % 3 * .18), z + Math.sin(a) * r);
+    }
+    points.needsUpdate = true;
+    dust.material.size = .8 + f * 2.3; dust.material.opacity = Math.sin(Math.PI * f) * .9;
+    return f >= 1;
+  } };
+}
+
 /** One vertex-colored draw for paths, sparks and welded-node rings. */
 export function grindOverlay(graph) {
   const positions = [], colors = [], { nodes, edges } = graph;

@@ -1,6 +1,7 @@
 // Factory-wide counters + THPS-style goal list (kept as a shim until main.js is rewired to contracts).
 import { ITEMS } from '../config.js';
 import { stokeFactor } from './machines.js';
+import { SCRAP_SITES, SCRAP_SITE_ZONE } from '../world/map.js';
 
 export const RUSH_DURATION = 75, RUSH_JACKPOT = 150, RUSH_TOKENS_MAX = 3, RUSH_TOKEN_EVERY = 12;
 const idleRush = () => ({ active: false, timeLeft: 0, duration: RUSH_DURATION, shipped: 0, target: 10, bonusPaid: false });
@@ -47,6 +48,7 @@ export class Stats {
     this.gapsFound = 0;
     this.gapIds = [];
     this.crewSyncs = 0;
+    this.scrapSitesFound = []; // site keys (world/map.js scrapSiteKey) the player has ground scrap out of
     this.onEvent ??= null; // keep the game's listener across Reset Yard
   }
   /** `it` may be an item id; an Actor passed from older call sites counts as ore. */
@@ -60,6 +62,33 @@ export class Stats {
     if (typeof n === 'object') { actor = n; n = 1; }
     this.scavenged += n;
     this.onEvent?.('scavenge', it, n, actor);
+  }
+  /**
+   * The player ground scrap out of site `key` for the first time. Each site counts once, ever
+   * (refills don't re-count). Returns { key, zone, found, total, zoneFound, zoneTotal } or null.
+   */
+  findScrapSite(key) {
+    if (!Array.isArray(this.scrapSitesFound)) this.scrapSitesFound = [];
+    if (!SCRAP_SITE_ZONE.has(key) || this.scrapSitesFound.includes(key)) return null;
+    this.scrapSitesFound.push(key);
+    const zone = SCRAP_SITE_ZONE.get(key), f = this.scrapFound;
+    const info = {
+      key, zone, found: f.all, total: SCRAP_SITES.length,
+      zoneFound: f[zone] || 0, zoneTotal: SCRAP_SITES.filter((s) => s.zone === zone).length,
+    };
+    this.onEvent?.('scrapFound', info);
+    return info;
+  }
+  /** Derived from the found-set: { all, <zoneId>: n }. Only keys still on the map count. */
+  get scrapFound() {
+    const out = { all: 0 };
+    for (const key of this.scrapSitesFound || []) {
+      const zone = SCRAP_SITE_ZONE.get(key);
+      if (zone === undefined) continue;
+      out.all++;
+      if (zone) out[zone] = (out[zone] || 0) + 1;
+    }
+    return out;
   }
   trick(name, pieceType) {
     if (!name) return;
@@ -211,7 +240,7 @@ export class Stats {
       grindByType, grindPipe, stallByType, gateHits, cred,
       grindCells, ghostsRecorded, maxGhosts, bestMult,
       rushTokens, rushProgress, rushCompleted, ghostShipped, redlines, hotCircuits, bestCircuit,
-      gapsFound, gapIds, crewSyncs,
+      gapsFound, gapIds, crewSyncs, scrapSitesFound,
     } = this;
     return {
       mined, minedItems, scavenged, crafted, shipped, tricks, trickPieces,
@@ -219,11 +248,12 @@ export class Stats {
       grindCells, ghostsRecorded, maxGhosts, bestMult,
       rushTokens, rushProgress, rushCompleted, ghostShipped, redlines, hotCircuits, bestCircuit,
       gapsFound, gapIds: [...(gapIds || [])], crewSyncs,
+      scrapSitesFound: [...(scrapSitesFound || [])],
     };
   }
   load(d) {
     if (!d) return;
-    const { gapsCount: _gc, ...rest } = d; void _gc;
+    const { gapsCount: _gc, scrapFound: _sf, ...rest } = d; void _gc; void _sf; // getters: never assign
     Object.assign(this, rest);
     this.minedItems = { ...ZERO_ITEMS(), ...(d.minedItems || {}) };
     this.crafted = { ...ZERO_ITEMS(), ...(d.crafted || {}) };
@@ -248,6 +278,8 @@ export class Stats {
     this.gapsFound = num(d.gapsFound, 0);
     this.gapIds = Array.isArray(d.gapIds) ? [...d.gapIds] : [];
     this.crewSyncs = num(d.crewSyncs, 0);
+    // Older saves have no found-set: start empty (old 'scavenged' totals don't convert to sites).
+    this.scrapSitesFound = Array.isArray(d.scrapSitesFound) ? [...new Set(d.scrapSitesFound.filter((k) => typeof k === 'string'))] : [];
     this.rush = idleRush(); // a Rush in progress never survives a reload
   }
 }

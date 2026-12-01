@@ -7,8 +7,10 @@ import { Actor } from './actor.js';
 import { createSkater, applyPose, updateCargo, batchGhostModel, updateGhostModel, GHOST_PALETTE } from '../render/skaterModel.js';
 
 const DT = 1 / RECORD_HZ;
-const GHOST_NAMES = ['Beat', 'Gum', 'Tab', 'Mew', 'Yoyo', 'Combo', 'Cube', 'Soda', 'Rhyth', 'Boogie', 'Slate', 'Jazz', 'Garam', 'Piranha'];
+export const GHOST_NAMES = ['Beat', 'Gum', 'Tab', 'Mew', 'Yoyo', 'Combo', 'Cube', 'Soda', 'Rhyth', 'Boogie', 'Slate', 'Jazz', 'Garam', 'Piranha'];
 const PHASE_TIME = 0.4, TRAIL_N = 24;
+// Auto-close: once the skater has left the start ring behind, touching it again locks the loop (no need to stop).
+export const AUTO_CLOSE = { radius: LOOP_CLOSE_DIST + 0.5, arm: 9, minTime: 3, minPath: 16 };
 const finitePhase = value => Number.isFinite(Number(value)) ? Number(value) : 0;
 const wrap = (t, duration) => ((t % duration) + duration) % duration;
 const GHOST_INK = { paper: 0xded8c8, tint: 0.28, alpha: 0.62, pacerAlpha: 0.35, trailAlpha: 0.12 };
@@ -66,6 +68,7 @@ export class Recorder {
     this.rewindsLeft = REWIND.uses;
     this.checkpoints = [];
     this._lastCpT = -1;
+    this.armed = false; this.pathLen = 0; this._prev = { x: snap.x, z: snap.z };
     this.push(snap);
     if (opts.skaterState) this.checkpoint(opts.skaterState);
   }
@@ -87,6 +90,7 @@ export class Recorder {
     this.frames.length = cp.frameLen;
     this.events.length = cp.eventLen;
     this.t = cp.t; this.acc = 0; this._lastCpT = cp.t;
+    this.armed = false; this._prev = null; // re-arm after leaving the ring again
     this.checkpoints.length = k + 1;
     this.rewindsLeft--;
     return { state: cp.state, t: cp.t, rewindsLeft: this.rewindsLeft };
@@ -118,6 +122,22 @@ export class Recorder {
   get tooLong() { return this.t > MAX_RECORD_SECONDS; }
   distToStart(p) { return Math.hypot(p.x - this.startPos.x, p.z - this.startPos.z); }
   canClose(p) { return this.t > 2 && this.distToStart(p) < LOOP_CLOSE_DIST; }
+
+  /** Per-frame: arm once the skater is clear of the ring, then report the instant the ring is touched (swept, so full speed never skips it). */
+  checkAutoClose(p) {
+    if (!this.active || !p) return false;
+    const prev = this._prev ?? { x: p.x, z: p.z }, s = this.startPos;
+    if (this._prev) this.pathLen += Math.hypot(p.x - prev.x, p.z - prev.z);
+    this._prev = { x: p.x, z: p.z };
+    const d = this.distToStart(p);
+    if (!this.armed) { if (d > AUTO_CLOSE.arm) this.armed = true; return false; }
+    if (this.t < AUTO_CLOSE.minTime || this.pathLen < AUTO_CLOSE.minPath) return false;
+    // closest approach of the segment prev→p to the ring centre
+    const vx = p.x - prev.x, vz = p.z - prev.z, len2 = vx * vx + vz * vz;
+    let u = len2 > 1e-9 ? ((s.x - prev.x) * vx + (s.z - prev.z) * vz) / len2 : 0;
+    u = Math.max(0, Math.min(1, u));
+    return Math.hypot(prev.x + vx * u - s.x, prev.z + vz * u - s.z) < AUTO_CLOSE.radius;
+  }
 
   /** Finish: blend the tail into the head so the loop is seamless. */
   finish() {
@@ -366,8 +386,8 @@ export class Ghost {
     this.mat.uniforms.opacity.value = this.pacerMode ? GHOST_INK.pacerAlpha : GHOST_INK.alpha;
     const P = this.model;
     P.root.position.set(s.x, s.y, s.z); P.root.rotation.y = s.yaw;
-    applyPose(P, s.pose, s.p1, s.p2, s.boardYaw, now + this.id, dt);
-    updateCargo(P, this.actor.bag, now + this.id, this.cargoMat); updateGhostModel(P);
+    applyPose(P, s.pose, s.p1, s.p2, s.boardYaw, this.runTime + this.id, dt);
+    updateCargo(P, this.actor.bag, this.runTime + this.id, this.cargoMat); updateGhostModel(P);
     this.updateTrail(s); this.last = s;
   }
 

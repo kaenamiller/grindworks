@@ -8,10 +8,13 @@ import { LANDMARK_PIECES } from './landmarks.js';
 const path = (pts, kind = 'ledge') => ({ pts, kind });
 const inBox = (u, v, w, d, inset = 0.1) => u > inset && u < w - inset && v > inset && v < d - inset;
 const dockH = v => Math.min(1.2, Math.max(0, v / CELL * 1.2));
-const stairH = v => Math.min(1.6, Math.ceil(Math.max(0, v) / (CELL / 4)) * 0.1);
+// Collision follows the nose line of the 0.1 m treads (a continuous 0.2 pitch, never above a tread) so the
+// stair set rolls like a ramp: no 0.1 m risers to snag on, and no step pops that read as ramp launches.
+const stairH = v => Math.min(1.6, Math.max(0, v) * 0.2);
 
-// Sun-bleached street plaza palette: clean enamel canvas + bold graphic pops.
-const INK = '#1b1230';
+// Direction G street-port palette: matte architectural white, warm-cream concrete, charcoal-navy
+// structure and restrained safety coral / industrial amber / harbour cyan accents.
+const INK = '#1b2038';
 const paint = (color, o = {}) => toon(color, { roughness: 0.4, metalness: 0.2, wear: 0, grime: 0.05, ...o });
 
 const texCache = new Map();
@@ -44,9 +47,9 @@ const plate = (text, bg, fg) => canvasTex(`plate:${text}:${bg}:${fg}`, 256, 64, 
 
 // Kit palette (sRGB hex) — packed per vertex onto the shared kit cel material.
 const C = {
-  white: '#f4f1ea', cream: '#e2ddd2', slate: '#7f8fb0', slateD: '#5a6a90', ink: INK, chrome: '#e6ecf5',
-  cyan: '#18d8ff', yellow: '#ffd624', coral: '#ff3b7f', lime: '#a6f226', cobalt: '#2e6bff', tangerine: '#ff7a1a',
-  mint: '#3ee0b0', teal: '#14c2c8', tealD: '#0c95a6', coralD: '#d92a68', cobaltD: '#1f4fd0',
+  white: '#f2f1ec', cream: '#efe2c8', slate: '#7488ad', slateD: '#4a5878', ink: INK, chrome: '#dce7f2',
+  cyan: '#24c8f0', yellow: '#f2b430', coral: '#f06438', lime: '#8fbf4a', cobalt: '#34529a', tangerine: '#f58a3a',
+  mint: '#2fbfa5', teal: '#2fb5c4', tealD: '#1f8a9c', coralD: '#c84a2c', cobaltD: '#252d40', grey: '#d8d4ca',
 };
 /** Merge a kit into the prop group (one draw, batched further with every static kit part). */
 function kitDone(g, K) { const m = K.mesh(); if (m) g.add(m); return m; }
@@ -72,15 +75,15 @@ function bollard(K, x, z, h = .9) {
 
 const M = {
   concrete: material('concrete', { seed: 3 }),
-  white: paint('#f4f1ea'), cream: paint('#e2ddd2'), slate: paint('#7f8fb0'), slateD: paint('#5a6a90'), ink: paint(INK),
-  cyan: paint('#18d8ff'), yellow: paint('#ffd624'), coral: paint('#ff3b7f'), lime: paint('#a6f226'),
-  cobalt: paint('#2e6bff'), tangerine: paint('#ff7a1a'), violet: paint('#8a4bff'), mint: paint('#3ee0b0'),
-  teal: paint('#14c2c8'), tealD: paint('#0c95a6'), coralD: paint('#d92a68'), cobaltD: paint('#1f4fd0'),
-  coping: toon(0xe6ecf5, { roughness: 0.22, metalness: 0.86, wear: 0.05, grime: 0.04 }),
-  hazard: toon(0xffffff, { map: stripes('#ffd624', INK), roughness: 0.5, wear: 0, grime: 0 }),
-  barrier: toon(0xffffff, { map: stripes('#ff3b7f', '#f4f1ea'), roughness: 0.5, wear: 0, grime: 0 }),
-  glow: toon('#18d8ff', { emissive: '#18d8ff', emissiveIntensity: 0.85, wear: 0, grime: 0 }),
-  rubber: toon(0x2a2148, { roughness: 0.92, metalness: 0.05, wear: 0.1 }),
+  white: paint(C.white), cream: paint(C.cream), slate: paint(C.slate), slateD: paint(C.slateD), ink: paint(INK),
+  cyan: paint(C.cyan), yellow: paint(C.yellow), coral: paint(C.coral), lime: paint(C.lime),
+  cobalt: paint(C.cobalt), tangerine: paint(C.tangerine), violet: paint('#6a72d8'), mint: paint(C.mint),
+  teal: paint(C.teal), tealD: paint(C.tealD), coralD: paint(C.coralD), cobaltD: paint(C.cobaltD),
+  coping: toon(0xdce7f2, { roughness: 0.22, metalness: 0.86, wear: 0.05, grime: 0.04 }),
+  hazard: toon(0xffffff, { map: stripes(C.yellow, INK), roughness: 0.5, wear: 0, grime: 0 }),
+  barrier: toon(0xffffff, { map: stripes(C.coral, C.white), roughness: 0.5, wear: 0, grime: 0 }),
+  glow: toon(C.cyan, { emissive: '#28d8ff', emissiveIntensity: 0.85, wear: 0, grime: 0 }),
+  rubber: toon(0x2a3040, { roughness: 0.92, metalness: 0.05, wear: 0.1 }),
   ply: material('plywood', { graffiti: false }),
 };
 
@@ -134,10 +137,10 @@ const BASE_PROPS = {
       K.add(chamferBox(.22, .5, .38, .05), { color: C.cream, at: [f + .11, 2.1, -.42] });
       K.box(.03, .2, .26, f + .23, 2.15, -.42, { color: C.cream, trim: 'louver', scale: .5 });
       kitDone(g, K);
-      decal(g, plate('C-12', '#2e6bff', '#f4f1ea'), 1.1, 0.28, 0, 3.4, f + .012, 0);
+      decal(g, plate('C-12', C.cobaltD, C.white), 1.1, 0.28, 0, 3.4, f + .012, 0);
       decal(g, poster(2), 0.9, 1.12, 0, 2.2, -f - .012, Math.PI);
       decal(g, poster(4), 0.9, 1.12, f + .012, 3.3, 0.1, Math.PI / 2);
-      decal(g, stencilDecal('PLAZA 7', '#ffd624', '#ff3b7f'), 1.1, 0.28, -f - .012, 4.3, 0, -Math.PI / 2);
+      decal(g, stencilDecal('PLAZA 7', C.yellow, C.coral), 1.1, 0.28, -f - .012, 4.3, 0, -Math.PI / 2);
       return g;
     },
   },
@@ -175,14 +178,14 @@ const BASE_PROPS = {
       kitDone(g, K);
       pallet(g, 0.55, 0.08, 2.35, 0.3);
       decal(g, poster(1), 1.3, 1.6, CELL + .01, 1.05, 0.6, Math.PI / 2);
-      decal(g, stencilDecal('GW-07 CARGO', '#f4f1ea', '#ff3b7f'), 2.6, 0.65, CELL + .01, 0.85, -2.6, Math.PI / 2);
-      decal(g, stencilDecal('GW-07 CARGO', '#f4f1ea', '#ffd624'), 2.6, 0.65, -CELL - .01, 0.85, 1.2, -Math.PI / 2);
-      decal(g, graffitiTag('GRINDWORKS', { color: '#ffd624', seed: 4 }), 2.2, 0.9, 0, 1.7, L / 2 - 0.08, 0);
+      decal(g, stencilDecal('GW-07 CARGO', C.white, C.coral), 2.6, 0.65, CELL + .01, 0.85, -2.6, Math.PI / 2);
+      decal(g, stencilDecal('GW-07 CARGO', C.white, C.yellow), 2.6, 0.65, -CELL - .01, 0.85, 1.2, -Math.PI / 2);
+      decal(g, graffitiTag('GRINDWORKS', { color: C.yellow, seed: 4 }), 2.2, 0.9, 0, 1.7, L / 2 - 0.08, 0);
       return g;
     },
   },
   boiler: {
-    name: 'Derelict Boiler', fw: 3, fd: 3, category: 'skate', static: true, yields: 'scrap',
+    name: 'Derelict Boiler', fw: 3, fd: 3, category: 'skate', static: true, yields: 'scrap', scrapCapacity: 5,
     height: (u, v) => Math.hypot(u - 1.5 * CELL, v - 1.5 * CELL) < 1.35 ? 2.5 : 0,
     grind: [path([[0.35, 0, 1.05], [0.35, 3 * CELL, 1.05]], 'pipe'), path([[3 * CELL - 0.35, 0, 0.85], [3 * CELL - 0.35, 3 * CELL, 0.85]], 'pipe')],
     build() {
@@ -214,7 +217,7 @@ const BASE_PROPS = {
       }
       kdrum(K, 1.7, 0.36, 1.4, 1); kdrum(K, 2.05, 0.36, 0.7, 2); kcone(K, -1.8, 1.6);
       kitDone(g, K);
-      decal(g, plate('HV-03', '#ffd624', INK), 1.0, 0.25, 0, 2.1, 1.43, 0);
+      decal(g, plate('HV-03', C.yellow, INK), 1.0, 0.25, 0, 2.1, 1.43, 0);
       return g;
     },
   },
@@ -240,7 +243,7 @@ const BASE_PROPS = {
       pallet(g, -2.4, 0.08, -1.4, 0.2);
       // Dock canopy on two posts over the back third, with an LED strip; bollards at the apron.
       const K = new Kit();
-      for (const x of [-2 * CELL + .2, 2 * CELL - .2]) K.add(chamferBox(.22, 4.2, .22, .06), { color: C.cobalt, at: [x, 3.3, 1.5 * CELL - .2] });
+      for (const x of [-2 * CELL + .2, 2 * CELL - .2]) K.add(chamferBox(.22, 4.2, .22, .06), { color: C.cobaltD, at: [x, 3.3, 1.5 * CELL - .2] });
       K.add(chamferBox(4 * CELL + .3, .22, 1.9, .1), { color: C.white, at: [0, 5.45, 1.5 * CELL - .75] });
       K.box(4 * CELL + .32, .14, 1.92, 0, 5.3, 1.5 * CELL - .75, { color: C.coral });
       K.box(4 * CELL - .2, .06, 1.6, 0, 5.24, 1.5 * CELL - .75, { color: C.cream, trim: 'ribs', scale: .5 });
@@ -264,8 +267,8 @@ const BASE_PROPS = {
       }
       for (const x of [-CELL + 0.25, CELL - 0.25]) {
         for (const v of [0.2, 4, 7.8]) {
-          const y = stairH(v);
-          add(g, new THREE.CylinderGeometry(0.04, 0.04, 0.72, 8), M.cobalt, x, y + 0.36, v - 2 * CELL);
+          const y = Math.min(1.6, Math.ceil(v / (CELL / 4)) * 0.1);   // visual tread top (posts stand on the treads)
+          add(g, new THREE.CylinderGeometry(0.04, 0.04, 0.72, 8), M.cobaltD, x, y + 0.36, v - 2 * CELL);
         }
         const A = new THREE.Vector3(x, 0.7, -2 * CELL);
         const B = new THREE.Vector3(x, 2.3, 2 * CELL);
@@ -281,7 +284,7 @@ const BASE_PROPS = {
     },
   },
   scrapPile: {
-    name: 'Scrap Heap', fw: 2, fd: 2, category: 'skate', static: true, yields: 'scrap',
+    name: 'Scrap Heap', fw: 2, fd: 2, category: 'skate', static: true, yields: 'scrap', scrapCapacity: 3,
     height: (u, v) => inBox(u, v, 2 * CELL, 2 * CELL, 0.4) ? 0.45 : 0,
     grind: [path([[0.05, CELL, 0.8], [2 * CELL - 0.05, CELL, 0.8]], 'rail')],
     build() {
@@ -306,7 +309,7 @@ const BASE_PROPS = {
     height: (u, v) => inBox(u, v, CELL, 2 * CELL, 0.15) ? 1.1 : 0,
     grind: [0.15, CELL - 0.15].map(u => path([[u, 0.15, 1.1], [u, 2 * CELL - 0.15, 1.1]])),
     build() {
-      // Cobalt street bin with a white racing stripe and slate lid.
+      // Harbour-blue street bin with a white racing stripe and slate lid.
       const g = new THREE.Group(), K = new Kit();
       K.add(chamferBox(CELL - 0.3, 1, 2 * CELL - 0.3, .1), { color: C.cobalt, trim: 'ribs', scale: .5, at: [0, 0.6, 0] });
       for (const x of [-CELL / 2 + 0.13, CELL / 2 - 0.13]) K.box(0.05, 0.14, 2 * CELL - 0.4, x, 0.86, 0, { color: C.white });
@@ -316,7 +319,7 @@ const BASE_PROPS = {
       for (const z of [-.8, .8]) K.box(CELL - 0.26, .16, .3, 0, .3, z, { color: C.ink });
       for (const z of [-1.5, 1.5]) for (const x of [-.3, .3]) K.add(new THREE.CylinderGeometry(0.14, 0.14, 0.12, 12), { color: C.ink, at: [x, 0.14, z], rot: [0, 0, Math.PI / 2] });
       kitDone(g, K);
-      decal(g, graffitiTag('EAT', { color: '#ffd624', seed: 7 }), 1.1, 0.5, CELL / 2 - 0.14, 0.55, 0, Math.PI / 2);
+      decal(g, graffitiTag('EAT', { color: C.yellow, seed: 7 }), 1.1, 0.5, CELL / 2 - 0.14, 0.55, 0, Math.PI / 2);
       return g;
     },
   },
@@ -330,7 +333,7 @@ const BASE_PROPS = {
       for (let k = 0; k < 7; k++) {
         const o = { at: [Math.sin(k * 5) * 0.85, 0.2 + (k === 0 ? 0.25 : 0), Math.cos(k * 5) * 0.85], rot: [0, k * 1.3, 0] };
         if (k % 3 === 1) K.add(chamferBox(0.8, 0.35 + k % 3 * 0.12, 0.8, .08), { ...o, color: C.coral, trim: 'hazard', scale: .5 });
-        else K.add(chamferBox(0.8, 0.35 + k % 3 * 0.12, 0.8, .1), { ...o, color: k % 2 ? '#cfd3dc' : C.cream, trim: 'tiles', scale: 1 });
+        else K.add(chamferBox(0.8, 0.35 + k % 3 * 0.12, 0.8, .1), { ...o, color: k % 2 ? C.grey : C.cream, trim: 'tiles', scale: 1 });
       }
       K.add(new THREE.CylinderGeometry(0.06, 0.06, 2.7, 8), { color: C.slateD, at: [0, 0.5, 0], rot: [Math.PI / 2, 0, 0] });
       K.add(new THREE.CylinderGeometry(0.05, 0.05, 1.8, 8), { color: C.coral, at: [0.4, 0.35, 0.2], rot: [0.4, 0.6, 0] });

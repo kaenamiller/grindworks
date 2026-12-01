@@ -6,6 +6,8 @@ import { buildEnvironment, applyRenderSettings } from './render/environment.js';
 import { createPostPipeline } from './render/postprocess.js';
 import { createSkater, applyPose, updateCargo } from './render/skaterModel.js';
 import { FX } from './render/fx.js';
+import { GuideFx } from './render/guideFx.js';
+import { createGuideState, resolveGuide } from './game/guide.js';
 import { World } from './world/world.js';
 import { MAP } from './world/map.js';
 import { Actor } from './game/actor.js';
@@ -19,11 +21,15 @@ import { Tutorial, attachTutorial } from './game/tutorial.js';
 import { FLAG } from './game/frame.js';
 import { Input } from './input.js';
 import { HUD } from './ui/hud.js';
+import { Minimap } from './ui/minimap.js';
 import { BuildController } from './ui/build.js';
 import { Sfx } from './audio.js';
 import { Bgm } from './bgm.js';
 
 const SAVE_KEY = 'grindworks-save-v2';
+// Pad LB while recording: release under TAP fires rewind; hold CANCEL seconds cancels the take.
+const REC_LB_TAP = 0.25;
+const REC_LB_CANCEL = 1;
 
 class Game {
   constructor() {
@@ -36,6 +42,14 @@ class Game {
     this.renderer.toneMapping = THREE.NeutralToneMapping;
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     document.getElementById('app').appendChild(this.renderer.domElement);
+    this.renderer.domElement.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault();
+      console.warn('[GW] WebGL context lost — waiting for restore');
+    });
+    this.renderer.domElement.addEventListener('webglcontextrestored', () => {
+      console.warn('[GW] WebGL context restored');
+      this.resize();
+    });
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 2000);
@@ -57,6 +71,11 @@ class Game {
     this.stats = new Stats();
     this.fx = new FX(this.scene);
     this.world = new World(this.scene);
+    this.minimap = new Minimap(this.world);
+    // next-stop guidance: resolver state (4 Hz), in-world highlight, HUD tags (hud.updateGuide)
+    this.guideState = createGuideState();
+    this.guideFx = new GuideFx(this.scene);
+    this._guideT = 0;
     // machines report finished crafts through the fx sink; tap it for positional audio
     this.craftSink = new Proxy(this.fx, { get: (fx, k) => k === 'craftBurst' ? (p) => { fx.craftBurst(p); this.sfx.craft(p.machine?.kind, p.mesh?.position ?? { x: p.cx, y: 1, z: p.cz }); } : (typeof fx[k] === 'function' ? fx[k].bind(fx) : fx[k]) });
     this.world.onZoneUnlocked = (id) => {
@@ -86,6 +105,8 @@ class Game {
     this.started = false;
     this.paused = false;
     this.time = 0;
+    this._recLbT0 = 0;
+    this._recLbFill = 0;
 
     // record start marker
     this.ring = new THREE.Group();
@@ -99,6 +120,10 @@ class Game {
 
     this.stats.onEvent = (type, it, n, actor) => {
       if (type === 'ship' && !actor.isGhost) this.sfx.ship();
+      if (type === 'scrapFound') {
+        const scav = it.zone === 'dock' && this.progression?.active?.(this.stats).find((c) => c.id === 'scavenger' && !c.complete);
+        this.hud.toast(scav ? `SCRAP PILE FOUND ${scav.parts[0].have}/${scav.parts[0].need}` : `SCRAP PILE FOUND ${it.found}/${it.total}`, 'info');
+      }
       if (type === 'craft') { /* soft tick handled by fx */ }
       if (type === 'cred' && it > 0 && !n?.isGhost) this.sfx.cred?.(it); // ('cred', amount, actor)
       if (type === 'bounty') {
@@ -200,30 +225,36 @@ class Game {
     this.mode = m;
     if (m === 'build') this.build.enter(this.skater.pos);
     else this.build.exit();
-    this.hud.setMode(m, this.input.lastDevice);
+    this.hud.setMode(m, this.hud.device || this.input.lastDevice);
     this.env.setBuildView?.(m === 'build');
     this.refreshGhostConflicts();
     this.world.setGrindOverlay?.(m === 'build');
     this.sfx.click();
   }
 
-  toggleRecord() {
+  toggleRecord(auto = false) {
     const r = this.recorder;
     if (!r.active) {
       r.start(this.skater.snapshot(), { heading: this.skater.heading, skaterState: this.skater.captureState() });
-      this.ring.position.set(this.skater.pos.x, this.world.heightAt(this.skater.pos.x, this.skater.pos.z) + 0.05, this.skater.pos.z);
+      this.ring.position.set(this.skater.pos.x, this.world.heightAt(this.skater.pos.x, this.skater.pos.z, this.skater.pos.y) + 0.05, this.skater.pos.z);
       this.ring.visible = true;
       this.sfx.rec();
       this.hud.toast('REC — skate your line, then come back to the ring · Z rewind · T retry', 'info');
       return;
     }
-    if (!r.canClose(this.skater.pos)) {
+    if (!auto && !r.canClose(this.skater.pos)) {
       this.hud.toast(r.t < 2 ? 'Loop too short — skate a real line!' : 'Get back to the pink ring to close the loop (C cancels)', 'warn');
       return;
     }
     const retakeId = r.retakeId;
     const data = r.finish();
     this.ring.visible = false;
+    if (auto) {
+      const sp = this.skater.pos;
+      this.fx.sparks(sp.x, sp.y + 1, sp.z, 0xff4fa3, 24, 7);
+      this.fx.pop?.(sp.x, sp.y + 2.4, sp.z, 'LOOP LOCKED!', '#3ae8b0', true);
+      this.hud.loopLocked?.(retakeId != null ? 'RETAKE CAPTURED' : `${data.duration.toFixed(1)}s loop`);
+    }
     const old = retakeId != null ? this.ghosts.find((x) => x.id === retakeId) : null;
     if (old) { this.openRetakeModal(old, data); return; }
     const g = new Ghost(this.scene, data);
@@ -232,6 +263,7 @@ class Game {
     this.stats.ghostsRecorded++;
     this.sfx.goal();
     this.hud.toast(`${g.name} joined the crew — ${data.duration.toFixed(1)}s loop`);
+    this.hud.ghostMgrDirty?.();
     if (res.nowBroken) this.hud.toast(`${g.name}'s line clips something — check it in build mode`, 'warn');
     this.onGhostsChanged();
   }
@@ -272,6 +304,37 @@ class Game {
     this.hud.vhsRewind?.();
     this.sfx.tone(620, 0.14, 'sawtooth', 0.08, -320);
     this.hud.toast('⏪ REWIND · ' + res.rewindsLeft + ' left', 'info');
+  }
+
+  /**
+   * Pad LB while recording: tap (release < REC_LB_TAP) rewinds 1.5s; hold REC_LB_CANCEL
+   * cancels the take. Rewind fires on release so a cancel-hold never also rewinds.
+   * LB+RB (dismount) does not start or complete a cancel hold. Keyboard Z still rewinds on press.
+   */
+  _pollRecordLb(input) {
+    const rec = this.recorder.active;
+    const lb = !!input.padButtons[4];
+    const rb = !!input.padButtons[5];
+    const now = performance.now();
+    if (rec && lb && !rb) {
+      if (!this._recLbT0) this._recLbT0 = now;
+      const held = (now - this._recLbT0) / 1000;
+      this._recLbFill = Math.min(1, held / REC_LB_CANCEL);
+      if (held >= REC_LB_CANCEL) {
+        this._recLbT0 = 0;
+        this._recLbFill = 0;
+        this.cancelRecord();
+      }
+    } else {
+      if (rec && this._recLbT0 && !rb) {
+        const held = (now - this._recLbT0) / 1000;
+        if (held < REC_LB_TAP) this.rewindRecord();
+      }
+      this._recLbT0 = 0;
+      this._recLbFill = 0;
+    }
+    const padLbPress = lb && !input.prevPadButtons[4];
+    if (rec && input.pressed('rewind') && !padLbPress) this.rewindRecord();
   }
 
   // ---------------- retake / cloning ----------------
@@ -415,20 +478,21 @@ class Game {
       if (input.padButtons.some((b) => b)) this.start();
       this.attractCam(dt);
       this.env.update?.(dt);
-      this.composer.render();
+      this.renderScene();
       return;
     }
     if (this._pendingRetake) {
       // gameplay is frozen while the player picks a take
       if (input.pressed('ollie')) this.resolveRetake(true);
       else if (input.pressed('menu') || input.pressed('grab') || input.pressed('cancel')) this.resolveRetake(false);
-      this.composer.render();
+      this.renderScene();
       return;
     }
-    if (input.pressed('menu') && !this.hud.shopOpen && !this.hud.bookOpen) this.toggleMenu(); // Esc closes overlays first
-    if (this.paused) { this.composer.render(); return; }
+    if (input.pressed('menu') && !this.hud.shopOpen && !this.hud.bookOpen && !this.hud.ghostMgrOpen) this.toggleMenu(); // Esc closes overlays first
+    if (this.paused) { this.renderScene(); return; }
 
-    const overlay = this.hud.shopOpen || this.hud.bookOpen;
+    const overlay = this.hud.shopOpen || this.hud.bookOpen || this.hud.ghostMgrOpen;
+    if (overlay || this.mode !== 'skate') { this._recLbT0 = 0; this._recLbFill = 0; }
     if (!overlay && input.pressed('mode')) this.setMode(this.mode === 'skate' ? 'build' : 'skate');
 
     if (!overlay && this.mode === 'skate') {
@@ -438,12 +502,13 @@ class Game {
         if (this.recorder.active) this.retryRecord();
         else this.skater.respawn();
       }
-      if (this.recorder.active && input.pressed('rewind')) this.rewindRecord();
+      this._pollRecordLb(input);
       if (input.pressed('rush')) this.triggerFreightRush();
-      this.skater.update(dt, input);
+      this.skater.update(dt, input, this.camYaw);
       if (this.recorder.active) {
         this.recorder.update(dt, this.skater.snapshot(), this.skater.captureState());
         if (this.recorder.tooLong) { this.cancelRecord(); this.hud.toast('Loop too long (max 2 min)', 'warn'); }
+        else if (this.recorder.checkAutoClose(this.skater.pos)) this.toggleRecord(true);
       }
       const snap = this.skater.snapshot();
       const wasInside = this.actor.inside;
@@ -500,7 +565,7 @@ class Game {
     this.sfx.updateAmbience(dt, this.camera.position);
     this.env.setListener?.(this.camera.position);
     this.sfx.updateWorld(this.world, this.skater.pos, this.camYaw, dt);
-    this.bgm.setMuffled?.(this.hud.bookOpen || this.hud.shopOpen);
+    this.bgm.setMuffled?.(this.hud.bookOpen || this.hud.shopOpen || this.hud.ghostMgrOpen);
     if (this.mode === 'skate') {
       this.sfx.updateSkate?.({
         mode: sk.mode,
@@ -520,20 +585,74 @@ class Game {
 
     this.updateCamera(dt);
     this.updateGoals(dt);
-    this.hud.update({ skater: sk, stats: this.stats, actor: this.actor, recorder: this.recorder, mode: this.mode, dt, device: input.lastDevice });
-    this.hud.hints(this.mode, input.lastDevice, {
-      recording: this.recorder.active,
-      rushTokens: this.stats.rushTokens || 0,
-      snapMode: this.build.effectiveSnapMode?.() ?? 'smart',
-      snapDeg: this.build.snapAngleDeg?.() ?? 0,
-    });
-    if (this.mode === 'build') this.hud.ghostPanel(this.ghosts, this.ghostHandlers());
-    if (input.lastDevice !== this._lastDev) { this._lastDev = input.lastDevice; this.hud.setMode(this.mode, input.lastDevice); }
+    this._guideT -= dt;
+    if (this._guideT <= 0) {
+      this._guideT = 0.25;
+      try { resolveGuide(this, this.guideState); } catch (err) { console.error('[GW guide] resolve failed', err); this.guideState.mode = 'off'; }
+    }
+    this.guideFx.update(dt, this.guideState, this);
+    try {
+      this.hud.syncDevice?.(input.lastDevice); // HUD owns the unified KB/M vs pad device (mouse also flips it)
+      const device = this.hud.device || input.lastDevice;
+      this.hud.update({ skater: sk, stats: this.stats, actor: this.actor, recorder: this.recorder, mode: this.mode, dt, device, recCancelHold: this._recLbFill || 0 });
+      this.hud.updateGuide(this.guideState, this, dt);
+      this.hud.hints(this.mode, device, {
+        recording: this.recorder.active,
+        recCancelHold: this._recLbFill || 0,
+        rushTokens: this.stats.rushTokens || 0,
+        snapMode: this.build.effectiveSnapMode?.() ?? 'smart',
+        snapDeg: this.build.snapAngleDeg?.() ?? 0,
+      });
+      if (this.mode === 'build') this.hud.ghostPanel(this.ghosts, this.ghostHandlers());
+      this.hud.ghostMgrTick?.(this.ghosts, this.ghostHandlers());
+      if (device !== this._lastDev) { this._lastDev = device; this.hud.setMode(this.mode, device); }
+    } catch (hudErr) {
+      this._hudErrors = (this._hudErrors ?? 0) + 1;
+      if (this._hudErrors <= 3 || this._hudErrors % 120 === 0) console.error('[GW hud] update failed (3D render kept alive):', hudErr);
+    }
 
     this.autosaveT = (this.autosaveT ?? 0) + dt;
     if (this.autosaveT > 15 || (this.saveAt && this.time > this.saveAt)) { this.save(); this.autosaveT = 0; this.saveAt = 0; }
 
-    this.composer.render();
+    const t0 = performance.now();
+    this.renderScene();
+    const renderMs = performance.now() - t0;
+    const gapMs = this._lastFrameT ? t0 - this._lastFrameT : 0;
+    this._lastFrameT = t0 + renderMs;
+    if (renderMs > 120 || gapMs > 250) {
+      console.warn(`[GW stall] gap=${gapMs.toFixed(0)}ms render=${renderMs.toFixed(0)}ms mode=${this.mode}`);
+    }
+  }
+
+  // WebGLAnimation requests its next frame before calling us. Keep render failures inside
+  // this frame; otherwise the HUD continues ticking while the canvas retains its last image.
+  renderScene() {
+    this.minimap.setActive(this.started && !this.paused && !this._pendingRetake && this.mode === 'skate'
+      && !this.hud.shopOpen && !this.hud.bookOpen && !this.hud.ghostMgrOpen);
+    this.minimap.update(this.camera, this.skater.pos, this.skater.heading);
+    try {
+      this.composer.render();
+    } catch (error) {
+      this._renderErrors = (this._renderErrors ?? 0) + 1;
+      if (this._renderErrors <= 3 || this._renderErrors % 120 === 0) console.error('[GW render] scene failed; retrying without transient FX', error);
+      const sprites = this.fx?.pops.map((p) => p.s) ?? [];
+      const points = this.fx?.points;
+      const previous = sprites.map((s) => s.visible);
+      const pointsVisible = points?.visible;
+      try {
+        for (const s of sprites) s.visible = false;
+        if (points) points.visible = false;
+        this.renderer.setRenderTarget(null);
+        this.renderer.clear();
+        this.renderer.render(this.scene, this.camera);
+      } catch (fallbackError) {
+        if (this._renderErrors <= 3 || this._renderErrors % 120 === 0) console.error('[GW render] direct scene retry failed', fallbackError);
+      } finally {
+        sprites.forEach((s, i) => { s.visible = previous[i]; });
+        if (points) points.visible = pointsVisible;
+        this.renderer.setRenderTarget(null);
+      }
+    }
   }
 
   ghostHandlers() {
@@ -541,6 +660,10 @@ class Game {
       del: (id) => this.deleteGhost(id),
       focus: (id) => this.focusGhost(id),
       retake: (id) => this.startRetake(id),
+      rename: (id, name) => this.renameGhost(id, name),
+      toggle: (id) => this.toggleGhostEnabled(id),
+      teleport: (id) => this.teleportToGhost(id),
+      record: () => this.recordNewGhost(),
       clone: (id) => this.cloneCrewGhost(id),
       cloneInfo: (g) => {
         const max = this.maxClonesPerGhost ?? 0;
@@ -550,18 +673,59 @@ class Game {
     };
   }
 
+  // ---------------- ghost manager actions ----------------
+  renameGhost(id, name) {
+    const g = this.ghosts.find((x) => x.id === id);
+    const clean = String(name ?? '').replace(/[<>&"]/g, '').trim().slice(0, 18);
+    if (!g || !clean) return false;
+    g.name = clean; this.onGhostsChanged();
+    return true;
+  }
+
+  toggleGhostEnabled(id) {
+    const g = this.ghosts.find((x) => x.id === id);
+    if (!g) return;
+    g.enabled = g.enabled === false;
+    this.onGhostsChanged();
+    this.hud.toast(`${g.name} ${g.enabled ? 'back on the line' : 'paused'}`, 'info');
+  }
+
+  /** Skate: warp the skater onto the ghost's start ring. Build: fly the camera there. */
+  teleportToGhost(id) {
+    const g = this.ghosts.find((x) => x.id === id);
+    if (!g?.frames?.length) return;
+    if (this.mode === 'build' || this.recorder.active) { this.focusGhost(id); this.hud.toast(`${g.name}'s start ring`, 'info'); return; }
+    const sp = g.startPoint();
+    this.skater.retryAt(sp.x, sp.z, sp.yaw);
+    this.camYaw = sp.yaw;
+    this.sfx.click?.();
+    this.hud.toast(`Teleported to ${g.name}'s start ring`, 'info');
+  }
+
+  recordNewGhost() {
+    if (this.recorder.active) { this.hud.toast('Already recording — skate back through the ring', 'warn'); return; }
+    if (this.mode !== 'skate') this.setMode('skate');
+    this.toggleRecord();
+  }
+
   focusGhost(id) {
     const g = this.ghosts.find((x) => x.id === id);
-    if (g) this.build.target.set(g.model.root.position.x, 0, g.model.root.position.z);
+    if (g) { const sp = g.startPoint?.() ?? g.model.root.position; this.build.target.set(sp.x, 0, sp.z); }
   }
 
   updateCamera(dt) {
     const sk = this.skater;
-    // skate chase cam
-    const followRate = sk.mode === 'air' ? (sk.vert ? 0.4 : 1.6) : sk.mode === 'grind' ? 4 : 3.2;
+    // skate chase cam (in Caveman run mode, hold camera steady like a 3D platformer when running sideways/back)
     let d = sk.heading - this.camYaw;
     d = Math.atan2(Math.sin(d), Math.cos(d));
-    if (sk.speed > 0.5 || sk.mode !== 'ground') this.camYaw += d * Math.min(1, dt * followRate);
+    if (sk.walking) {
+      const rs = this.input?.rightStick?.();
+      if (rs && Math.abs(rs.x) > 0.15) this.camYaw -= rs.x * 2.4 * dt;
+      else if (sk.speed > 1.0 && Math.cos(d) > 0.25) this.camYaw += d * Math.min(1, dt * 0.75);
+    } else {
+      const followRate = sk.mode === 'air' ? (sk.vert ? 0.4 : 1.6) : sk.mode === 'grind' ? 4 : 3.2;
+      if (sk.speed > 0.5 || sk.mode !== 'ground') this.camYaw += d * Math.min(1, dt * followRate);
+    }
     const dist = 7.2 + Math.min(4, sk.speed * 0.12);
     const height = 3.2 + (sk.mode === 'air' ? 0.6 : 0);
     const sp = new THREE.Vector3(sk.pos.x - Math.sin(this.camYaw) * dist, sk.pos.y + height, sk.pos.z - Math.cos(this.camYaw) * dist);
@@ -578,15 +742,17 @@ class Game {
     for (let k = 1; k <= steps; k++) {
       const f = k / steps;
       const x = px + (sp.x - px) * f, y = py + (sp.y - py) * f, z = pz + (sp.z - pz) * f;
-      if (this.world.heightAt(x, z) > y - 0.35) { free = Math.max(0.18, (k - 1.6) / steps); break; }
+      if (this.world.heightAt(x, z, y) > y - 0.35) { free = Math.max(0.18, (k - 1.6) / steps); break; }
     }
     if (free < 1) {
       sp.set(px + (sp.x - px) * free, py + (sp.y - py) * free + (1 - free) * 1.6, pz + (sp.z - pz) * free);
     }
-    const gh = this.world.heightAt(sp.x, sp.z);
+    const gh = this.world.heightAt(sp.x, sp.z, sp.y);
     if (gh < 50) sp.y = Math.max(sp.y, gh + 1.2);
     const sl = new THREE.Vector3(sk.pos.x + Math.sin(this.camYaw) * 3, sk.pos.y + 1.3, sk.pos.z + Math.cos(this.camYaw) * 3);
-    if (sk.mode === 'air' && sk.predictedLanding && sk.predictedLanding.t < 1.2) {
+    if (sk.mode === 'air' && sk.predictedLanding &&
+        [sk.predictedLanding.x, sk.predictedLanding.y, sk.predictedLanding.z, sk.predictedLanding.t].every(Number.isFinite) &&
+        sk.predictedLanding.t >= 0 && sk.predictedLanding.t < 1.2) {
       const lookWeight = 0.28 * (1 - sk.predictedLanding.t / 1.2);
       sl.lerp(new THREE.Vector3(sk.predictedLanding.x, sk.predictedLanding.y + 0.9, sk.predictedLanding.z), lookWeight);
     }
@@ -602,12 +768,14 @@ class Game {
     }
     if (!this._camInit) { this.camPos.copy(pos); this.camLook.copy(look); this._camInit = true; }
     const k = this.mode === 'build' || e > 0.02 ? 1 : Math.min(1, dt * 10);
-    this.camPos.lerp(pos, k);
-    this.camLook.lerp(look, k);
+    if (pos.toArray().every(Number.isFinite) && look.toArray().every(Number.isFinite)) {
+      this.camPos.lerp(pos, k);
+      this.camLook.lerp(look, k);
+    }
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
     const fov = (62 + Math.min(14, sk.speed * 0.55)) * (1 - e) + 40 * e;
-    if (Math.abs(this.camera.fov - fov) > 0.05) { this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 4); this.camera.updateProjectionMatrix(); }
+    if (Number.isFinite(fov) && fov > 1 && fov < 179 && Math.abs(this.camera.fov - fov) > 0.05) { this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 4); this.camera.updateProjectionMatrix(); }
   }
 
   attractCam(dt) {

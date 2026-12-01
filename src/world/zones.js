@@ -3,9 +3,10 @@ import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js
 import { CELL, GRID_W, GRID_H, HALF_W, HALF_H } from '../config.js';
 import { toon } from '../render/toon.js';
 
-// Locked-wing barricades: sunlit cyber-street look. Yellow frames, translucent cyan holo
-// mesh, indigo "SECTOR LOCKED" boards. Textures and materials are built once and shared.
-const INK = '#1b1230', YELLOW = '#ffd624', CYAN = '#18d8ff', AMBER = '#ffb21a', CORAL = '#ff3b7f';
+// Locked-wing barricades in Direction G's industrial kit: chamfered matte-white pylons, safety-coral
+// bands, charcoal-navy beams + sign boards, translucent cyan holo curtain. Every sign is built from
+// separate front/back quads so the lettering reads left-to-right from both sides.
+const INK = '#283044', YELLOW = '#f2b830', CYAN = '#22d0e4', AMBER = '#f2b830', CORAL = '#f06438';
 
 function canvasTexture(draw, w = 256, h = 256) {
   const c = document.createElement('canvas'); c.width = w; c.height = h;
@@ -52,8 +53,8 @@ function holoMesh() {
 function lockedBoard() {
   return canvasTexture((g, w, h) => {
     g.fillStyle = INK; g.fillRect(0, 0, w, h);
-    // yellow chevron trims top and bottom
-    g.fillStyle = YELLOW; g.fillRect(0, 0, w, 40); g.fillRect(0, h - 40, w, 40);
+    // coral chevron trims top and bottom
+    g.fillStyle = CORAL; g.fillRect(0, 0, w, 40); g.fillRect(0, h - 40, w, 40);
     chevrons(g, -10, w + 20, 6, 28, 46, INK);
     chevrons(g, -10, w + 20, h - 34, 28, 46, INK);
     // cyan inner frame
@@ -113,7 +114,7 @@ export function zoneMaterials() {
     map: holoMesh(), color: 0xffffff, side: THREE.DoubleSide, transparent: true, opacity: .9,
     depthWrite: false, alphaTest: .02, toneMapped: false,
   });
-  const board = toon(0xffffff, { map: lockedBoard(), side: THREE.DoubleSide, grime: 0, wear: 0 });
+  const board = toon(0xffffff, { map: lockedBoard(), grime: 0, wear: 0 });
   const lockedTex = floorHatch(true), openTex = floorHatch(false);
   zoneMats = {
     chain: pinLook(chain),
@@ -125,7 +126,25 @@ export function zoneMaterials() {
 }
 
 const FENCE_H = 2.8, FENCE_BASE = .15;
-const frameMaterial = toon(0xffd624, { grime: 0.02, wear: 0 });
+const frameMaterial = toon(0xf2f0ea, { grime: 0.02, wear: 0 });
+
+/** Two single-sided quads back to back: both faces show upright, unmirrored artwork. */
+function twoSidedPlane(w, h, gap = 0.02) {
+  const front = new THREE.PlaneGeometry(w, h); front.translate(0, 0, gap);
+  const back = new THREE.PlaneGeometry(w, h); back.rotateY(Math.PI); back.translate(0, 0, -gap);
+  const g = mergeGeometries([front, back]); front.dispose(); back.dispose();
+  return g;
+}
+
+/** Vertical prism with chamfered corners (w along X, d along Z, base at y = 0). */
+function chamferBox(w, h, d, c = 0.14) {
+  const x = w / 2, z = d / 2, sh = new THREE.Shape();
+  sh.moveTo(-x + c, -z); sh.lineTo(x - c, -z); sh.lineTo(x, -z + c); sh.lineTo(x, z - c);
+  sh.lineTo(x - c, z); sh.lineTo(-x + c, z); sh.lineTo(-x, z - c); sh.lineTo(-x, -z + c); sh.closePath();
+  const g = new THREE.ExtrudeGeometry(sh, { depth: h, bevelEnabled: false });
+  g.rotateX(-Math.PI / 2);   // extrude along +Y; shape Y becomes -Z, symmetric so footprint is unchanged
+  return g;
+}
 
 /** Cell spans make shared locked boundaries deduplicate, including during an unlock. */
 export function fenceSpans(zones) {
@@ -165,26 +184,28 @@ export function fenceGeometry(len) {
   for (const x of [-len / 2, len / 2]) { const g = new THREE.CylinderGeometry(.045, .055, 3.1, 6); g.translate(x, 1.55, 0); parts.push(g); }
   for (const y of [.2, 2.95]) { const g = new THREE.BoxGeometry(len, .055, .055); g.translate(0, y, 0); parts.push(g); }
   const flat = parts.map(g => g.toNonIndexed()), frame = mergeGeometries(flat); [...parts, ...flat].forEach(g => g.dispose());
-  const board = new THREE.PlaneGeometry(Math.min(len * .85, 2.8), 1.4); board.translate(0, 1.45, .025);
+  const board = twoSidedPlane(Math.min(len * .85, 2.8), 1.4, .025); board.translate(0, 1.45, 0);
   return { chain, frame, board };
 }
 
 // ---------- choke-point gates + low boundary barriers (open-air world) ----------
 const GATE_H = 3.4;
-const inkMaterial = toon(0x1b1230, { grime: 0, wear: 0 });
-const sillMaterial = toon(0x18d8ff, { emissive: 0x18d8ff, emissiveIntensity: 0.9, grime: 0, wear: 0 });
-const barrierMaterial = toon(0xf4f1ea, { grime: 0.05, wear: 0.05 });
-const stripeMaterial = toon(0xffd624, { grime: 0, wear: 0 });
-const deckMaterial = toon(0x5d6aa6, { grime: 0.05, wear: 0.05 });
+const SIGN_H = 2.4, SIGN_Y = GATE_H + 1.2 + 0.3 + 0.35 + SIGN_H / 2;   // clear of the crossbeam + curtain
+const inkMaterial = toon(0x283044, { grime: 0, wear: 0 });
+const sillMaterial = toon(0x22d0e4, { emissive: 0x22d0e4, emissiveIntensity: 0.9, grime: 0, wear: 0 });
+const barrierMaterial = toon(0xf2f0ea, { grime: 0.05, wear: 0.05 });
+const stripeMaterial = toon(0xf06438, { grime: 0, wear: 0 });
+const deckMaterial = toon(0x4a5672, { grime: 0.05, wear: 0.05 });
+const signFrameMaterial = toon(0x283044, { grime: 0, wear: 0 });
 const labelCache = new Map();
 
 function gateLabel(text) {
   if (labelCache.has(text)) return labelCache.get(text);
   const tex = canvasTexture((g, w, h) => {
     g.fillStyle = INK; g.fillRect(0, 0, w, h);
-    g.fillStyle = YELLOW; g.fillRect(0, 0, w, 14); g.fillRect(0, h - 14, w, 14);
+    g.fillStyle = CORAL; g.fillRect(0, 0, w, 14); g.fillRect(0, h - 14, w, 14);
     chevrons(g, -10, w + 20, 2, 10, 30, INK); chevrons(g, -10, w + 20, h - 12, 10, 30, INK);
-    g.strokeStyle = CYAN; g.lineWidth = 4; g.strokeRect(10, 22, w - 20, h - 44);
+    g.strokeStyle = CYAN; g.lineWidth = 3; g.strokeRect(10, 22, w - 20, h - 44);
     g.textAlign = 'center'; g.textBaseline = 'middle';
     g.font = 'italic 900 58px Impact, "Arial Black", sans-serif';
     g.fillStyle = CORAL; g.fillText(text, w / 2 + 4, h / 2 + 4, w - 60);
@@ -192,7 +213,7 @@ function gateLabel(text) {
     g.font = '700 15px "Arial Black", sans-serif'; g.fillStyle = AMBER;
     g.fillText('SECTOR LOCKED ▲ COMPLETE CONTRACTS TO OPEN', w / 2, h - 34, w - 40);
   }, 512, 160);
-  const mat = toon(0xffffff, { map: tex, side: THREE.DoubleSide, grime: 0, wear: 0, emissive: 0x222222 });
+  const mat = toon(0xffffff, { map: tex, grime: 0, wear: 0, emissive: 0x222222 });
   labelCache.set(text, mat);
   return mat;
 }
@@ -206,19 +227,29 @@ function gateBase(world, g) {
 /** One architectural gate (local frame: line along +X, centred, ground at y = 0). */
 export function gateObject(g, materials) {
   const root = new THREE.Group(); root.name = `gate:${g.name}`;
-  const w = g.w, px = w / 2 + 0.45;
-  const parts = { pylons: [], curtain: null, beam: null, leaf: null, sill: null, sign: null };
+  const w = g.w, px = w / 2 + 0.45, PH = GATE_H + 1.9;
+  const parts = { pylons: [], curtain: null, beam: null, leaf: null, sill: null, sign: null, signFrame: null };
   for (const sx of [-1, 1]) {
-    const pylon = new THREE.Mesh(new THREE.BoxGeometry(0.9, GATE_H + 1.9, 0.9), frameMaterial);
-    pylon.position.set(sx * px, (GATE_H + 1.9) / 2 - 0.3, 0); pylon.castShadow = true;
-    const cap = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.3, 1.1), inkMaterial); cap.position.set(sx * px, GATE_H + 1.75, 0);
-    const foot = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.4, 1.3), inkMaterial); foot.position.set(sx * px, -0.1, 0);
-    root.add(pylon, cap, foot); parts.pylons.push(pylon, cap, foot);
+    // chamfered matte-white pylon with a safety-coral band and a charcoal-navy cap + plinth
+    const pylon = new THREE.Mesh(chamferBox(0.9, PH, 0.9, 0.14), frameMaterial);
+    pylon.position.set(sx * px, -0.3, 0); pylon.castShadow = true;
+    const band = new THREE.Mesh(chamferBox(0.94, 0.32, 0.94, 0.15), stripeMaterial); band.position.set(sx * px, 1.0, 0);
+    const cap = new THREE.Mesh(chamferBox(1.1, 0.3, 1.1, 0.16), inkMaterial); cap.position.set(sx * px, GATE_H + 1.6, 0);
+    const foot = new THREE.Mesh(chamferBox(1.3, 0.4, 1.3, 0.18), inkMaterial); foot.position.set(sx * px, -0.3, 0);
+    root.add(pylon, band, cap, foot); parts.pylons.push(pylon, band, cap, foot);
   }
   const beam = new THREE.Mesh(new THREE.BoxGeometry(w + 1.8, 0.55, 0.6), inkMaterial);
   beam.position.y = GATE_H + 1.2; beam.castShadow = true; root.add(beam); parts.beam = beam;
-  const sign = new THREE.Mesh(new THREE.PlaneGeometry(Math.min(w + 1.6, 8.4), 2.6), gateLabel(g.name));
-  sign.position.set(0, GATE_H + 2.75, 0); root.add(sign); parts.sign = sign;
+  // sign board: charcoal frame with coral sills, raised clear above the beam, art on separate front/back quads
+  const sw = Math.min(w + 1.6, 8.4);
+  const frame = new THREE.Mesh(mergeGeometries([
+    new THREE.BoxGeometry(sw + 0.3, SIGN_H + 0.3, 0.22).toNonIndexed(),
+    new THREE.BoxGeometry(0.18, 0.62, 0.18).translate(-sw / 3, -SIGN_H / 2 - 0.46, 0).toNonIndexed(),
+    new THREE.BoxGeometry(0.18, 0.62, 0.18).translate(sw / 3, -SIGN_H / 2 - 0.46, 0).toNonIndexed(),
+  ]), signFrameMaterial);
+  frame.position.y = SIGN_Y; frame.castShadow = true; root.add(frame); parts.signFrame = frame;
+  const sign = new THREE.Mesh(twoSidedPlane(sw, SIGN_H, 0.115), gateLabel(g.name));
+  sign.position.y = SIGN_Y; root.add(sign); parts.sign = sign;
   const curtain = new THREE.Mesh(new THREE.PlaneGeometry(w, GATE_H), materials.chain);
   curtain.position.y = GATE_H / 2 + 0.05; curtain.userData.noOutline = true; root.add(curtain); parts.curtain = curtain;
   const sill = new THREE.Mesh(new THREE.BoxGeometry(w, 0.14, 0.5), sillMaterial);
@@ -256,6 +287,22 @@ export function activeGates(zones, gates) {
   return (gates ?? []).filter(g => locked.has(g.zone));
 }
 
+const BARRIER_MAX_SLOPE = 0.45, BERM_KIND = 6;
+/**
+ * True where the ground on one side of a boundary edge is not level enough for a knee-high barrier:
+ * the berm embankments, quarter / hip banks and ramps steeper than BARRIER_MAX_SLOPE. Slope is measured
+ * on that side only (along the edge, and stepping away from it) so a sheer retaining-wall drop between the
+ * two sides doesn't count — those level-topped drops keep their barrier.
+ */
+function steepAt(world, x, z, ex, ez, axis, h) {
+  if (world.terrain?.kindAt?.(x, z) === BERM_KIND) return true;
+  const s = 0.9;
+  const [ax, az] = axis === 'x' ? [s, 0] : [0, s];                 // along the edge line
+  const ox = Math.sign(x - ex) * (axis === 'z' ? s : 0), oz = Math.sign(z - ez) * (axis === 'x' ? s : 0);   // away from it
+  const g = (dx, dz) => Math.abs(world.baseHeightAt(x + dx, z + dz) - h) / s;
+  return Math.max(g(ax, az), g(-ax, -az), g(ox, oz)) > BARRIER_MAX_SLOPE;
+}
+
 /** Cell edges that need a low barrier: an unlocked zone touching a locked one at similar height or a drop. */
 export function barrierEdges(world, gates) {
   if (!world) return [];
@@ -270,6 +317,8 @@ export function barrierEdges(world, gates) {
     const hU = world.baseHeightAt(ux, uz), hL = world.baseHeightAt(lx, lz);
     if (world.isWaterAt?.(ux, uz)) return;
     if (hL - hU > 1.2) return;                 // the locked side is a wall already
+    const rideableSeam = Math.abs(hL - hU) <= 0.6 && world.terrain?.kindAt?.(ux, uz) !== BERM_KIND;
+    if (!rideableSeam && (steepAt(world, ux, uz, ex, ez, axis, hU) || steepAt(world, lx, lz, ex, ez, axis, hL))) return;  // embankments / banks
     if (covered(ex, ez, axis)) return;
     edges.push({ x: ex, z: ez, y: hU, axis });
   };
@@ -327,7 +376,7 @@ export function gateOpenEffect(gates, materials, world) {
     const obj = gateObject(g, materials);
     placeGate(obj, g, world, lockedSideOf(world, g));
     const parts = obj.userData.parts;
-    own(parts.curtain); own(parts.sign); own(parts.beam);
+    own(parts.curtain); own(parts.sign); own(parts.signFrame); own(parts.beam);
     for (const p of parts.pylons) own(p);
     root.add(obj);
     return { obj, parts, base: obj.position.y };
@@ -343,8 +392,8 @@ export function gateOpenEffect(gates, materials, world) {
         parts.curtain.scale.y = Math.max(0.001, 1 - Math.min(1, f * 1.6));
         parts.curtain.position.y = (GATE_H / 2 + 0.05) * parts.curtain.scale.y;
         parts.curtain.material.opacity = 0.9 * (1 - Math.min(1, f * 1.4));
-        parts.sign.position.y = GATE_H + 2.75 + e * 2.5;
-        parts.sign.material.opacity = 1 - e;
+        parts.sign.position.y = parts.signFrame.position.y = SIGN_Y + e * 2.5;
+        parts.sign.material.opacity = parts.signFrame.material.opacity = 1 - e;
         parts.beam.material.opacity = 1 - e;
         for (const p of parts.pylons) { p.material.opacity = 1 - Math.max(0, (f - 0.5) / 0.5); }
         if (parts.leaf) parts.leaf.rotation.x = -1.15 * (1 - e);

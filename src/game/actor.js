@@ -2,6 +2,7 @@
 // Both share the exact same interaction rules, which is what makes "your run becomes the machine" work.
 import { BAG_CAP, CELL, ITEMS, ECONOMY } from '../config.js';
 import { machineTouch, ENERGY_CAP, stokeFactor, isFinishedGood, shipItems, takeMasterwork } from './machines.js';
+import { scrapSiteKey } from '../world/map.js';
 
 export class Actor {
   constructor(name, isGhost = false) {
@@ -138,27 +139,35 @@ export class Actor {
     }
 
     if (grinding) {
-      if (this._scavX != null) this._scavDist += Math.hypot(x - this._scavX, z - this._scavZ);
-      this._scavX = x; this._scavZ = z;
       const hit = world.nearestGrind?.(x, y, z, 0.8, 0.6, 0.6);
       const edge = hit && world.graph?.edges?.[hit.edge];
-      const ptype = edge?.piece?.type;
-      const yields = edge?.piece?.def?.yields ?? (ptype === 'crusherRow' ? 'scrap' : undefined);
+      const piece = edge?.piece, ptype = piece?.type;
+      const yields = piece?.def?.yields ?? (ptype === 'crusherRow' ? 'scrap' : undefined);
+      const finite = piece?.scrapRemaining != null;
+      // A heap pays as soon as you lock on, then once per cell travelled as before.
+      if (finite && (this._scavX == null || this._scavPiece !== piece)) this._scavDist = CELL;
+      else if (this._scavX != null) this._scavDist += Math.hypot(x - this._scavX, z - this._scavZ);
+      this._scavX = x; this._scavZ = z; this._scavPiece = piece;
       if (cell >= 0 && cell !== this._lastGrindCell) {
         this._lastGrindCell = cell;
         stats.grindOn?.(ptype, edge?.kind);
       }
       while (this._scavDist >= CELL) {
         this._scavDist -= CELL;
-        if (yields && this.addItem(yields)) {
+        const remaining = piece?.scrapRemaining ?? Infinity;
+        if (yields && remaining > 0 && this.addItem(yields)) {
           let n = 1;
           // Crusher Row grinds out double scrap; the Rust deck sometimes digs up one more.
-          if (ptype === 'crusherRow' && yields === 'scrap' && this.addItem(yields)) n++;
-          if (this._rustBonus() && this.addItem(yields)) n++;
+          if (ptype === 'crusherRow' && yields === 'scrap' && n < remaining && this.addItem(yields)) n++;
+          if (n < remaining && this._rustBonus() && this.addItem(yields)) n++;
           stats.scavenge?.(yields, n, this);
           const col = ITEMS[yields]?.css ?? '#a85a32';
           fx?.pop(x, y + 1.6, z, `+${n > 1 ? n + ' ' : ''}${yields.toUpperCase()}`, col, this.isGhost);
           this.noteActivity('scavenge');
+          // First scrap out of a map site marks it found (player only; refills never re-count).
+          const found = finite && !this.isGhost ? stats.findScrapSite?.(scrapSiteKey(piece)) : null;
+          if (found) fx?.pop(x, y + 2.4, z, `SCRAP PILE FOUND ${found.found}/${found.total}`, '#ffd624', false);
+          if (finite) world.takeScrap(piece, n);
         }
       }
       // The Spur Express: grinding the Spur ships finished goods straight down the line.
@@ -170,6 +179,7 @@ export class Actor {
     } else {
       this._scavDist = 0;
       this._scavX = this._scavZ = null;
+      this._scavPiece = null;
       this._lastGrindCell = -1;
     }
 

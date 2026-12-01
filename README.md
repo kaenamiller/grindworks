@@ -18,7 +18,7 @@ npm run dev      # http://localhost:5173
 5. Clear **contracts** (top right) to unlock new pieces, new machines, and new parts of the factory. Press **Tab** for build mode and design lines for new Ghosts.
 6. Shipping earns **CRED**. Spend it in the **Skate Shop** (`G`), and pick up **bounties** (the second tab under contracts) for extra CRED.
 
-The starter yard only has skate pieces (a trick rail, quarter pipes, a kicker). You build every factory piece yourself. A skippable 13-step tutorial walks a new player through this loop one step at a time. Skip or replay it from the pause menu.
+The starter yard only has skate pieces (a trick rail, quarter pipes, a kicker). You build every factory piece yourself. A skippable 12-step tutorial walks a new player through this loop one step at a time; the contracts panel appears once it's finished or skipped. Skip or replay it from the pause menu.
 
 ## Trick energy
 
@@ -85,7 +85,7 @@ In build mode the **Ghosts** tab lists your crew. Each ghost can be switched off
 **Walls and vert**:
 - Hold `L` while airborne and approaching a wall at an angle to **Wallride**. Press `Space` during the ride to **Wallie** away, or steer away to drop off.
 - Approach a wall steeply and press `Space` for a **Wallplant**.
-- Vert landings automatically **Revert**. Tap `Shift` just before another landing to revert, then tap again to start a manual.
+- `O` (pad LT/RT) switches stance between regular and switch. Tap it as you land from vert to **Revert**, then tap Up-Down / Down-Up within ~0.45 s to link a manual.
 - Tap `L` near the coping while climbing a quarter pipe to stall: neutral gives **Rock to Fakie**, up/down gives **Axle Stall**, left/right gives **Disaster**. Press `Space` (or wait) to drop back in.
 - Tap `L` while grinding beside a wall for a **Wallride Transfer**. Hold `L` during a wallride to catch a grind.
 - Hold `W` going downhill to pump. Landing on a different piece after 0.6 s+ of air earns a **Transfer**.
@@ -103,7 +103,7 @@ Specials score big and double your trick energy for the rest of the combo. Baili
 
 **Build**: `C` / `[` `]` skate ↔ factory category · `1–9` piece · `X` delete tool · `R` rotate · LMB place (drag to lay rails) · RMB delete (props are bolted down) · `WASD` / middle-drag pan · `Q/E` turn camera · wheel zoom
 
-**Gamepad** (standard mapping): A ollie / wallie / plant · X flip · B grab · Y grind / wallride · RT manual / revert · Start record · Select build mode · RS collapse contracts. In build mode: stick moves the cursor · A place · B delete · Y rotate · LB/RB cycle pieces · LS click switches category · right stick zoom. Shop, recipe book, bounty tabs and menus are fully navigable with the D-pad, A and B.
+**Gamepad** (standard mapping): A ollie / wallie / plant · X flip · B grab · Y grind / wallride · LT/RT switch stance / revert · stick Up-Down manual, Down-Up nose manual · Start record · Select build mode · RS collapse contracts. In build mode: stick moves the cursor · A place · B delete · Y rotate · X snap mode · LB/RB cycle pieces · LS click switches category · right stick zoom. Shop, recipe book, bounty tabs and menus are fully navigable with the D-pad, A and B.
 
 ## Code map
 

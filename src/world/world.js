@@ -5,9 +5,10 @@ import { CELL, GRID_W, GRID_H, HALF_W, HALF_H, RAIL_Y, FLAVORS, ITEMS } from '..
 import { PIECES, buildPieceMesh } from './pieces.js';
 import { mergeStaticMeshes } from './batching.js';
 import { railMaterial, railPostMaterial, railSegmentGeometry } from './pieces/skate.js';
-import { MAP } from './map.js';
+import { buildOreVisuals as buildOreVisualsFor } from './pieces/ore.js';
+import { MAP, scrapSiteKey } from './map.js';
 import { buildZones, zoneMaterials, activeGates, gateOpenEffect } from './zones.js';
-import { grindOverlay } from './effects.js';
+import { grindOverlay, scrapCollapse } from './effects.js';
 import { getTerrain } from './terrain.js';
 import { LabelSprite, roundRect } from '../render/labels.js';
 import { createMachineState, normalizeMachine, machineUpdate, machineLabelInfo } from '../game/machines.js';
@@ -21,11 +22,33 @@ import {
 const WALL_H = 99;
 const GRIND_JOIN = 0.35, GRIND_BUCKET = CELL * 2;
 const PIECE_BUCKET = 4;
+const SCRAP_REFILL = 180, SCRAP_RETRY = 10;
 const WALL_SUPPORT_H = .8;
 const WALL_SUPPORT_PROBES = [.35, .75, 1].flatMap(r => Array.from({ length: 16 }, (_, k) => {
   const a = k * Math.PI / 8; return [Math.sin(a) * r, Math.cos(a) * r];
 }));
 const rollerMatrix = new THREE.Matrix4(), rollerRotation = new THREE.Matrix4();
+const guideTint = new THREE.Color();
+
+function grindContact(A, B, x, y, z, maxH, yBelow, yAbove) {
+  const abx = B.x - A.x, abz = B.z - A.z;
+  const L2 = abx * abx + abz * abz;
+  const t = THREE.MathUtils.clamp(L2 > 0 ? ((x - A.x) * abx + (z - A.z) * abz) / L2 : 0, 0, 1);
+  const px = A.x + abx * t, pz = A.z + abz * t, py = A.y + (B.y - A.y) * t;
+  const dist = Math.hypot(x - px, z - pz), dy = y - py;
+  if (dist > maxH || dy < -yBelow || dy > yAbove) return null;
+  return { t, x: px, y: py, z: pz, dist, dy, score: dist + Math.abs(dy) * 0.3 };
+}
+
+/** Factory signature conveyor: eased belt speed + brightness; scrolls its own texture clone (no extra draws). */
+function animateConveyor(part, motion, running, dt) {
+  const k = Math.min(1, dt * 2.5);
+  motion.speed += ((running ? motion.busy : motion.idle) - motion.speed) * k;
+  motion.glow += ((running ? motion.glowBusy : motion.glowIdle) - motion.glow) * k;
+  const map = part.material.map;
+  map.offset.y = (map.offset.y - dt * motion.speed / motion.tile) % 1;
+  part.material.color.setScalar(motion.glow);
+}
 let fenceBoard = null;
 function fenceBoardTexture() {
   if (fenceBoard) return fenceBoard;
@@ -66,6 +89,8 @@ export class World {
     this.zoneFxGroup = new THREE.Group();
     this.root.add(this.zoneFxGroup);
     this.zoneFalls = [];
+    this.scrapEffects = [];
+    this.scrapRefills = new Map();
     this.grindOverlayGroup = new THREE.Group();
     this.root.add(this.grindOverlayGroup);
     this.grindOverlayOn = false;
@@ -73,6 +98,7 @@ export class World {
     this.graph = { nodes: [], edges: [] };
     this._grindBuckets = new Map();
     this.machinePieces = [];
+    this.motionPieces = []; // non-machine pieces with always-on animation (Motor Booster belt)
     this._dirtyRails = true;
     this.time = 0;
     if (typeof window !== 'undefined') {
@@ -170,8 +196,8 @@ export class World {
     this.zoneGroup.add(mergeStaticMeshes(buildZones(this.zones, this.zoneMaterials, this, MAP.gates)));
   }
 
-  /** Regenerate immutable map content before adding starter or saved player pieces. */
-  resetMap(savedZones = null) {
+  /** Regenerate map content before adding starter or saved player pieces. */
+  resetMap(savedZones = null, savedScrap = {}, deferScrapPiles = false) {
     this.clear();
     this.zones = MAP.zones.map(z => ({ ...z, rect: [...z.rect] }));
     this._zoneGrid = null;
@@ -179,7 +205,11 @@ export class World {
       const saved = Array.isArray(savedZones) ? savedZones.find(z => z.id === zone.id)?.unlocked : savedZones?.[zone.id];
       if (saved !== undefined) zone.unlocked = zone.unlocked || !!saved;
     }
-    for (const p of MAP.statics) this.placeStatic(p.type, p.i, p.j, p.rot);
+    for (const p of MAP.statics) {
+      if (PIECES[p.type]?.scrapCapacity) this._restoreScrapSite(p, savedScrap);
+      else this.placeStatic(p.type, p.i, p.j, p.rot);
+    }
+    if (!deferScrapPiles) for (const p of MAP.scrapPiles) this._restoreScrapSite(p, savedScrap);
     this.bakeStatics();
     for (const seam of MAP.ore) {
       const [i0, j0, i1, j1] = seam.rect;
@@ -310,6 +340,9 @@ export class World {
       if (!opts.ignoreZones && this.isWaterAt(pt.x, pt.z)) {
         return { ok: false, reason: 'water', y0: 0, minH: 0, maxH: 0, range: 0, needsPlinth: false, obb };
       }
+      if (!opts.ignoreZones && this.terrain?.solidAt?.(pt.x, pt.z)) {
+        return { ok: false, reason: 'overlap', y0: 0, minH: 0, maxH: 0, range: 0, needsPlinth: false, obb };
+      }
       const h = this.baseHeightAt(pt.x, pt.z);
       if (h < minH) minH = h;
       if (h > maxH) maxH = h;
@@ -383,8 +416,10 @@ export class World {
     }
     p.animations = [];
     p.mesh.traverse(o => { if (o.userData.machineMotion) p.animations.push(o); });
-    (p.static ? this.staticGroup : this.root).add(p.mesh);
-    if (p.static) this._dirtyStatics = true;
+    // Collectibles need their own meshes so they can disappear without rebaking the yard.
+    const baked = p.static && !def.scrapCapacity;
+    (baked ? this.staticGroup : this.root).add(p.mesh);
+    if (baked) this._dirtyStatics = true;
     if (def.machine) {
       p.machine = normalizeMachine(opts.machine ?? createMachineState(def.machine));
       def.updateContents?.(p.mesh, p.machine.items ?? []);
@@ -394,7 +429,7 @@ export class World {
         this.root.add(p.label.sprite);
       }
       this.machinePieces.push(p);
-    }
+    } else if (p.animations.some(o => o.userData.machineMotion.kind === 'conveyor')) this.motionPieces.push(p);
   }
 
   place(type, i, j, rot = 0, opts = {}) {
@@ -411,6 +446,7 @@ export class World {
       id, type, i, j, rot, cx, cz, yaw, y0: ev.y0, minH: ev.minH, needsPlinth: ev.needsPlinth,
       free: false, def, static: !!def.static, links: new Set(), axis: opts.axis ?? (rot % 2 === 0 ? 'z' : 'x'),
     };
+    if (def.scrapCapacity) p.scrapRemaining = opts.scrapRemaining ?? def.scrapCapacity;
     for (const c of this.footprint(type, i, j, rot)) this.occ.set(this.idx(c.i, c.j), id);
     this.pieces.set(id, p);
     this._indexPiece(p);
@@ -484,18 +520,62 @@ export class World {
     return p;
   }
 
-  placeStatic(type, i, j, rot = 0) {
+  placeStatic(type, i, j, rot = 0, scrapRemaining) {
     if (!PIECES[type]?.static) return null;
-    const p = this.place(type, i, j, rot, { id: this.nextStaticId, static: true, silent: true });
+    const p = this.place(type, i, j, rot, { id: this.nextStaticId, static: true, silent: true, scrapRemaining });
     if (p) { this.nextStaticId--; this.emitChange(); }
     return p;
+  }
+
+  _restoreScrapSite(site, savedScrap) {
+    const key = scrapSiteKey(site), saved = savedScrap[key];
+    const { type, i, j, rot } = site, capacity = PIECES[type].scrapCapacity;
+    const remaining = Number.isInteger(saved?.remaining) ? Math.max(1, Math.min(capacity, saved.remaining)) : capacity;
+    if (Number.isFinite(saved?.refillIn)) {
+      // Older saves could rewrite a depleted site's missing stock as full while keeping its timer.
+      const depleted = saved.depleted ?? (saved.remaining == null || saved.remaining === 0 || saved.remaining === capacity);
+      this._queueScrapRefill(site, Math.max(0, saved.refillIn), depleted ? 0 : remaining);
+      return;
+    }
+    if (!this.placeStatic(type, i, j, rot, remaining)) {
+      this._queueScrapRefill(site, SCRAP_RETRY, remaining);
+    }
+  }
+
+  _queueScrapRefill(site, delay, remaining, y0) {
+    const refill = { site, readyAt: this.time + delay, remaining };
+    if (remaining === 0) {
+      const { type, i, j, rot } = site, { x: cx, z: cz } = this.pieceCenter(type, i, j, rot);
+      const yaw = pieceYaw(site), def = PIECES[type];
+      y0 ??= this.evaluatePlacement(type, cx, cz, yaw, { ignoreZones: true, ignoreSlope: true }).y0;
+      const piece = { ...site, cx, cz, yaw, y0, def };
+      const grinds = def.grind.map(path => ({
+        kind: path.kind ?? 'ledge',
+        pts: path.pts.map(([u, v, y]) => ({ ...this.toWorld(piece, u, v), y: y0 + y })),
+      }));
+      refill.ghostSupport = { piece, grinds };
+    }
+    this.scrapRefills.set(scrapSiteKey(site), refill);
+  }
+
+  /** Spend only the stock an actor actually fit in their bag. */
+  takeScrap(p, amount) {
+    p.scrapRemaining -= amount;
+    if (p.scrapRemaining === 0) {
+      const { type, i, j, rot, mesh, y0 } = p;
+      this._queueScrapRefill({ type, i, j, rot }, SCRAP_REFILL, 0, y0);
+      p.mesh = null; // hand the live mesh to the effect before removing collision and grind paths
+      this.scrapEffects.push(scrapCollapse(mesh));
+      this._remove(p.id, true, true);
+    }
+    this.emitChange();
   }
 
   /** Meshes are disposable views; occupancy, heights and grind paths stay on the pieces. */
   bakeStatics() {
     if (!this._dirtyStatics) return;
     mergeStaticMeshes(this.staticGroup);
-    for (const p of this.pieces.values()) if (p.static && p.mesh) {
+    for (const p of this.pieces.values()) if (p.static && !p.def.scrapCapacity && p.mesh) {
       p.mesh.removeFromParent(); p.mesh = null;
     }
     this._dirtyStatics = false;
@@ -608,6 +688,7 @@ export class World {
     if (p.mesh) { p.mesh.removeFromParent(); disposeTree(p.mesh); }
     if (p.label) { this.root.remove(p.label.sprite); p.label.tex.dispose(); p.label.sprite.material.dispose(); }
     this.machinePieces = this.machinePieces.filter((m) => m !== p);
+    this.motionPieces = this.motionPieces.filter((m) => m !== p);
     this.pieces.delete(id);
     if (p.pts) this._rebuildFreeRailCells();
     this._dirtyRails = true;
@@ -616,8 +697,10 @@ export class World {
   }
 
   clear() {
-    for (const effect of this.zoneFalls) { effect.root.removeFromParent(); disposeTree(effect.root); }
+    for (const effect of [...this.zoneFalls, ...this.scrapEffects]) { effect.root.removeFromParent(); disposeTree(effect.root); }
     this.zoneFalls.length = 0;
+    this.scrapEffects.length = 0;
+    this.scrapRefills.clear();
     this.clearGrindOverlay();
     for (const id of [...this.pieces.keys()]) this._remove(id, true, true);
     this._pieceBuckets.clear();
@@ -632,10 +715,22 @@ export class World {
   }
 
   // ---------- terrain ----------
-  heightAt(x, z) {
+  /**
+   * Walkable height at (x, z). `y` (optional) is the feet height of the body asking: with it, elevated overhangs
+   * (canopy roofs, kiosk awnings, pipe-rack decks) count as a floor when the feet are on / just under their top and
+   * as a wall when the body would be inside the slab, and stay out of the way of anyone passing underneath.
+   */
+  heightAt(x, z, y) {
     if (!this.inBounds(x, z)) return WALL_H;
     if (!this.isZoneUnlockedAt(x, z)) return WALL_H;
     let h = this.baseHeightAt(x, z);
+    // solid scenery (kiosk piers, canopy columns, planter bodies, lamp masts, ring pylons, rails, rack legs...)
+    const sh = this.terrain?.solidTopAt?.(x, z);
+    if (sh > h) h = sh;
+    if (y !== undefined) {
+      const oh = this.terrain?.overhangTopAt?.(x, z, y);
+      if (oh > h) h = oh;
+    }
     const bx = Math.floor(x / PIECE_BUCKET), bz = Math.floor(z / PIECE_BUCKET);
     const set = this._pieceBuckets.get(`${bx},${bz}`);
     if (set) {
@@ -652,9 +747,9 @@ export class World {
   }
 
   /** Height with an extra hypothetical piece (supports both grid and freeform candidates). */
-  heightAtWith(x, z, cand) {
+  heightAtWith(x, z, cand, y) {
     if (!this.inBounds(x, z) || !this.isZoneUnlockedAt(x, z)) return WALL_H;
-    let h = this.heightAt(x, z);
+    let h = this.heightAt(x, z, y);
     if (cand && cand.type !== 'rail') {
       const def = PIECES[cand.type];
       if (def) {
@@ -676,7 +771,7 @@ export class World {
     const cand = p && p.machine ? [p] : [];
     for (const m of this.machinePieces) {
       if (m === p) continue;
-      if (Math.abs(m.cx - x) < 6 && Math.abs(m.cz - z) < 6) cand.push(m);
+      if (Math.abs(m.cx - x) < 9 && Math.abs(m.cz - z) < 9) cand.push(m);
     }
     for (const m of cand) {
       const zn = m.def.zone;
@@ -747,6 +842,18 @@ export class World {
         }
       }
     }
+    // Plaza scenery edges (terrace / plinth / planter rims, kiosk awnings, canopy fascias, hip decks, quarter
+    // coping, stair handrails): fixed world-space paths owned by terrain.js, available once their zone is unlocked.
+    for (const path of this.terrain?.grinds ?? []) {
+      if (!this.isZoneUnlockedAt(path.pts[0][0], path.pts[0][2])) continue;
+      const owner = `scenery:${path.id}`, piece = this._sceneryPiece(path);
+      let prev;
+      path.pts.forEach(([x, y, z], k) => {
+        const n = addNode(x, y, z, this.cellIndexAt(x, z), owner, k === 0 || k === path.pts.length - 1);
+        if (prev !== undefined) addEdge(prev, n, path.kind, piece);
+        prev = n;
+      });
+    }
     // Weld nearby path endpoints in 3D. Interior samples retain their exact curve.
     const parent = nodes.map((_, i) => i), buckets = new Map();
     const find = i => { while (parent[i] !== i) { parent[i] = parent[parent[i]]; i = parent[i]; } return i; };
@@ -789,6 +896,17 @@ export class World {
     if (this.grindOverlayOn) this.rebuildGrindOverlay();
   }
 
+  /** Stable pseudo-piece for a terrain-owned scenery edge (graph edges expect `piece.id / type / def`). */
+  _sceneryPiece(path) {
+    this._sceneryPieces ??= new Map();
+    let p = this._sceneryPieces.get(path.id);
+    if (!p) {
+      p = { id: `scenery:${path.id}`, type: 'scenery', static: true, scenery: true, links: new Set(), def: { name: 'Plaza Edge', category: 'skate', vert: false } };
+      this._sceneryPieces.set(path.id, p);
+    }
+    return p;
+  }
+
   ensureGraph() { if (this._dirtyRails) this.rebuildGraph(); }
 
   /** Nearest point on any grindable edge. */
@@ -809,18 +927,8 @@ export class World {
     for (const k of candidates) {
       const e = edges[k];
       if (kind && e.kind !== kind) continue;
-      const A = nodes[e.a].p, B = nodes[e.b].p;
-      const abx = B.x - A.x, abz = B.z - A.z;
-      const L2 = abx * abx + abz * abz;
-      let t = L2 > 0 ? ((x - A.x) * abx + (z - A.z) * abz) / L2 : 0;
-      t = Math.max(0, Math.min(1, t));
-      const px = A.x + abx * t, pz = A.z + abz * t, py = A.y + (B.y - A.y) * t;
-      const dh = Math.hypot(x - px, z - pz);
-      if (dh > maxH) continue;
-      const dy = y - py;
-      if (dy < -yBelow || dy > yAbove) continue;
-      const score = dh + Math.abs(dy) * 0.3;
-      if (!best || score < best.score) best = { edge: k, t, x: px, y: py, z: pz, dist: dh, dy, score };
+      const hit = grindContact(nodes[e.a].p, nodes[e.b].p, x, y, z, maxH, yBelow, yAbove);
+      if (hit && (!best || hit.score < best.score)) { hit.edge = k; best = hit; }
     }
     return best;
   }
@@ -896,37 +1004,23 @@ export class World {
   }
 
   buildOreVisuals() {
-    for (const ch of [...this.oreGroup.children]) { this.oreGroup.remove(ch); disposeTree(ch); }
-    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), pos = new THREE.Vector3();
-    let seed = 11;
-    const rnd = () => { seed = seed * 16807 % 2147483647; return seed / 2147483647; };
-    for (const type of ['ore', 'copper']) {
-      const cells = [...this.ore].filter(([, t]) => t === type).map(([ci]) => ci);
-      if (!cells.length) continue;
-      const col = type === 'copper' ? 0x548f7f : 0xad6284, stain = type === 'copper' ? 0x3e5148 : 0x5c4848;
-      const crystals = new THREE.InstancedMesh(new THREE.OctahedronGeometry(0.19), material('metal', { color: col, emissive: col, emissiveIntensity: .5, roughness: .65, metalness: .22, wear: .12 }), cells.length * 3);
-      const decals = new THREE.InstancedMesh(new THREE.PlaneGeometry(CELL * 0.98, CELL * 0.98), new THREE.MeshBasicMaterial({ map: concrete({ seed: type === 'copper' ? 45 : 44, stains: true, cracks: false }), color: stain, transparent: true, opacity: .72, depthWrite: false }), cells.length);
-      decals.userData.ownedMaterial = true;
-      let k = 0, d = 0;
-      for (const ci of cells) {
-        const c = this.cellCenter(ci % GRID_W, Math.floor(ci / GRID_W));
-        const by = this.baseHeightAt(c.x, c.z);
-        m.compose(pos.set(c.x, by + 0.03, c.z), q.setFromEuler(new THREE.Euler(-Math.PI / 2, 0, 0)), s.set(1, 1, 1)); decals.setMatrixAt(d++, m);
-        for (let a = 0; a < 3; a++) {
-          const ang = rnd() * Math.PI * 2, rr = 0.35 + rnd() * 0.45, sc = 0.7 + rnd() * 0.9;
-          m.compose(pos.set(c.x + Math.cos(ang) * rr, by + 0.15 * sc, c.z + Math.sin(ang) * rr), q.setFromEuler(new THREE.Euler(rnd() * 0.5, rnd() * 3, rnd() * 0.5)), s.set(sc * .85, sc * 1.2, sc * .85));
-          crystals.setMatrixAt(k++, m);
-        }
-      }
-      crystals.userData.oreType = type;
-      this.oreGroup.add(decals, crystals);
-    }
+    buildOreVisualsFor(this.ore, (x, z) => this.baseHeightAt(x, z), (i, j) => this.cellCenter(i, j), this.oreGroup);
   }
 
   update(dt, stats, fx) {
     this.time += dt;
+    this.oreGroup.userData.oreGlow?.update(this.time, this);
+    for (const [key, refill] of this.scrapRefills) {
+      if (this.time < refill.readyAt) continue;
+      const { type, i, j, rot } = refill.site;
+      if (this.placeStatic(type, i, j, rot, refill.remaining || undefined)) this.scrapRefills.delete(key);
+      else refill.readyAt = this.time + SCRAP_RETRY; // a player build may be using the cleared space
+    }
     this.bakeStatics();
     this.ensureGraph();
+    for (let k = this.scrapEffects.length - 1; k >= 0; k--) if (this.scrapEffects[k].update(dt)) {
+      const effect = this.scrapEffects.splice(k, 1)[0]; effect.root.removeFromParent(); disposeTree(effect.root);
+    }
     for (let k = this.zoneFalls.length - 1; k >= 0; k--) if (this.zoneFalls[k].update(dt)) {
       const effect = this.zoneFalls.splice(k, 1)[0]; effect.root.removeFromParent(); disposeTree(effect.root);
       this.rebuildZoneVisuals();
@@ -941,7 +1035,16 @@ export class World {
         const motion = part.userData.machineMotion;
         if (motion.kind === 'rotate') part.rotation[motion.axis] += dt * (running ? motion.speed : motion.idle ?? 0);
         if (motion.kind === 'stroke') part.position[motion.axis] = motion.base + (running ? motion.travel * (.5 + .5 * Math.sin(this.time * motion.speed)) : 0);
-        if (motion.kind === 'glow') part.material.emissiveIntensity = motion.idle + (running ? motion.busy * (.8 + .2 * Math.sin(this.time * 9)) : 0) + (m.pulse ?? 0) * .5;
+        if (motion.kind === 'glow') {
+          // `p.guideHighlight = { boost, color? }` is set externally by the guidance system.
+          const gh = p.guideHighlight, mat = part.material, boost = gh?.boost > 0 ? gh.boost : 0;
+          mat.emissiveIntensity = motion.idle + (running ? motion.busy * (.8 + .2 * Math.sin(this.time * 9)) : 0) + (m.pulse ?? 0) * .5 + boost;
+          if (boost && gh.color != null) {
+            const base = part.userData._baseEmissive ??= mat.emissive.clone();
+            mat.emissive.copy(base).lerp(guideTint.set(gh.color), .65);
+          } else if (part.userData._baseEmissive) mat.emissive.copy(part.userData._baseEmissive);
+        }
+        if (motion.kind === 'conveyor') animateConveyor(part, motion, running, dt);
         if (motion.kind === 'rollers' && running) {
           motion.angle += dt * motion.speed; rollerRotation.makeRotationX(motion.angle);
           motion.positions.forEach((pos, k) => part.setMatrixAt(k, rollerMatrix.makeTranslation(...pos).multiply(rollerRotation)));
@@ -950,6 +1053,7 @@ export class World {
       }
       if (p.label) this.drawLabel(p);
     }
+    for (const p of this.motionPieces) for (const part of p.animations) if (part.userData.machineMotion.kind === 'conveyor') animateConveyor(part, part.userData.machineMotion, true, dt);
   }
 
   drawLabel(p) {
@@ -1024,23 +1128,44 @@ export class World {
       if (flags & FLAG.blend) continue;
       const x = frames[o + F.x], y = frames[o + F.y], z = frames[o + F.z];
       if (cand && !this._nearCand(x, z, cand)) continue;
-      const h = this.heightAtWith(x, z, cand);
+      const h = this.heightAtWith(x, z, cand, y);
       if (h >= WALL_H) return k;
       if (flags & FLAG.wall) {
-        const supported = WALL_SUPPORT_PROBES.some(([dx, dz]) => this.heightAtWith(x + dx, z + dz, cand) >= y + WALL_SUPPORT_H);
+        const supported = WALL_SUPPORT_PROBES.some(([dx, dz]) => this.heightAtWith(x + dx, z + dz, cand, y) >= y + WALL_SUPPORT_H);
         if (!supported) return k;
       }
       if (flags & (FLAG.grinding | FLAG.lip)) {
         if (cand) continue;
         const g = this._nearestGrind(x, y, z, 0.8, 0.6, 0.6, flags & FLAG.lip ? 'coping' : null);
-        if (!g) return k;
+        if (!g && (h > y + 0.45 || !this._matchesDepletedScrap(x, y, z, flags))) return k;
       } else if (flags & FLAG.airborne) {
         if (h > y + 0.45) return k;
-      } else if (Math.abs(h - y) > 0.4) {
+      } else if (Math.abs(h - y) > 0.4 && (h > y || !this._matchesDepletedScrap(x, y, z, flags))) {
         return k;
       }
     }
     return -1;
+  }
+
+  /** Ghosts can replay their recorded contact with a depleted prop, which is absent from the live graph. */
+  _matchesDepletedScrap(x, y, z, flags) {
+    for (const { ghostSupport } of this.scrapRefills.values()) {
+      if (!ghostSupport) continue;
+      const { piece, grinds } = ghostSupport;
+      if (!this.zoneAtCell(piece.i, piece.j)?.unlocked) continue;
+      if (flags & (FLAG.grinding | FLAG.lip)) {
+        for (const { kind, pts } of grinds) {
+          if ((flags & FLAG.lip) && kind !== 'coping') continue;
+          for (let k = 1; k < pts.length; k++) {
+            if (grindContact(pts[k - 1], pts[k], x, y, z, 0.8, 0.6, 0.6)) return true;
+          }
+        }
+      } else {
+        const { u, v } = this.toLocal(piece, x, z), { def, y0 } = piece;
+        if (u >= 0 && u <= def.fw * CELL && v >= 0 && v <= def.fd * CELL && Math.abs(y0 + def.height(u, v) - y) <= 0.4) return true;
+      }
+    }
+    return false;
   }
 
   _nearCand(x, z, cand) {
@@ -1050,8 +1175,16 @@ export class World {
 
   // ---------- persistence ----------
   serialize() {
+    const scrap = {};
+    for (const p of this.pieces.values()) if (p.def.scrapCapacity && p.scrapRemaining < p.def.scrapCapacity) {
+      scrap[scrapSiteKey(p)] = { remaining: p.scrapRemaining };
+    }
+    for (const [key, refill] of this.scrapRefills) {
+      scrap[key] = { refillIn: Math.max(0, refill.readyAt - this.time), remaining: refill.remaining, depleted: refill.remaining === 0 };
+    }
     return {
       mapVersion: MAP_VERSION,
+      scrap,
       ore: [...this.ore],
       zones: this.zones.map(z => ({ id: z.id, unlocked: z.unlocked })),
       pieces: [...this.pieces.values()].filter(p => !p.static).map((p) => {
@@ -1080,7 +1213,8 @@ export class World {
   }
 
   load(data) {
-    this.resetMap(data.zones);
+    const savedScrap = data.scrap ?? {};
+    this.resetMap(data.zones, savedScrap, true);
     // Saves from the old 128 m indoor yard: shift the old Loading Dock onto the Harbor Plaza
     // (same relative starter layout), re-seat heights on the new terrain, and re-seed the ore.
     const legacy = (data.mapVersion ?? 1) < MAP_VERSION;
@@ -1106,6 +1240,7 @@ export class World {
       const p = this.place(s.type, s.i, s.j, s.rot, { id: s.id, axis: s.axis, y0: s.y0, machine, silent: true });
       if (p) p._links = s.links;
     }
+    for (const p of MAP.scrapPiles) this._restoreScrapSite(p, savedScrap);
     for (const p of this.pieces.values()) {
       if (p._links) { for (const l of p._links) { const q = this.pieces.get(l); if (p.type === 'rail' && q?.type === 'rail') this.linkRails(p, q); } delete p._links; }
     }

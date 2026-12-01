@@ -1,11 +1,17 @@
 // Playlist rotation via HTMLAudioElement (AAC in /music/), optionally routed
 // through WebAudio for ducking and a pause/shop lowpass muffle.
+//
+// The whole track list is shuffled up front, then played straight through in
+// that order. Each time the playlist wraps, it is reshuffled, avoiding starting
+// the new pass on the same track that just finished.
 
 export class Bgm {
   constructor(filenames, { volume = 0.42 } = {}) {
     this.tracks = filenames;
     this.volume = volume;
+    this.playlist = [];
     this.idx = 0;
+    this.lastTrack = null;
     this.audio = null;
     this.active = false;
     this.muted = false;
@@ -15,6 +21,20 @@ export class Bgm {
     this.duckGain = null;
     this._src = null;
     this._onEnd = () => this.advance();
+  }
+
+  /** Fisher-Yates shuffle of the track list, optionally not starting on `avoid`. */
+  _shuffle(avoid = null) {
+    const out = this.tracks.slice();
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    if (avoid && out.length > 1 && out[0] === avoid) {
+      const j = 1 + Math.floor(Math.random() * (out.length - 1));
+      [out[0], out[j]] = [out[j], out[0]];
+    }
+    return out;
   }
 
   url(name) {
@@ -61,7 +81,9 @@ export class Bgm {
   start() {
     if (!this.tracks.length) return;
     this.active = true;
-    this.playIndex(this.idx);
+    this.playlist = this._shuffle(this.lastTrack);
+    this.idx = 0;
+    this.playIndex(this.playlist[this.idx]);
   }
 
   stop() {
@@ -71,13 +93,18 @@ export class Bgm {
 
   advance() {
     if (!this.active) return;
-    this.idx = (this.idx + 1) % this.tracks.length;
-    this.playIndex(this.idx);
+    this.lastTrack = this.playlist[this.idx];
+    this.idx += 1;
+    if (this.idx >= this.playlist.length) {
+      this.playlist = this._shuffle(this.lastTrack);
+      this.idx = 0;
+    }
+    this.playIndex(this.playlist[this.idx]);
   }
 
-  playIndex(i) {
+  playIndex(track) {
     this.detach();
-    const a = new Audio(this.url(this.tracks[i]));
+    const a = new Audio(this.url(track));
     a.crossOrigin = 'anonymous';
     a.addEventListener('ended', this._onEnd);
     this.audio = a;

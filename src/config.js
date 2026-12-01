@@ -33,7 +33,49 @@ export const PHYS = {
   lipWindow: 0.18,      // release this close to a ramp lip for the launch bonus
   lipBonus: 0.75,       // extra pop at a lip at full charge (x ollieVel)
   manualMinSpeed: 1.5,  // need at least this much roll to start a manual; dropping below ends it cleanly
+  // forgiving landings: bail only when truly sideways (band half-width around 90deg); the wider ring around it is a sketchy save
+  landYawBail: 0.35,    // rad (~20deg) either side of perfectly sideways that still bails
+  landYawSketchy: 1.0,  // (~57deg) rad: off-axis beyond this (but not in the bail band) lands as a wobbly save, with a small speed hit
+  flipSaveWindow: 0.14, // fraction of the flip's remaining rotation that can still be saved on touchdown (sketchy)
+  sketchySpeed: 0.8,    // speed multiplier on a sketchy save
 };
+
+export const REVERT = {
+  window: 0.25,        // trigger timing either side of vert touchdown
+  duration: 0.24,      // stance pivot animation
+  manualWindow: 0.45,  // seconds to link a manual after a scoring revert
+};
+
+// THPS-style Up-Down / Down-Up manual taps (stick, d-pad, W/S, arrows)
+export const MANUAL_TAP = {
+  window: 0.28,         // max seconds between the two taps
+  threshold: 0.55,      // stick deflection that counts as a tap
+  airBuffer: 0.35,      // a tap this long before landing rolls straight into the manual
+};
+
+// Off-board Walk / Caveman mode (THUG)
+export const WALK = {
+  maxSpeed: 9.2,        // brisk run
+  accel: 46,
+  bodyRadius: 0.47,     // collision radius for walls / scenery (ground, walk, air)
+  turnRate: 9,          // rad/s: tight, near-instant pivots
+  stepUp: 1.15,         // hop up curbs / stairs this tall without stopping
+  hopTime: 0.32,
+  hopHeight: 0.5,
+  mountTime: 0.28,
+  mountSpeed: 3,        // roll speed when hopping back on
+};
+
+// THPS mid-grind double-tap trick switching
+export const GRIND_SWITCH = {
+  window: 0.32,         // max seconds between the two taps
+  cooldown: 0.35,       // anti-spam between switches
+  balanceNudge: 0.9,    // needle velocity kick on a switch (risk / reward)
+  points: 150,
+};
+
+// Extra POSE ids for the off-board rider (appended after the frame.js enum, so 9-float ghost recordings stay valid)
+export const WALK_POSE = { walk: 16, idleWalk: 17 };
 
 // Grind / manual balance meter (needle in -1..1, past either edge = bail)
 export const BALANCE = {

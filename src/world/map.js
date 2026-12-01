@@ -51,6 +51,27 @@ export const MAP = {
     prop('container', 150, 104), prop('boiler', 146, 128), prop('dumpster', 120, 52),
     prop('stairs', 142, 100), prop('scrapPile', 118, 108),
   ],
+  // Additional starting heaps. On load, saved player builds get first claim on these sites.
+  scrapPiles: [
+    prop('scrapPile', 88, 117),               // open plaza, east of the roll-in
+    prop('scrapPile', 45, 124, 1),            // overlook, around the south launch terrace
+    prop('scrapPile', 29, 126, 1),            // beside the west overlook container
+    prop('scrapPile', 66, 92, 1),             // north plaza, near the loading dock's columns
+    // Junk Cartographer hunt: hidden sites in the later districts, several tucked into nooks.
+    // Each was checked for a free 1-cell margin, flat walkable deck, no ramps/stairs/water/solids,
+    // >=4 m from any grind line, >=10 m from gates, and an open approach arc.
+    prop('scrapPile', 61, 75),                // overpass deck: west pocket behind the loading dock
+    prop('scrapPile', 97, 46),                // overpass deck: far north-east corner
+    prop('boiler', 77, 49),                   // overpass deck: tucked just east of The Spur
+    prop('scrapPile', 76, 41),                // upper foundry: south lip above the overpass deck
+    prop('scrapPile', 149, 8),                // upper foundry: far north-east corner, past the colonnade
+    prop('scrapPile', 150, 38),               // upper foundry: south-east nook
+    prop('scrapPile', 151, 72),               // sunken bowl yard: east wall nook
+    prop('scrapPile', 110, 85),               // sunken bowl yard: west wall, under the plaza edge
+    prop('scrapPile', 110, 50),               // sunken bowl yard: north-west corner
+    prop('scrapPile', 58, 8),                 // scrap high: far north-east corner
+    prop('scrapPile', 8, 60),                 // scrap high: west wall nook above the low terrace
+  ],
   ore: [
     { type: 'ore', rect: [L + 6, J + 8, L + 11, J + 10] },   // tutorial seam: the player lays the first rail here
     { type: 'ore', rect: [80, 20, 87, 22] },                 // foundry terrace
@@ -69,3 +90,24 @@ export const MAP = {
     { type: 'kicker', i: L + 12, j: J + 13, rot: 3 },
   ],
 };
+
+// ---------- scrap sites (finite, refilling collectibles) ----------
+// Static types that hold a finite scrap stock (mirrors `scrapCapacity` in pieces/props.js;
+// kept here so stats/progression can count sites without importing the piece registry).
+export const SCRAP_SITE_TYPES = new Set(['scrapPile', 'boiler']);
+/** Stable per-site key, shared by world.js save data and the player's found-set. */
+export const scrapSiteKey = ({ type, i, j }) => `${type}:${i}:${j}`;
+
+/** Zone id that owns cell (i, j); first listed zone wins, as in World#zoneAtCell. */
+export function zoneIdAtCell(i, j) {
+  for (const z of MAP.zones) {
+    for (const r of [z.rect, ...(z.rects ?? [])]) if (i >= r[0] && i <= r[2] && j >= r[1] && j <= r[3]) return z.id;
+  }
+  return null;
+}
+
+/** Every scrap site on the map: { type, i, j, rot, key, zone }. */
+export const SCRAP_SITES = [...MAP.statics, ...MAP.scrapPiles]
+  .filter((p) => SCRAP_SITE_TYPES.has(p.type))
+  .map((p) => ({ ...p, key: scrapSiteKey(p), zone: zoneIdAtCell(p.i, p.j) }));
+export const SCRAP_SITE_ZONE = new Map(SCRAP_SITES.map((s) => [s.key, s.zone]));

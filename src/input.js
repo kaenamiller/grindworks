@@ -1,6 +1,8 @@
 // Unified keyboard + gamepad input. Actions expose held / pressed (edge) state per frame.
 // Gamepad uses the W3C "standard" mapping (Xbox / PlayStation layouts).
 
+import { MANUAL_TAP, GRIND_SWITCH } from './config.js';
+
 const KEYMAP = {
   up: ['KeyW', 'ArrowUp'],
   down: ['KeyS', 'ArrowDown'],
@@ -11,6 +13,7 @@ const KEYMAP = {
   grab: ['KeyK'],
   grind: ['KeyL'],
   manual: ['ShiftLeft', 'ShiftRight', 'KeyI'],
+  revert: ['KeyO'],  // switch stance · Revert on a vert landing (pad LT/RT)
   record: ['KeyR'],
   cancel: ['Backspace', 'KeyC'],
   mode: ['Tab'],
@@ -26,6 +29,7 @@ const KEYMAP = {
   rewind: ['KeyZ'],  // 1.5s VHS rewind while recording
   rush: ['KeyF'],    // skate: trigger banked Freight Rush · build: filter Stash Crate
   undo: ['KeyU'],    // build mode undo
+  dismount: ['KeyV'], // THUG: hop off the board into Walk / Caveman mode (press again to hop back on)
 };
 
 // standard mapping indices
@@ -34,10 +38,9 @@ const PAD = {
   grab: [1],       // B / Circle
   flip: [2],       // X / Square
   grind: [3],      // Y / Triangle
-  manual: [7, 5],  // RT / RB
+  revert: [6, 7],  // LT / RT
   mode: [8],       // Back / Select / Share
   record: [9],     // Start / Options
-  cancel: [6],     // LT
   rotate: [3],
   rotCamL: [4],    // LB
   rotCamR: [5],
@@ -47,6 +50,15 @@ const PAD = {
   rewind: [4],     // LB while recording
   rush: [10],      // left-stick click in skate mode
 };
+// Chords: all listed buttons must be down. THPS4/THUG layout recap:
+//   A Ollie, X Flip, B Grab, Y Grind, LT/RT switch stance (Revert on a vert landing),
+//   stick Up-Down Manual / Down-Up Nose Manual, LB/RB camera + spin, Start record,
+//   LB + RB together = dismount (Walk / Caveman) -- no single button free without colliding.
+// Recording (handled in main): tap LB = 1.5s rewind, hold LB ~1s = cancel take.
+const PAD_CHORDS = {
+  dismount: [[4, 5]],
+};
+export const BINDINGS = { KEYMAP, PAD, PAD_CHORDS };
 
 export class Input {
   constructor() {
@@ -59,6 +71,15 @@ export class Input {
     this.axes = [0, 0, 0, 0];
     this.lastDevice = 'keyboard';
     this.enabled = true;
+    this.now = 0;
+    // stick-y tap tracking for Up-Down / Down-Up manuals
+    this._yState = 0;            // -1 down, 0 neutral, 1 up
+    this._lastTap = { dir: 0, t: -Infinity };
+    this._manualEvent = null;    // { kind: 'manual'|'nose', t }
+    this._manualFrame = null;
+    this._lastMouse = null;
+    this._lastPress = {};        // action -> time of its last press (double-tap tracking)
+    this._doubleFrame = new Set();
     this._suppress = new Set();
     window.addEventListener('keydown', (e) => {
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
@@ -66,6 +87,16 @@ export class Input {
       if (!this.keys.has(e.code)) this.pressedKeys.add(e.code);
       this.keys.add(e.code);
       this.lastDevice = 'keyboard';
+    });
+    window.addEventListener('mousedown', () => { this.lastDevice = 'keyboard'; });
+    window.addEventListener('wheel', () => { this.lastDevice = 'keyboard'; }, { passive: true });
+    window.addEventListener('mousemove', (e) => {
+      const m = this._lastMouse, x = e.clientX, y = e.clientY;
+      if (!m) { this._lastMouse = { x, y }; return; }
+      if (Math.hypot(x - m.x, y - m.y) > 6 || Math.hypot(e.movementX || 0, e.movementY || 0) > 6) {
+        this.lastDevice = 'keyboard';
+        m.x = x; m.y = y;
+      }
     });
     window.addEventListener('keyup', (e) => { this.keys.delete(e.code); });
     window.addEventListener('blur', () => { this.keys.clear(); });
@@ -81,7 +112,10 @@ export class Input {
     for (const p of pads) if (p && p.connected) { this.pad = p; break; }
     this.prevPadButtons = this.padButtons;
     if (this.pad) {
-      this.padButtons = this.pad.buttons.map((b) => b.pressed || b.value > 0.5);
+      this.padButtons = this.pad.buttons.map((b, i) => {
+        if (i === 6 || i === 7) return this.prevPadButtons[i] ? b.value >= 0.25 : b.value > 0.5;
+        return b.pressed || b.value > 0.5;
+      });
       const dz = (v) => (Math.abs(v) < 0.18 ? 0 : v);
       this.axes = [dz(this.pad.axes[0] || 0), dz(this.pad.axes[1] || 0), dz(this.pad.axes[2] || 0), dz(this.pad.axes[3] || 0)];
       // d-pad as stick fallback
@@ -90,16 +124,80 @@ export class Input {
       if (b[13]) this.axes[1] = 1;
       if (b[14]) this.axes[0] = -1;
       if (b[15]) this.axes[0] = 1;
-      if (this.padButtons.some((x, i) => x && !this.prevPadButtons[i]) || this.axes.some((a) => a !== 0)) this.lastDevice = 'gamepad';
+      // any button press, stick motion, or analog trigger pull (triggers are buttons 6 / 7)
+      const trig = (this.pad.buttons[6]?.value ?? 0) > 0.15 || (this.pad.buttons[7]?.value ?? 0) > 0.15;
+      if (this.padButtons.some((x, i) => x && !this.prevPadButtons[i]) || this.axes.some((a) => a !== 0) || trig) this.lastDevice = 'gamepad';
     } else {
       this.padButtons = [];
       this.axes = [0, 0, 0, 0];
     }
+    this._detectManualTap();
+    this._detectDoubleTaps();
     // release only once the key is up AND its press has been swallowed (a tap can go down+up inside one frame)
     for (const a of [...this._suppress]) {
       const tapped = KEYMAP[a]?.some((k) => this.framePressed?.has(k)) || PAD[a]?.some((i) => this.padButtons[i] && !this.prevPadButtons[i]);
       if (!this._rawHeld(a) && !tapped) this._suppress.delete(a);
     }
+  }
+
+  /** Up-Down / Down-Up tap detection on the vertical stick (keys, d-pad, analog). */
+  _detectManualTap() {
+    const now = performance.now() / 1000;
+    this.now = now;
+    this._manualFrame = null;
+    if (!this.enabled) { this._yState = 0; return; }
+    const y = this.stick().y;
+    const st = y > MANUAL_TAP.threshold ? 1 : y < -MANUAL_TAP.threshold ? -1 : 0;
+    if (st !== 0 && st !== this._yState) {
+      const prev = this._lastTap;
+      if (prev.dir !== 0 && prev.dir !== st && now - prev.t <= MANUAL_TAP.window) {
+        // Up then Down = manual, Down then Up = nose manual
+        const kind = st === -1 ? 'manual' : 'nose';
+        this._manualEvent = { kind, t: now };
+        this._manualFrame = kind;
+        this._lastTap = { dir: 0, t: -Infinity };
+      } else this._lastTap = { dir: st, t: now };
+    }
+    this._yState = st;
+  }
+
+  /** Double-tap tracking for the trick buttons (Flip / Grab / Grind). */
+  _detectDoubleTaps() {
+    this._doubleFrame.clear();
+    for (const a of ['flip', 'grab', 'grind']) {
+      if (!this.pressed(a)) continue;
+      const last = this._lastPress[a] ?? -Infinity;
+      if (this.now - last <= GRIND_SWITCH.window) { this._doubleFrame.add(a); this._lastPress[a] = -Infinity; }
+      else this._lastPress[a] = this.now;
+    }
+  }
+
+  /** True on the frame `action` was pressed a second time within the double-tap window. */
+  doubleTap(action) { return this._doubleFrame.has(action); }
+
+  /** Seconds since `action` was last tapped as a first tap (Infinity if none / already doubled). */
+  sinceTap(action) { return this.now - (this._lastPress[action] ?? -Infinity); }
+
+  /** True on the frame an Up-Down / Down-Up was completed. */
+  manualTap() { return this._manualFrame !== null; }
+
+  /** 'manual' (Up-Down) | 'nose' (Down-Up) on the frame it fired, else null. */
+  manualDir() { return this._manualFrame; }
+
+  /** Last tap kind still inside the air-landing buffer window (default 0.35s), else null. */
+  manualBuffered(window = MANUAL_TAP.airBuffer) {
+    const e = this._manualEvent;
+    return e && this.now - e.t <= window ? e.kind : null;
+  }
+
+  /** Forget the buffered tap once it has been consumed. */
+  consumeManualTap() { this._manualEvent = null; }
+
+  _chord(action, edge) {
+    const chords = PAD_CHORDS[action];
+    if (!chords) return false;
+    return chords.some((c) => c.every((i) => this.padButtons[i]) &&
+      (!edge || c.some((i) => !this.prevPadButtons[i])));
   }
 
   /** Swallow these actions until each is released (overlay close must not leak into skate). */
@@ -111,7 +209,7 @@ export class Input {
   _rawHeld(action) {
     if (KEYMAP[action]?.some((k) => this.keys.has(k))) return true;
     if (PAD[action]?.some((i) => this.padButtons[i])) return true;
-    return false;
+    return this._chord(action, false);
   }
 
   held(action) {
@@ -119,7 +217,7 @@ export class Input {
     if (this._suppress.has(action)) return false;
     if (KEYMAP[action]?.some((k) => this.keys.has(k))) return true;
     if (PAD[action]?.some((i) => this.padButtons[i])) return true;
-    return false;
+    return this._chord(action, false);
   }
 
   pressed(action) {
@@ -127,7 +225,7 @@ export class Input {
     if (this._suppress.has(action)) return false;
     if (KEYMAP[action]?.some((k) => this.framePressed?.has(k))) return true;
     if (PAD[action]?.some((i) => this.padButtons[i] && !this.prevPadButtons[i])) return true;
-    return false;
+    return this._chord(action, true);
   }
 
   /** Left stick / WASD as a vector. x: right+, y: up+ */
@@ -150,6 +248,4 @@ export class Input {
     if (Math.abs(s.y) >= Math.abs(s.x)) return s.y > 0 ? 'u' : 'd';
     return s.x > 0 ? 'r' : 'l';
   }
-
-  padTriggerManual() { return this.pad ? (this.pad.buttons[7]?.value ?? 0) > 0.3 : false; }
 }

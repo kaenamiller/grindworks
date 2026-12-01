@@ -3,13 +3,11 @@ import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { EffectComposer } from 'three/examples/jsm/postprocessing/EffectComposer.js';
 import { CELL, GRID_W, GRID_H, HALF_W, HALF_H } from '../config.js';
-import { toon } from './toon.js';
+import { toon, celUniforms } from './toon.js';
 import { PostComposer } from './postprocess.js';
-import { getTerrain, buildTerrainMeshes, waterRects, shoreSegments, WATER_Y, SEABED, RIM_Y } from '../world/terrain.js';
-import {
-  concrete, graffitiTag, poster, chainLink, material, flat, corrugated,
-  smokePuff, rippleRing, paintTag, drawBillboard, drawNeon,
-} from './textures.js';
+import { getTerrain, buildTerrainMeshes, waterRects, shoreSegments, WATER_Y, SEABED, RIM_Y, PLANTERS, RING_PYLONS, LAYOUT, PADS, WEAR, QUAY_RAILS, QUAY_RAIL_H, QUAY_RAIL_POST_GAP,
+  WALL_BAYS, WALL_RAILS, WALL_RAIL_H, SCENERY, SIGNS, BOARDS, VIADUCT, kioskPoses, stairRailPath } from '../world/terrain.js';
+import { graffitiTag, poster, smokePuff, rippleRing, paintTag, drawNeon } from './textures.js';
 
 const _d = new THREE.Object3D();
 const _c = new THREE.Color();
@@ -21,7 +19,8 @@ const ENV = {
   fog: 0xb8dcff,      // soft bright cyan-lavender distance haze
   sun: 0xfff4d6,      // warm bright sunlight
   hemiSky: 0xd8efff,
-  hemiGnd: 0x6e7898,
+  hemiGnd: 0x7488ad,  // Direction G cool slate-blue bounce (matches the cel shadow band)
+  ambient: 0xd4def0,
   sodium: 0xffb024,
   sunI: 2.2,
   hemiI: 1.85,
@@ -89,8 +88,17 @@ const PAL = {
   tangerine: '#ff7a1a', violet: '#8a4bff', mint: '#3ee0b0', silver: '#c9d2e0', glass: '#6f9fe0',
   sky: '#a8d8ff', pcoral: '#ff9ab4', pmint: '#a6f0d6', plav: '#c4b8ff', pyellow: '#fff0a0',
 };
+// Direction G ("Vertical Skyway Drydock") master palette: sunlit cream concrete, cool slate/charcoal
+// structure, matte white titanium, restrained safety-coral + ochre accents, turquoise harbor water.
+const G = {
+  cream: '#efe2c8', cream2: '#e5d8be', white: '#f2f0ea', white2: '#e2e0da', conc: '#d9d3c6',
+  slate: '#3b465e', char: '#283044', slateM: '#4a5672', slateL: '#5a6b88', slateB: '#9fb0cc', haze: '#c9d3e6',
+  coral: '#f06438', ochre: '#f2b830', turq: '#22b5c8', steel: '#4e6a9a', glass: '#7f9cc8',
+};
 const SUN_V = new THREE.Vector3(-90, 72, 48).normalize();
-const CEL_SHADE = new THREE.Color().setRGB(0.608, 0.659, 0.847); // matches toon.js uCelShadow
+// Baked shadow side for unlit MeshBasic scenery: read straight from toon.js so it always matches the
+// live cel shadow band (Direction G cool slate-blue #7488AD family).
+const CEL_SHADE = (() => { const v = celUniforms.uCelShadow.value; return new THREE.Color().setRGB(v.x, v.y, v.z); })();
 
 /**
  * Tag a geometry with a flat vertex colour. With `bake`, faces turned away from the sun get the
@@ -174,85 +182,47 @@ function atlasTex(c, { srgb = true } = {}) {
 
 const faceOrigin = (x, z) => Math.atan2(-x, -z);
 
-// Billboard atlas: 2 × 5 panels of 512×192 (rooftop boards, banners, viaduct hangers).
-const BB_W = 1024, BB_H = 1024, BB_PW = 512, BB_PH = 192;
-const BB_PANELS = [
-  ['GRIND', { bg: PAL.cobalt, fg: '#ffffff', accent: PAL.yellow }],
-  ['FLOW', { bg: PAL.coral, fg: '#ffffff', accent: PAL.cyan }],
-  ['CYBER', { bg: INK, fg: PAL.cyan, accent: PAL.coral }],
-  ['WORKS', { bg: PAL.yellow, fg: '#ffffff', accent: PAL.coral }],
-  ['', { bg: PAL.yellow, accent: INK, style: 'chevron' }],
-  ['', { bg: '#ffffff', accent: PAL.cobalt, fg: PAL.yellow, style: 'stripes' }],
-  ['GRINDWORKS', { bg: PAL.mint, fg: '#ffffff', accent: PAL.violet }],
-  ['', { bg: PAL.cyan, accent: '#ffffff', style: 'chevron' }],
-  ['PLAZA', { bg: PAL.violet, fg: PAL.yellow, accent: PAL.coral }],
-  ['>>>', { bg: PAL.tangerine, fg: '#ffffff', accent: PAL.yellow }],
-];
-let _bbAtlas = null;
-function billboardAtlas() {
-  if (_bbAtlas) return _bbAtlas;
-  const c = document.createElement('canvas');
-  c.width = BB_W; c.height = BB_H;
-  const g = c.getContext('2d');
-  g.fillStyle = '#ffffff';
-  g.fillRect(0, 0, BB_W, BB_H);
-  BB_PANELS.forEach(([text, o], i) => drawBillboard(g, (i % 2) * BB_PW, Math.floor(i / 2) * BB_PH, BB_PW, BB_PH, text, o));
-  _bbAtlas = atlasTex(c);
-  return _bbAtlas;
-}
-const bbRect = (i) => [(i % 2) * BB_PW + 3, Math.floor(i / 2) * BB_PH + 3, BB_PW - 6, BB_PH - 6];
-function bbPlane(i, w, h, x, y, z, ry) {
-  return atlasPlane(w, h, bbRect(i), BB_W, BB_H, x, y, z, ry);
-}
-
 // Mural atlas (1024²): 4 wide murals 512×256, 8 tags 256×128, 5 gig posters 204×256.
 const MU = 1024;
 const MURALS = [
-  ['GRIND', PAL.coral, [PAL.cyan, PAL.yellow, PAL.violet]],
-  ['FLOW', PAL.cyan, [PAL.coral, PAL.lime, PAL.cobalt]],
-  ['CYBER', PAL.lime, [PAL.violet, PAL.cyan, PAL.coral]],
-  ['WORKS', PAL.yellow, [PAL.cobalt, PAL.coral, PAL.mint]],
+  ['GRIND', G.coral, [G.turq, G.ochre, '#7a5cc8']],
+  ['FLOW', G.turq, [G.coral, G.ochre, G.steel]],
+  ['CYBER', G.ochre, ['#7a5cc8', G.turq, G.coral]],
+  ['WORKS', G.ochre, [G.steel, G.coral, G.turq]],
 ];
 const TAGS = [
-  ['SCAB', PAL.coral], ['NULL', PAL.cyan], ['GG', PAL.yellow], ['NOBOSS', PAL.lime],
-  ['SHIFT', PAL.tangerine], ['JAM', PAL.violet], ['RIDE', PAL.mint], ['ZOOM', PAL.cobalt],
+  ['SCAB', G.coral], ['NULL', G.turq], ['GG', G.ochre], ['NOBOSS', '#9ad94a'],
+  ['SHIFT', G.coral], ['JAM', '#9a7cf0'], ['RIDE', G.turq], ['ZOOM', G.ochre],
 ];
 const muralRect = (i) => [(i % 2) * 512 + 2, Math.floor(i / 2) * 256 + 2, 508, 252];
 const tagRect = (i) => [(i % 4) * 256, 512 + Math.floor(i / 4) * 128, 256, 128];
 const posterRect = (i) => [i * 204 + 2, 768, 200, 254];
 
+/** Full-bleed rectangular wall piece (sized for the recessed TerraceWallBay alcoves). */
 function drawMural(g, x, y, w, h, text, color, bgs, seed) {
   const r = rand(seed * 7 + 3);
   g.save();
-  g.beginPath();
-  // blobby wildstyle backdrop with an irregular, painted edge
-  const cx = x + w / 2, cy = y + h / 2;
-  for (let i = 0; i <= 28; i++) {
-    const a = (i / 28) * Math.PI * 2;
-    const rr = 0.86 + r() * 0.12;
-    const px = cx + Math.cos(a) * (w / 2 - 6) * rr, py = cy + Math.sin(a) * (h / 2 - 6) * rr;
-    i ? g.lineTo(px, py) : g.moveTo(px, py);
-  }
-  g.closePath();
-  g.fillStyle = bgs[0];
-  g.fill();
-  g.lineWidth = 6; g.strokeStyle = INK; g.stroke();
-  g.clip();
-  // diagonal colour slabs, sunburst, dots
+  g.beginPath(); g.rect(x, y, w, h); g.clip();
+  g.fillStyle = bgs[0]; g.fillRect(x, y, w, h);
+  // bold diagonal colour slabs, a sun disc, a halftone field and speed bars
   g.fillStyle = bgs[1];
-  g.beginPath(); g.moveTo(x, y + h * 0.7); g.lineTo(x + w * 0.55, y); g.lineTo(x + w * 0.75, y); g.lineTo(x + w * 0.2, y + h); g.lineTo(x, y + h); g.closePath(); g.fill();
+  g.beginPath(); g.moveTo(x, y + h * 0.78); g.lineTo(x + w * 0.5, y); g.lineTo(x + w * 0.74, y); g.lineTo(x + w * 0.22, y + h); g.lineTo(x, y + h); g.closePath(); g.fill();
   g.fillStyle = bgs[2];
-  g.beginPath(); g.arc(x + w * (0.72 + r() * 0.1), y + h * 0.42, h * 0.34, 0, Math.PI * 2); g.fill();
-  g.fillStyle = 'rgba(255,255,255,0.75)';
-  for (let k = 0; k < 40; k++) { g.beginPath(); g.arc(x + r() * w, y + r() * h, 2 + r() * 5, 0, Math.PI * 2); g.fill(); }
+  g.beginPath(); g.arc(x + w * (0.74 + r() * 0.08), y + h * 0.46, h * 0.36, 0, Math.PI * 2); g.fill();
+  g.fillStyle = 'rgba(255,255,255,0.55)';
+  for (let k = 0; k < 90; k++) { const px = x + w * 0.04 + (k % 15) * w * 0.022, py = y + h * 0.1 + Math.floor(k / 15) * h * 0.06; g.beginPath(); g.arc(px, py, 1.5 + (k % 15) * 0.25, 0, Math.PI * 2); g.fill(); }
+  g.fillStyle = 'rgba(40,48,68,0.35)';
+  for (let k = 0; k < 5; k++) g.fillRect(x + w * (0.55 + k * 0.07), y + h * 0.82, w * 0.05, h * 0.1);
   g.restore();
   g.save();
-  g.translate(cx, cy + 6);
-  g.rotate((r() - 0.5) * 0.12);
+  g.translate(x + w / 2, y + h / 2 + 6);
+  g.rotate((r() - 0.5) * 0.1);
   g.font = '900 120px Impact, "Arial Black", sans-serif';
   const tw = g.measureText(text).width;
-  paintTag(g, text, { size: Math.min(128, 128 * (w * 0.78) / Math.max(1, tw)), color, seed, accent: bgs[2] === color ? PAL.yellow : bgs[2] });
+  paintTag(g, text, { size: Math.min(128, 128 * (w * 0.78) / Math.max(1, tw)), color, seed, accent: bgs[2] === color ? G.ochre : bgs[2] });
   g.restore();
+  // crisp charcoal border so the panel reads as a framed architectural insert
+  g.strokeStyle = G.char; g.lineWidth = 6; g.strokeRect(x + 3, y + 3, w - 6, h - 6);
 }
 
 let _muAtlas = null;
@@ -267,6 +237,211 @@ function muralAtlas() {
   for (let i = 0; i < 5; i++) { const [x, y, w, h] = posterRect(i); g.drawImage(poster(i + 1).image, x, y, w, h); }
   _muAtlas = atlasTex(c);
   return _muAtlas;
+}
+
+// ---------------------------------------------------------------------------------------------
+// Full-wall wildstyle murals. Atlas 2048² = four 2048×512 (4:1) full-bleed pieces: diagonal colour
+// fields, ink-outlined geometric shards, bubbles, halftone, arrows, then a huge slanted 3D wildstyle
+// word with drips + sparkles. Walls map the strip's height to their own full height and crop along u
+// (never stretched), so a 12 m terrace wall and a 6 m bay both read as one continuous piece.
+// ---------------------------------------------------------------------------------------------
+const WS_W = 2048, WS_H = 512;
+const PINK = '#ff4f8b', VIOLET = '#9a5cf0', LIME = '#a6f226', ICE = '#3fe6ff';
+const WILD = [
+  { word: 'GRINDWORKS', bg: '#2b2f63', pal: [PINK, G.turq, G.ochre, VIOLET, G.coral, LIME, ICE], fill: G.ochre, accent: PINK },
+  { word: 'SKYWAY', bg: '#0f6f7c', pal: [G.ochre, PINK, VIOLET, G.coral, '#f2f0ea', LIME, ICE], fill: PINK, accent: G.ochre },
+  { word: 'DRYDOCK', bg: '#5b2c7a', pal: [G.turq, G.ochre, PINK, LIME, G.coral, ICE, '#f2f0ea'], fill: LIME, accent: G.turq },
+  { word: 'NOBOSS', bg: '#c94a28', pal: ['#2b2f63', G.turq, G.ochre, VIOLET, LIME, '#f2f0ea', PINK], fill: ICE, accent: '#2b2f63' },
+];
+const WILD_N = WILD.length;
+
+function drawWildstyle(g, y0, spec, seed) {
+  const r = rand(seed * 977 + 13), W = WS_W, H = WS_H, P = spec.pal;
+  const pick = () => P[Math.floor(r() * P.length)];
+  g.save();
+  g.beginPath(); g.rect(0, y0, W, H); g.clip();
+  g.translate(0, y0);
+  g.lineJoin = 'miter'; g.miterLimit = 3;
+  g.fillStyle = spec.bg; g.fillRect(0, 0, W, H);
+  // 1. raking diagonal colour fields
+  for (let i = 0; i < 11; i++) {
+    const x = (i / 11) * W * 1.1 - 80 + (r() - 0.5) * 120, w = 120 + r() * 240;
+    g.fillStyle = pick(); g.globalAlpha = 0.9;
+    g.beginPath(); g.moveTo(x, H + 10); g.lineTo(x + w * 0.55, -10); g.lineTo(x + w * 0.55 + w * (0.25 + r() * 0.35), -10); g.lineTo(x + w * 0.8, H + 10); g.closePath(); g.fill();
+  }
+  g.globalAlpha = 1;
+  // 2. sunburst + bubbles
+  for (let k = 0; k < 2; k++) {
+    const cx = W * (0.15 + 0.7 * r()), cy = H * (0.3 + 0.4 * r()), R = H * (0.7 + r() * 0.4);
+    g.fillStyle = 'rgba(255,255,255,0.13)';
+    for (let a = 0; a < 24; a += 2) {
+      const a0 = (a / 24) * Math.PI * 2, a1 = ((a + 1) / 24) * Math.PI * 2;
+      g.beginPath(); g.moveTo(cx, cy); g.lineTo(cx + Math.cos(a0) * R, cy + Math.sin(a0) * R); g.lineTo(cx + Math.cos(a1) * R, cy + Math.sin(a1) * R); g.closePath(); g.fill();
+    }
+  }
+  for (let i = 0; i < 7; i++) {
+    const cx = r() * W, cy = r() * H, R = 30 + r() * 90;
+    g.beginPath(); g.arc(cx, cy, R, 0, Math.PI * 2); g.fillStyle = pick(); g.fill();
+    g.lineWidth = 8; g.strokeStyle = INK; g.stroke();
+    g.beginPath(); g.arc(cx - R * 0.25, cy - R * 0.25, R * 0.62, Math.PI * 1.05, Math.PI * 1.55); g.lineWidth = R * 0.12; g.strokeStyle = 'rgba(255,255,255,0.85)'; g.stroke();
+  }
+  // 3. ink-outlined geometric shards
+  for (let i = 0; i < 30; i++) {
+    const cx = r() * W, cy = r() * H, s = 36 + r() * 110, n = 3 + Math.floor(r() * 3);
+    g.beginPath();
+    for (let k = 0; k < n; k++) {
+      const a = (k / n) * Math.PI * 2 + r() * 0.8, rr = s * (0.45 + r() * 0.8);
+      g[k ? 'lineTo' : 'moveTo'](cx + Math.cos(a) * rr * 1.7, cy + Math.sin(a) * rr);
+    }
+    g.closePath(); g.fillStyle = pick(); g.fill(); g.lineWidth = 7; g.strokeStyle = INK; g.stroke();
+    if (r() < 0.5) { g.lineWidth = 3; g.strokeStyle = 'rgba(255,255,255,0.7)'; g.stroke(); }
+  }
+  // 4. halftone fields + speed bars
+  for (let k = 0; k < 3; k++) {
+    const x0 = r() * W * 0.85, y0b = r() * H * 0.7, col = r() < 0.5 ? 'rgba(255,255,255,0.75)' : 'rgba(27,18,48,0.5)';
+    g.fillStyle = col;
+    for (let i = 0; i < 14; i++) for (let j = 0; j < 7; j++) {
+      g.beginPath(); g.arc(x0 + i * 18 + (j & 1) * 9, y0b + j * 16, 1.5 + i * 0.45, 0, Math.PI * 2); g.fill();
+    }
+  }
+  for (let k = 0; k < 4; k++) {
+    const y = H * (0.12 + r() * 0.76), x = r() * W * 0.8, w = 200 + r() * 400, col = pick();
+    for (let j = 0; j < 3; j++) { g.fillStyle = INK; g.fillRect(x + j * 30 - 4, y + j * 22 - 4, w - j * 60 + 8, 16); g.fillStyle = col; g.fillRect(x + j * 30, y + j * 22, w - j * 60, 8); }
+  }
+  // 5. wildstyle arrows (ink stroke under a colour stroke, chunky heads)
+  const arrow = (pts, col, wd) => {
+    for (const [lw, c] of [[wd + 16, INK], [wd, col]]) {
+      g.lineWidth = lw; g.strokeStyle = c; g.lineCap = 'butt';
+      g.beginPath(); pts.forEach(([x, y], i) => g[i ? 'lineTo' : 'moveTo'](x, y)); g.stroke();
+    }
+    const [x1, y1] = pts[pts.length - 1], [x0, y0a] = pts[pts.length - 2], a = Math.atan2(y1 - y0a, x1 - x0), h = wd * 2.4;
+    g.beginPath(); g.moveTo(x1 + Math.cos(a) * h, y1 + Math.sin(a) * h);
+    g.lineTo(x1 + Math.cos(a + 2.2) * h, y1 + Math.sin(a + 2.2) * h); g.lineTo(x1 + Math.cos(a - 2.2) * h, y1 + Math.sin(a - 2.2) * h); g.closePath();
+    g.fillStyle = col; g.fill(); g.lineWidth = 8; g.strokeStyle = INK; g.stroke();
+  };
+  for (let i = 0; i < 7; i++) {
+    const x = r() * W, y = r() * H, n = 3 + Math.floor(r() * 2), pts = [[x, y]];
+    for (let k = 1; k < n; k++) pts.push([pts[k - 1][0] + 60 + r() * 160, pts[k - 1][1] + (r() - 0.5) * 220]);
+    arrow(pts, pick(), 16 + r() * 14);
+  }
+  // 6. the piece: a huge slanted 3D word
+  g.save();
+  g.font = '900 100px Impact, "Arial Black", sans-serif';
+  const tw = [...spec.word].reduce((a, ch) => a + g.measureText(ch).width * 0.92, 0);
+  const size = Math.min(430, 100 * (W * 0.84) / Math.max(1, tw));
+  g.translate(W / 2 + 30, H * 0.5 + size * 0.26);
+  g.transform(1, 0, -0.2, 1, 0, 0);
+  paintTag(g, spec.word, { size, color: spec.fill, accent: spec.accent, fill2: '#ffffff', seed: seed + 3 });
+  g.restore();
+  // 7. drips, sparkles, splatter
+  for (let i = 0; i < 26; i++) {
+    const x = r() * W, y = H * (0.55 + r() * 0.25), l = 20 + r() * 90, w = 5 + r() * 7, col = r() < 0.5 ? spec.fill : pick();
+    g.fillStyle = col; g.fillRect(x - w / 2, y, w, l);
+    g.beginPath(); g.arc(x, y + l, w * 0.75, 0, Math.PI * 2); g.fill();
+  }
+  for (let i = 0; i < 14; i++) {
+    const x = r() * W, y = r() * H, s = 10 + r() * 22;
+    g.fillStyle = '#ffffff';
+    g.beginPath(); g.moveTo(x, y - s); g.lineTo(x + s * 0.22, y - s * 0.22); g.lineTo(x + s, y); g.lineTo(x + s * 0.22, y + s * 0.22);
+    g.lineTo(x, y + s); g.lineTo(x - s * 0.22, y + s * 0.22); g.lineTo(x - s, y); g.lineTo(x - s * 0.22, y - s * 0.22); g.closePath(); g.fill();
+  }
+  for (let i = 0; i < 160; i++) { g.fillStyle = pick(); g.beginPath(); g.arc(r() * W, r() * H, 1 + r() * 4, 0, Math.PI * 2); g.fill(); }
+  g.restore();
+}
+
+let _wildAtlas = null, _wildMat = null;
+function wildAtlas() {
+  if (_wildAtlas) return _wildAtlas;
+  const c = document.createElement('canvas');
+  c.width = WS_W; c.height = WS_H * WILD_N;
+  const g = c.getContext('2d');
+  WILD.forEach((spec, i) => drawWildstyle(g, i * WS_H, spec, i + 1));
+  _wildAtlas = atlasTex(c);
+  _wildAtlas.anisotropy = 8;
+  return _wildAtlas;
+}
+/** Cel mural material: atlas x baked contact AO in vertex colours; pulled toward the camera so it never z-fights. */
+function wildMat() {
+  if (_wildMat) return _wildMat;
+  _wildMat = toon(0xffffff, { map: wildAtlas(), vertexColors: true, roughness: 0.9, wear: 0, grime: 0, noCache: true });
+  _wildMat.polygonOffset = true; _wildMat.polygonOffsetFactor = -1; _wildMat.polygonOffsetUnits = -2;
+  return _wildMat;
+}
+/** u (0..1 along a strip) + v (0..1 up the wall) -> atlas UV for wildstyle strip i. */
+const wildUV = (i, u, v) => [u, 1 - (((i % WILD_N) + 1) - v) / WILD_N];
+// contact AO baked into the mural vertices: dark at the wall foot, soft shadow under the coping lip
+function muralAO(y, foot, top) {
+  const a = y - foot, b = top - y;
+  const lo = a < 0.35 ? 0.6 + (a / 0.35) * 0.26 : a < 1.0 ? 0.86 + ((a - 0.35) / 0.65) * 0.14 : 1;
+  const hi = b < 0.3 ? 0.8 + (b / 0.3) * 0.18 : 0.98;
+  return Math.min(lo, hi);
+}
+
+/**
+ * Conforming full-wall mural along one retaining-wall run. run = [x0, z0, x1, z1, nx, nz, strip], with
+ * (nx, nz) pointing to the low side. Columns follow the wall foot (ramps, banks) and the coping (stair
+ * cheeks step down), the strip's height spans the wall's full height and long walls split into several
+ * pieces cycling the four strips. Returns geometry pieces.
+ */
+function muralRunGeos(terrain, run, seed) {
+  const [x0, z0, x1, z1, nx, nz, strip] = run;
+  const L = Math.hypot(x1 - x0, z1 - z0), ax = (x1 - x0) / L, az = (z1 - z0) / L;
+  const n = Math.max(1, Math.round(L / 0.5)), du = L / n;
+  const cols = [];
+  let yLo = Infinity, yHi = -Infinity;
+  for (let i = 0; i < n; i++) {
+    let foot = -Infinity, top = Infinity;
+    for (const f of [0.06, 0.5, 0.94]) {
+      const s = (i + f) * du, px = x0 + ax * s, pz = z0 + az * s;
+      foot = Math.max(foot, terrain.heightAt(px + nx * 0.25, pz + nz * 0.25));
+      top = Math.min(top, terrain.heightAt(px - nx * 0.25, pz - nz * 0.25));
+    }
+    const t = top - 0.34;
+    const ok = t - foot > 0.45;
+    cols.push(ok ? [foot, t] : null);
+    if (ok) { yLo = Math.min(yLo, foot); yHi = Math.max(yHi, t); }
+  }
+  if (!(yHi > yLo)) return [];
+  const Hm = yHi - yLo, aspect = WS_W / WS_H, ratio = L / (Hm * aspect);
+  // one piece per ~4:1 of wall: a piece may stretch up to ~1.45x (wildstyle tolerates wide letters) so
+  // a terrace wall shows one whole word; shorter walls crop round the word's centre
+  const pieces = Math.max(1, Math.round(ratio / 1.2)), Lp = L / pieces, rp = ratio / pieces;
+  const r = rand(seed * 131 + 7);
+  const span = rp >= 0.8 ? 1 : rp;
+  const u0s = [...Array(pieces)].map(() => span >= 1 ? 0 : Math.max(0, Math.min(1 - span, 0.5 - span / 2 + (r() - 0.5) * 0.3)));
+  const pos = [], nor = [], uv = [], col = [];
+  const flip = (-az * nx + ax * nz) < 0;   // (along x up) . n
+  const off = 0.035;
+  for (let i = 0; i < n; i++) {
+    const c = cols[i];
+    if (!c) continue;
+    const [foot, top] = c;
+    const p = Math.min(pieces - 1, Math.floor((i * du + du * 0.5) / Lp)), si = strip + p;
+    const sA = i * du, sB = (i + 1) * du;
+    // the piece must read left -> right for someone facing the wall: walk u backwards on mirrored runs
+    const uOf = (s) => { const t = flip ? (p + 1) * Lp - s : s - p * Lp; return Math.min(1, u0s[p] + (t / Lp) * span); };
+    const rows = [foot, foot + 0.35, foot + 1.0, top - 0.3, top].filter((y, k, a) => y >= foot && y <= top && (k === 0 || y > a[k - 1] + 0.02));
+    for (let k = 0; k + 1 < rows.length; k++) {
+      const ya = rows[k], yb = rows[k + 1];
+      const V = [[sA, ya], [sB, ya], [sB, yb], [sA, yb]];
+      const order = flip ? [0, 3, 1, 1, 3, 2] : [0, 1, 3, 1, 2, 3];
+      for (const q of order) {
+        const [s, y] = V[q];
+        pos.push(x0 + ax * s + nx * off, y, z0 + az * s + nz * off);
+        nor.push(nx, 0, nz);
+        uv.push(...wildUV(si, uOf(s), (y - yLo) / Hm));
+        const a = muralAO(y, foot, top);
+        col.push(a, a, a);
+      }
+    }
+  }
+  if (!pos.length) return [];
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+  g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+  g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+  return [g];
 }
 
 // Neon atlas (1024×512): glowing tube lettering + solid LED strip swatches.
@@ -402,12 +577,13 @@ function makeSky() {
 
 // ---------- open-air terrain, water, outer land ----------
 const OUTER = 1800;
+const LAND = '#ddd5c4';   // outer city paving at the berm rim (slightly cooler than the plaza cream)
 const SHADOW_HALF = 70, SHADOW_DIST = 170;
 
 function addLights(scene) {
   const hemi = new THREE.HemisphereLight(ENV.hemiSky, ENV.hemiGnd, ENV.hemiI);
   scene.add(hemi);
-  const fill = new THREE.AmbientLight(0xd8d0ff, ENV.ambI);
+  const fill = new THREE.AmbientLight(ENV.ambient, ENV.ambI);
   scene.add(fill);
   const sun = new THREE.DirectionalLight(ENV.sun, ENV.sunI);
   sun.position.copy(SUN_V).multiplyScalar(SHADOW_DIST);
@@ -419,24 +595,109 @@ function addLights(scene) {
   sc.left = -SHADOW_HALF; sc.right = SHADOW_HALF;
   sc.top = SHADOW_HALF; sc.bottom = -SHADOW_HALF;
   sc.near = 1; sc.far = SHADOW_DIST + 160;
-  sun.shadow.bias = -0.0004;
-  sun.shadow.normalBias = 0.035;
+  // crisp graphic-novel cast shadows: minimal PCF kernel, tight biases (toon.js quantizes the edge)
+  sun.shadow.radius = 1;
+  sun.shadow.bias = -0.0003;
+  sun.shadow.normalBias = 0.022;
   scene.add(sun);
   scene.add(sun.target);
   return sun;
 }
 
+/**
+ * Poured-concrete deck map: one 16 m tile (64 px/m) of 4 m slabs laid in running bond (odd rows offset 2 m,
+ * the same layout terrain.js tints per slab), crisp expansion joints with a sunlit lip, sparse saw-cut control
+ * joints, a 0.5 m paver header band, faint form-tie dots, mottling and hairline cracks. Replaces the uniform
+ * 2 m grid that read as a checkerboard.
+ */
+function slabTexture() {
+  const S = 1024, PX = 64, c = document.createElement('canvas');
+  c.width = c.height = S;
+  const g = c.getContext('2d'), r = rand(731);
+  // world (x, z) metres in the tile -> canvas (u, v) px (UV v runs up the canvas, flipY)
+  const Y = (zm) => S - zm * PX;
+  g.fillStyle = '#e6e0d4'; g.fillRect(0, 0, S, S);
+  const slabs = [];
+  for (let row = 0; row < 4; row++) {
+    const off = (row & 1) * 2;
+    for (let k = -1; k < 4; k++) slabs.push([k * 4 + off, row * 4]);
+  }
+  for (const [x0, z0] of slabs) {
+    const v = 226 + Math.floor(r() * 12);
+    g.fillStyle = `rgb(${v},${v - 5},${v - 14})`;
+    g.fillRect(x0 * PX, Y(z0 + 4), 4 * PX, 4 * PX);
+    const grd = g.createLinearGradient(x0 * PX, Y(z0 + 4), (x0 + 4) * PX, Y(z0));
+    grd.addColorStop(0, 'rgba(255,253,246,0.14)'); grd.addColorStop(1, 'rgba(255,253,246,0)');
+    g.fillStyle = grd; g.fillRect(x0 * PX, Y(z0 + 4), 4 * PX, 4 * PX);
+  }
+  // fine aggregate speckle + soft tonal mottling (never dark)
+  for (let i = 0; i < 9000; i++) {
+    g.fillStyle = ['rgba(255,255,255,0.22)', 'rgba(110,124,160,0.09)', 'rgba(205,190,160,0.12)'][i % 3];
+    g.fillRect(r() * S, r() * S, 2, 2);
+  }
+  for (let i = 0; i < 14; i++) {
+    const x = r() * S, y = r() * S, rad = 60 + r() * 140, cool = r() < 0.5;
+    const grd = g.createRadialGradient(x, y, 4, x, y, rad);
+    grd.addColorStop(0, cool ? 'rgba(150,164,200,0.07)' : 'rgba(255,246,222,0.12)'); grd.addColorStop(1, 'rgba(0,0,0,0)');
+    g.fillStyle = grd; g.fillRect(x - rad, y - rad, rad * 2, rad * 2);
+  }
+  // 0.5 m paver header band across the bottom slab row (breaks the slab rhythm every 16 m)
+  for (let x = 0; x < 16; x += 0.5) {
+    g.fillStyle = (x * 2) & 1 ? 'rgba(90,106,144,0.08)' : 'rgba(255,255,255,0.07)';
+    g.fillRect(x * PX, Y(0.5), 0.5 * PX, 0.5 * PX);
+    g.fillStyle = 'rgba(90,106,144,0.32)'; g.fillRect(x * PX, Y(0.5), 1, 0.5 * PX);
+  }
+  g.fillStyle = 'rgba(90,106,144,0.4)'; g.fillRect(0, Y(0.5), S, 2);
+  // saw-cut control joints on roughly half the slabs (some split long-ways, some across, a few diagonal)
+  g.strokeStyle = 'rgba(90,106,144,0.2)'; g.lineWidth = 1.2;
+  slabs.forEach(([x0, z0], i) => {
+    const kind = (i * 7 + 3) % 5;
+    g.beginPath();
+    if (kind === 0) { g.moveTo((x0 + 2) * PX, Y(z0)); g.lineTo((x0 + 2) * PX, Y(z0 + 4)); }
+    else if (kind === 1) { g.moveTo(x0 * PX, Y(z0 + 2)); g.lineTo((x0 + 4) * PX, Y(z0 + 2)); }
+    else if (kind === 2) { g.moveTo(x0 * PX, Y(z0)); g.lineTo((x0 + 4) * PX, Y(z0 + 4)); }
+    g.stroke();
+  });
+  // form-tie dots near slab corners
+  g.fillStyle = 'rgba(90,106,144,0.18)';
+  for (const [x0, z0] of slabs) for (const [dx, dz] of [[0.35, 0.35], [3.65, 0.35], [0.35, 3.65], [3.65, 3.65]]) {
+    g.beginPath(); g.arc((x0 + dx) * PX, Y(z0 + dz), 2.2, 0, Math.PI * 2); g.fill();
+  }
+  // hairline cracks
+  g.strokeStyle = 'rgba(90,106,144,0.15)'; g.lineWidth = 1;
+  for (let i = 0; i < 7; i++) {
+    let x = r() * S, y = r() * S; g.beginPath(); g.moveTo(x, y);
+    for (let k = 0; k < 6; k++) { x += (r() - 0.5) * 46; y += (r() - 0.5) * 46; g.lineTo(x, y); }
+    g.stroke();
+  }
+  // expansion joints: slab edges (running bond) with a sunlit lip; the 16 m tile edge is a wider sealed joint
+  const joint = (x, y, w, h, a) => { g.fillStyle = `rgba(78,92,128,${a})`; g.fillRect(x, y, w, h); };
+  for (let row = 0; row < 4; row++) {
+    const y = Y(row * 4 + 4), off = (row & 1) * 2;
+    joint(0, y - 1, S, 3, row === 3 ? 0.55 : 0.42);
+    g.fillStyle = 'rgba(255,255,255,0.4)'; g.fillRect(0, y + 2, S, 1);
+    for (let k = 0; k <= 4; k++) {
+      const x = ((k * 4 + off) % 16) * PX;
+      joint(x - 1, y, 3, 4 * PX, off === 0 && k === 0 ? 0.55 : 0.42);
+      g.fillStyle = 'rgba(255,255,255,0.4)'; g.fillRect(x + 2, y, 1, 4 * PX);
+    }
+  }
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  t.wrapS = t.wrapT = THREE.RepeatWrapping;
+  t.repeat.set(0.5, 0.5);               // terrain UVs are world / 8 -> one tile per 16 m
+  return t;
+}
+
 function groundMaterial() {
-  const tex = concrete({ seed: 31, stains: true, cracks: true }).clone();
-  tex.wrapS = tex.wrapT = THREE.RepeatWrapping;
-  tex.needsUpdate = true;
-  return toon(0xffffff, { map: tex, vertexColors: true, roughness: 0.92, metalness: 0.02, wear: 0, grime: 0.08 });
+  return toon(0xffffff, { map: slabTexture(), vertexColors: true, roughness: 0.92, metalness: 0.02, wear: 0, grime: 0.08 });
 }
 
 function waterMaterial() {
   const uniforms = THREE.UniformsUtils.merge([THREE.UniformsLib.fog, {
     uTime: { value: 0 }, uRain: { value: 0 },
-    cDeep: { value: new THREE.Color(0x0f9fc4) }, cShallow: { value: new THREE.Color(0x2fe0e6) },
+    cDeep: { value: new THREE.Color(0x1590ae) }, cShallow: { value: new THREE.Color(0x22b5c8) },
     cFoam: { value: new THREE.Color(0xeafcff) },
   }]);
   return new THREE.ShaderMaterial({
@@ -506,112 +767,574 @@ function addGround(scene) {
 
   // outer land ring at the berm rim, plus sea cliffs where it meets the water
   const land = [
-    vc(planeXZ(-OUTER, -OUTER, OUTER, -HALF_H, RIM_Y), '#9edc7a'),
-    vc(planeXZ(-OUTER, -HALF_H, -HALF_W, 118, RIM_Y), '#9edc7a'),
-    vc(planeXZ(HALF_W, -HALF_H, OUTER, -70, RIM_Y), '#9edc7a'),
-    vBox(OUTER - HALF_W, RIM_Y - SEABED, 2, -(OUTER + HALF_W) / 2, (RIM_Y + SEABED) / 2, 117, '#6f6aa8', true),
-    vBox(OUTER - HALF_W, RIM_Y - SEABED, 2, (OUTER + HALF_W) / 2, (RIM_Y + SEABED) / 2, -71, '#6f6aa8', true),
+    // upper city terraces at the berm rim: warm cream paving, slate sea walls
+    vc(planeXZ(-OUTER, -OUTER, OUTER, -HALF_H, RIM_Y), LAND),
+    vc(planeXZ(-OUTER, -HALF_H, -HALF_W, 118, RIM_Y), LAND),
+    vc(planeXZ(HALF_W, -HALF_H, OUTER, -70, RIM_Y), LAND),
+    vBox(OUTER - HALF_W, RIM_Y - SEABED, 2, -(OUTER + HALF_W) / 2, (RIM_Y + SEABED) / 2, 117, G.slateM, true),
+    vBox(OUTER - HALF_W, RIM_Y - SEABED, 2, (OUTER + HALF_W) / 2, (RIM_Y + SEABED) / 2, -71, G.slateM, true),
+    vBox(OUTER - HALF_W, 0.5, 2.4, -(OUTER + HALF_W) / 2, RIM_Y + 0.05, 117, G.cream, true),
+    vBox(OUTER - HALF_W, 0.5, 2.4, (OUTER + HALF_W) / 2, RIM_Y + 0.05, -71, G.cream, true),
     // far shores across the bay (cities stand on these)
-    vc(planeXZ(-OUTER, 640, OUTER, OUTER, 0.6), '#cfe6c4'),
-    vc(planeXZ(660, -70, OUTER, 640, 0.6), '#cfe6c4'),
+    vc(planeXZ(-OUTER, 640, OUTER, OUTER, 0.6), '#d8d4c8'),
+    vc(planeXZ(660, -70, OUTER, 640, 0.6), '#d8d4c8'),
   ];
   add(scene, meshOf(land, vcFlatMat()));
 
-  // puddles on the harbor plaza (ripples key off these in the rain)
-  const puddleMat = toon(0x6aa8e8, { roughness: 0.18, metalness: 0.22, wear: 0, grime: 0, transparent: true, opacity: 0.5 });
+  // rain ripple spots on the harbor plaza (the old translucent puddle decals are gone; ripples only show in rain)
   const r = rand(3);
-  const puddles = [], puddleSpots = [];
+  const puddleSpots = [];
   for (let i = 0; i < 6; i++) {
     const rad = 1.2 + r() * 2.2;
     const x = -30 + r() * 80, z = 18 + r() * 40;
     if (x > 38 && x < 62) continue;
-    const g = new THREE.CircleGeometry(rad, 8);
-    g.rotateX(-Math.PI / 2);
-    g.translate(x, terrain.heightAt(x, z) + 0.03, z);
-    puddles.push(g); puddleSpots.push({ x, z, rad, y: terrain.heightAt(x, z) });
+    puddleSpots.push({ x, z, rad, y: terrain.heightAt(x, z) });
   }
-  const puddleMesh = meshOf(puddles, puddleMat);
-  if (puddleMesh) { puddleMesh.receiveShadow = true; puddleMesh.userData.noOutline = true; scene.add(puddleMesh); }
-  return { ground, walls, water, waterMat, puddleMat, puddleSpots, terrain };
+  return { ground, walls, water, waterMat, puddleSpots, terrain };
 }
 
-/** Murals, tags and neon on the big retaining walls so every tier reads from across the map. */
+/** Neon signage + the giant framed murals on the 10 m foundry cliff (wall-bay murals arrive with the kit). */
 function addWallArt(scene) {
   const mu = [], ne = [], decor = [];
-  const onZ = (x, y, z, w, h, rect, face = 1) => mu.push(atlasPlane(w, h, rect, MU, MU, x, y, z + face * 0.06, face > 0 ? 0 : Math.PI));
-  const onX = (x, y, z, w, h, rect, face = 1) => mu.push(atlasPlane(w, h, rect, MU, MU, x + face * 0.06, y, z, face > 0 ? Math.PI / 2 : -Math.PI / 2));
-  // overpass deck wall above the harbor bank (faces the spawn sightline)
-  onZ(-32, 4.25, 0, 7.4, 3.6, muralRect(0)); onZ(-21, 4.25, 0, 7.4, 3.6, muralRect(3));
-  onZ(28, 3.1, 0, 7.4, 3.6, muralRect(1)); onZ(37, 1.6, 0, 4.2, 2.1, tagRect(2));
-  // overlook retaining wall along the promenade
-  onZ(-128, 1.5, 110, 5.6, 2.7, muralRect(2)); onZ(-104, 1.5, 110, 5.6, 2.7, muralRect(1)); onZ(-80, 1.4, 110, 4.2, 2.1, tagRect(5));
-  // scrap low wall facing the plaza
-  onX(-40, 1.5, 14, 5.6, 2.7, muralRect(3)); onX(-40, 1.4, 30, 4.2, 2.1, tagRect(0));
-  // foundry face above the overpass deck
-  onZ(26, 8.0, -70, 7.4, 3.6, muralRect(2)); onZ(36, 8.0, -70, 4.2, 2.1, tagRect(4));
-  // giant mural on the 10 m foundry cliff over the sunken bowl yard
-  onZ(76, 4.6, -70, 12.5, 6.1, muralRect(1)); onZ(92, 4.6, -70, 12.5, 6.1, muralRect(0));
-  onZ(104, 2.0, -70, 4.2, 2.1, tagRect(7));
-  // bowl yard seawall (faces the yard)
-  onX(74, -1.6, 40, 5.4, 2.4, muralRect(3)); onX(74, -1.6, 100, 5.4, 2.4, muralRect(2));
+  const onZ = (x, y, z, w, h, rect, face = 1) => mu.push(atlasPlane(w, h, rect, MU, MU, x, y, z + face * 0.12, face > 0 ? 0 : Math.PI));
+  // giant murals on the foundry cliff over the sunken bowl yard, set into charcoal + coral frames
+  for (const [x, i] of [[76, 1], [92, 0]]) {
+    onZ(x, 4.6, -70, 12.5, 6.1, muralRect(i));
+    decor.push(vBox(13.3, 0.4, 0.3, x, 7.85, -69.85, G.char), vBox(13.3, 0.4, 0.3, x, 1.35, -69.85, G.char));
+    decor.push(vBox(0.4, 6.9, 0.3, x - 6.45, 4.6, -69.85, G.char), vBox(0.4, 6.9, 0.3, x + 6.45, 4.6, -69.85, G.char));
+    decor.push(vBox(13.3, 0.16, 0.34, x, 1.1, -69.83, G.coral));
+  }
   const muM = meshOf(mu, toon(0xffffff, { map: muralAtlas(), alphaTest: 0.35, roughness: 0.9, wear: 0, grime: 0 }));
   if (muM) { muM.receiveShadow = true; muM.userData.noOutline = true; scene.add(muM); }
 
-  // hero neon: GRINDWORKS over the overpass lip, readable from spawn
-  decor.push(vBox(17, 2.9, 0.3, -10, 8.2, -1.2, INK));
-  decor.push(vBox(17.3, 0.16, 0.36, -10, 9.7, -1.2, PAL.yellow));
-  decor.push(vBox(0.4, 2.2, 0.4, -16, 6.6, -1.4, PAL.slateD), vBox(0.4, 2.2, 0.4, -4, 6.6, -1.4, PAL.slateD));
-  ne.push(neonPlane('grindworks', 16.2, 2.1, -10, 8.2, -1.0));
   // arrows up the long climb, FLOW over the slag chute, PLAZA over the pier
-  decor.push(vBox(0.2, 1.5, 5.4, 42.4, 6.6, -30, INK)); ne.push(neonPlane('arrows', 4.8, 1.15, 42.6, 6.6, -30, Math.PI / 2));
-  decor.push(vBox(0.2, 1.5, 5.4, 57.6, 6.6, -30, INK)); ne.push(neonPlane('arrows', 4.8, 1.15, 57.4, 6.6, -30, -Math.PI / 2));
-  decor.push(vBox(6.2, 1.6, 0.3, 133, 13.2, -84.5, INK)); ne.push(neonPlane('flow', 5.6, 1.3, 133, 13.2, -84.3));
-  for (const sx of [-1, 1]) decor.push(vBox(0.35, 3.4, 0.35, 133 + sx * 2.8, 11.2, -84.6, PAL.slateD));
-  decor.push(vBox(7, 1.8, 0.3, 14, 4.6, 147.6, INK)); ne.push(neonPlane('plaza', 6.4, 1.5, 14, 4.6, 147.4, Math.PI));
-  for (const sx of [-1, 1]) decor.push(vBox(0.35, 3.8, 0.35, 14 + sx * 3.2, 1.9, 147.6, PAL.slateD));
+  // (the hero GRINDWORKS neon now lives on the Harbor Steps portal lintel, see placeHarborKit)
+  // (boards, sign panels and posts come from terrain.js BOARDS / SIGNS, which also give them their collision)
+  for (const b of BOARDS) {
+    const cy = (b.y0 + b.y1) / 2;
+    decor.push(vBox(b.w, b.y1 - b.y0, b.d, b.x, cy, b.z, G.char));
+    ne.push(neonPlane('arrows', 4.8, 1.15, b.x + Math.sin(b.ry) * 0.2, cy, b.z, b.ry));
+  }
+  for (const sg of SIGNS) {
+    const cy = (sg.y0 + sg.y1) / 2, face = sg.z > 0 ? -1 : 1;      // neon faces back toward the map
+    decor.push(vBox(sg.w, sg.y1 - sg.y0, sg.d, sg.x, cy, sg.z, G.char));
+    ne.push(neonPlane(sg.neon, sg.w - 0.6, sg.y1 - sg.y0 - 0.3, sg.x, cy, sg.z + face * 0.2, face < 0 ? Math.PI : 0));
+    for (const [px, pz] of sg.posts) decor.push(vBox(sg.postW, sg.postY1 - sg.postY0, sg.postW, px, (sg.postY0 + sg.postY1) / 2, pz, G.slateM));
+  }
   add(scene, neonMesh(ne));
   const decorM = meshOf(decor, vcToonMat());
   if (decorM) { decorM.castShadow = true; decorM.receiveShadow = true; scene.add(decorM); }
 }
 
 /**
- * Stylized tower: podium, body with window bands, optional setback crown, spire/antenna,
- * corner accent stripe. Pushes baked-shade vertex-coloured parts into `out`; returns roof height.
+ * Dressing for the tiered skate architecture: conforming full-wall wildstyle murals over every bare
+ * retaining-wall run in MURAL_RUNS (launch terraces, roll-in terrace, Harbor Steps cheeks, plaza walls)
+ * and steel handrails down every stair set that lists rail lines in terrain.js.
  */
-function tower(out, r, { x, z, w, d, h, body, band, accent, crown = true, spire = 0, ry = 0 }) {
-  const rot = (g) => { if (ry) { g.translate(-x, 0, -z); g.rotateY(ry); g.translate(x, 0, z); } return g; };
-  const P = (geo, color) => out.push(vc(rot(geo), color, true));
-  P(xfBox(w + 1.2, 3, d + 1.2, x, 1.5, z), PAL.cream);
-  P(xfBox(w, h, d, x, h / 2, z), body);
-  for (let y = 5; y < h - 2; y += 3.2) P(xfBox(w + 0.14, 1.1, d + 0.14, x, y, z), band);
-  P(xfBox(0.7, h - 3, 0.7, x + w / 2, 3 + (h - 3) / 2, z + d / 2), accent);
-  P(xfBox(w + 0.4, 0.6, d + 0.4, x, h + 0.3, z), accent);
-  let top = h + 0.6;
-  if (crown) {
-    const cw = w * (0.5 + r() * 0.2), cd = d * (0.5 + r() * 0.2), ch = 3 + r() * 5;
-    P(xfBox(cw, ch, cd, x - w * 0.12, top + ch / 2, z - d * 0.1), PAL.white);
-    P(xfBox(cw + 0.12, 0.8, cd + 0.12, x - w * 0.12, top + ch - 1.2, z - d * 0.1), PAL.cyan);
-    top += ch;
+function addSkateDressing(scene, terrain) {
+  const art = [], steel = [];
+  MURAL_RUNS.forEach((run, i) => art.push(...muralRunGeos(terrain, run, i + 1)));
+  // handrails: straight rail parallel to the nose line, flat 0.4 m extensions, three posts
+  const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+  for (const st of LAYOUT.STAIRS) for (const lat of st.rail ?? []) {
+    const { at, uEnd, railY } = stairRailPath(terrain, st, lat);
+    const pts = [-0.45, 0, uEnd, uEnd + 0.45].map(u => { const [px, pz] = at(u); return V3(px, railY(u), pz); });
+    for (let i = 0; i < 3; i++) steel.push(vc(rodGeo(pts[i], pts[i + 1], 0.048, 6), '#aeb6c6'));
+    for (const u of [-0.3, uEnd / 2, uEnd + 0.3]) {
+      const [px, pz] = at(u), gy = terrain.heightAt(px, pz);
+      steel.push(vc(rodGeo(V3(px, gy - 0.05, pz), V3(px, railY(u), pz), 0.04, 6), '#aeb6c6'));
+      steel.push(vBox(0.2, 0.06, 0.2, px, gy + 0.03, pz, G.char));
+    }
   }
-  if (spire > 0) {
-    P(new THREE.CylinderGeometry(0.25, 0.5, spire, 6).translate(x - w * 0.12, top + spire / 2, z - d * 0.1), PAL.silver);
-    P(new THREE.ConeGeometry(0.7, 2.2, 6).translate(x - w * 0.12, top + spire * 0.55, z - d * 0.1), accent);
-  } else {
-    P(xfBox(0.2, 5 + r() * 4, 0.2, x + w * 0.3, top + 3, z + d * 0.25), PAL.slateD);
-    P(xfBox(0.14, 3.5, 0.14, x + w * 0.18, top + 1.75, z + d * 0.3), PAL.slateD);
+  // waterfront guardrails + wall-bay deck handrails (terrain.js QUAY_RAILS / WALL_RAILS drive the collision wall + grind
+  // rail, so the steel can never drift from the physics)
+  const guardrail = (r, H, gap) => {
+    const len = Math.hypot(r.x1 - r.x0, r.z1 - r.z0), n = Math.max(1, Math.round(len / gap));
+    const at = (i, y) => V3(r.x0 + (r.x1 - r.x0) * i / n, r.y + y, r.z0 + (r.z1 - r.z0) * i / n);
+    steel.push(vc(rodGeo(at(0, H), at(n, H), 0.05, 6), '#aeb6c6'));
+    steel.push(vc(rodGeo(at(0, H * 0.5), at(n, H * 0.5), 0.035, 6), '#8f99ac'));
+    for (let i = 0; i <= n; i++) { const b = at(i, 0), t = at(i, H); steel.push(vc(rodGeo(b, t, 0.045, 6), '#aeb6c6')); steel.push(vBox(0.2, 0.06, 0.2, b.x, b.y + 0.03, b.z, G.char)); }
+  };
+  for (const r of QUAY_RAILS) guardrail(r, QUAY_RAIL_H, QUAY_RAIL_POST_GAP);
+  for (const r of WALL_RAILS) guardrail(r, WALL_RAIL_H, 2);
+  const artM = meshOf(art, wildMat());
+  if (artM) { artM.receiveShadow = true; artM.userData.noOutline = true; artM.name = 'skateWallArt'; scene.add(artM); }
+  const body = meshOf(steel, vcToonMat());
+  if (body) { body.castShadow = true; body.receiveShadow = true; body.name = 'skateDressing'; scene.add(body); }
+}
+
+// ---------- lived-in ground: multiply-blended grime decals + painted directional chevrons ----------
+// Grime atlas (1024×512, linear multiply factors, white = untouched): 8 cells of 256².
+const GR = { rect: 0, lpatch: 1, strip: 2, round: 3, oil: 4, crack: 5, scuff: 6, white: 7 };
+const grimeCell = (k) => [(k % 4) * 256, Math.floor(k / 4) * 256, 256, 256];
+let _grimeAtlas = null;
+function grimeAtlas() {
+  if (_grimeAtlas) return _grimeAtlas;
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 512;
+  const g = c.getContext('2d'), r = rand(4711);
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, 1024, 512);
+  const grey = (v, a = 1) => `rgba(${v},${v},${Math.min(255, v + 6)},${a})`;
+  const speckle = (x, y, w, h, n, lo, hi) => {
+    for (let i = 0; i < n; i++) { const v = lo + r() * (hi - lo); g.fillStyle = grey(v | 0, 0.7); g.fillRect(x + r() * w, y + r() * h, 2, 2); }
+  };
+  // poured repair patches: slightly darker cooler fill, darker sealant border, trowel marks + speckle
+  const patch = (k, path) => {
+    const [x, y] = grimeCell(k);
+    g.save(); g.translate(x, y);
+    g.beginPath(); path(); g.closePath();
+    g.fillStyle = grey(214); g.fill();
+    g.save(); g.clip(); speckle(0, 0, 256, 256, 900, 170, 235);
+    g.strokeStyle = grey(200, 0.6); g.lineWidth = 2;
+    for (let i = 0; i < 6; i++) { g.beginPath(); g.arc(40 + r() * 170, 40 + r() * 170, 30 + r() * 50, r() * 3, r() * 3 + 1.2); g.stroke(); }
+    g.restore();
+    g.lineWidth = 7; g.strokeStyle = grey(150); g.stroke();
+    g.lineWidth = 2; g.strokeStyle = grey(245); g.translate(2, 2); g.stroke();
+    g.restore();
+  };
+  patch(GR.rect, () => g.rect(14, 14, 228, 228));
+  patch(GR.lpatch, () => { g.moveTo(14, 14); g.lineTo(242, 14); g.lineTo(242, 120); g.lineTo(130, 120); g.lineTo(130, 242); g.lineTo(14, 242); });
+  patch(GR.strip, () => g.rect(14, 92, 228, 72));
+  patch(GR.round, () => g.arc(128, 128, 112, 0, Math.PI * 2));
+  { // oil stain: soft blotchy radial
+    const [x, y] = grimeCell(GR.oil);
+    for (let i = 0; i < 9; i++) {
+      const cx = x + 128 + (r() - 0.5) * 90, cy = y + 128 + (r() - 0.5) * 90, rad = 40 + r() * 70;
+      const grd = g.createRadialGradient(cx, cy, 2, cx, cy, rad);
+      grd.addColorStop(0, grey(120, 0.55)); grd.addColorStop(1, grey(255, 0));
+      g.fillStyle = grd; g.fillRect(x, y, 256, 256);
+    }
   }
-  return h + 0.6;
+  { // crack sealant squiggles
+    const [x, y] = grimeCell(GR.crack);
+    g.strokeStyle = grey(150); g.lineCap = 'round';
+    for (let k = 0; k < 2; k++) {
+      let px = x + 20 + r() * 40, py = y + 60 + r() * 130; g.lineWidth = 2.5 + r() * 1.5; g.beginPath(); g.moveTo(px, py);
+      for (let i = 0; i < 9; i++) { px += 20 + r() * 8; py += (r() - 0.5) * 40; g.lineTo(px, Math.max(y + 8, Math.min(y + 248, py))); }
+      g.stroke();
+    }
+  }
+  { // skate scuffs: wheel-arc slide marks
+    const [x, y] = grimeCell(GR.scuff);
+    for (let i = 0; i < 14; i++) {
+      g.strokeStyle = grey(150 + r() * 50, 0.5); g.lineWidth = 1.5 + r() * 2.5;
+      g.beginPath(); g.arc(x + 128 + (r() - 0.5) * 60, y + 300 + r() * 60, 150 + r() * 80, -2.2 + r() * 0.4, -1.0 + r() * 0.3); g.stroke();
+    }
+  }
+  _grimeAtlas = atlasTex(c, { srgb: false });
+  return _grimeAtlas;
+}
+let _streakTex = null;
+function streakTex() {
+  if (_streakTex) return _streakTex;
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 32;
+  const g = c.getContext('2d'), r = rand(99);
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, 512, 32);
+  // a broken rubber-wear line: dense in the middle, frayed + gappy at the edges
+  for (let i = 0; i < 900; i++) {
+    const y = 16 + (r() + r() + r() - 1.5) * 12, x = r() * 512, l = 6 + r() * 40, v = 120 + r() * 90;
+    g.fillStyle = `rgba(${v},${v},${v + 8},0.5)`; g.fillRect(x, y, l, 1.5);
+  }
+  for (let k = 0; k < 9; k++) { const x = r() * 512, w = 10 + r() * 40; g.fillStyle = 'rgba(255,255,255,0.65)'; g.fillRect(x, 0, w, 32); }
+  _streakTex = new THREE.CanvasTexture(c);
+  _streakTex.colorSpace = THREE.NoColorSpace;
+  _streakTex.wrapS = THREE.RepeatWrapping; _streakTex.wrapT = THREE.ClampToEdgeWrapping;
+  _streakTex.anisotropy = 8;
+  return _streakTex;
+}
+let _chevTex = null;
+function chevronTex() {
+  if (_chevTex) return _chevTex;
+  const c = document.createElement('canvas');
+  c.width = 512; c.height = 768;
+  const g = c.getContext('2d'), r = rand(5150);
+  g.clearRect(0, 0, 512, 768);
+  // row 3: solid worn ochre safety stripe (ramp / lane edges)
+  g.fillStyle = G.ochre; g.fillRect(0, 520, 512, 240);
+  g.globalCompositeOperation = 'destination-out';
+  for (let i = 0; i < 500; i++) { g.fillStyle = 'rgba(0,0,0,1)'; g.fillRect(r() * 512, 520 + r() * 240, 2 + r() * 8, 2 + r() * 3); }
+  g.globalCompositeOperation = 'source-over';
+  // two rows: ochre double chevron (top), coral double chevron (bottom); pointing +u
+  [[G.ochre, 0], [G.coral, 256]].forEach(([col, y0]) => {
+    g.fillStyle = col;
+    for (const x0 of [40, 250]) {
+      g.beginPath(); g.moveTo(x0, y0 + 24); g.lineTo(x0 + 110, y0 + 24); g.lineTo(x0 + 220, y0 + 128); g.lineTo(x0 + 110, y0 + 232);
+      g.lineTo(x0, y0 + 232); g.lineTo(x0 + 110, y0 + 128); g.closePath(); g.fill();
+    }
+    // worn paint: knock wheel-scuffed holes + a scuffed band through the middle
+    g.globalCompositeOperation = 'destination-out';
+    for (let i = 0; i < 700; i++) { g.fillStyle = `rgba(0,0,0,${0.5 + r() * 0.5})`; g.fillRect(r() * 512, y0 + 100 + (r() - 0.5) * 120 * r(), 2 + r() * 6, 2 + r() * 2); }
+    for (let i = 0; i < 260; i++) { g.fillStyle = 'rgba(0,0,0,1)'; g.fillRect(r() * 512, y0 + r() * 256, 2 + r() * 3, 2); }
+    g.globalCompositeOperation = 'source-over';
+  });
+  _chevTex = atlasTex(c);
+  return _chevTex;
+}
+function multiplyMat(map) {
+  return new THREE.MeshBasicMaterial({
+    map, vertexColors: true, transparent: true, depthWrite: false, toneMapped: false, fog: false,
+    blending: THREE.CustomBlending, blendEquation: THREE.AddEquation, blendSrc: THREE.DstColorFactor, blendDst: THREE.ZeroFactor,
+    blendSrcAlpha: THREE.ZeroFactor, blendDstAlpha: THREE.OneFactor,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -4,
+  });
+}
+
+/** Geometry builder for ground-hugging decals (heights sampled from the terrain per vertex). */
+function decalBuilder(terrain) {
+  const pos = [], uv = [], col = [];
+  const lift = 0.018;
+  const H = (x, z) => terrain.heightAt(x, z) + lift;
+  /** Oriented rect: centre, along-axis yaw (0 = +x), length l (along), width w, atlas uv rect [u0,v0,u1,v1], subdivisions. */
+  function rect(cx, cz, yaw, l, w, uvr, shade = 1, nu = 1, nv = 1) {
+    const ax = Math.cos(yaw), az = -Math.sin(yaw), bx = Math.sin(yaw), bz = Math.cos(yaw);
+    const P = (i, j) => {
+      const a = (i / nu - 0.5) * l, b = (j / nv - 0.5) * w, x = cx + ax * a + bx * b, z = cz + az * a + bz * b;
+      return [x, H(x, z), z, uvr[0] + (uvr[2] - uvr[0]) * i / nu, uvr[1] + (uvr[3] - uvr[1]) * j / nv];
+    };
+    for (let i = 0; i < nu; i++) for (let j = 0; j < nv; j++) {
+      const q = [P(i, j), P(i + 1, j), P(i + 1, j + 1), P(i, j + 1)];
+      for (const k of [0, 2, 1, 0, 3, 2]) { pos.push(q[k][0], q[k][1], q[k][2]); uv.push(q[k][3], q[k][4]); col.push(shade, shade, shade); }
+    }
+  }
+  /** Free quad with explicit corner [x, z, u, v, shade] (CCW from above). */
+  function quad(c) {
+    for (const k of [0, 2, 1, 0, 3, 2]) { const [x, z, u, v, s] = c[k]; pos.push(x, H(x, z), z); uv.push(u, v); col.push(s, s, s); }
+  }
+  function geo() {
+    if (!pos.length) return null;
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.computeBoundingSphere();
+    return g;
+  }
+  return { rect, quad, geo, H };
+}
+const cellUV = (k) => { const [x, y, w, h] = grimeCell(k); return [x / 1024, 1 - (y + h) / 512, (x + w) / 1024, 1 - y / 512]; };
+
+// Painted directional chevrons: [x, z, yaw the arrows point along (0 = +x), length, width, 0 ochre | 1 coral]
+const CHEVRONS = [
+  // roll-in speed lane, pointing downhill into the plaza (reads straight down the barrel from spawn)
+  [-53, 75, 0, 3.4, 3.6, 0], [-45, 75, 0, 3.4, 3.6, 1], [-37, 75, 0, 3.4, 3.6, 0], [-29, 75, 0, 3.4, 3.6, 1], [-21, 75, 0, 3.4, 3.6, 0],
+  // Harbor Steps runout + up the steps ramp itself, pointing up toward the portal
+  [-2, 30, Math.PI / 2, 2.8, 3.4, 1], [-2, 25, Math.PI / 2, 2.8, 3.4, 0], [-2, 20.5, Math.PI / 2, 2.8, 3.4, 1],
+  [-2, 10, Math.PI / 2, 2.6, 4.2, 0], [-2, 6.2, Math.PI / 2, 2.6, 4.2, 1], [-2, 2.4, Math.PI / 2, 2.6, 4.2, 0],
+  // east lane, pointing up the Long Climb
+  [50.5, 98, Math.PI / 2, 2.8, 4.4, 0], [50.5, 82, Math.PI / 2, 2.8, 4.4, 1], [50.5, 66, Math.PI / 2, 2.8, 4.4, 0], [50.5, 50, Math.PI / 2, 2.8, 4.4, 1],
+  // overlook launch apron, pointing into the roll-in
+  [-62, 81, 0, 2.2, 3.0, 1],
+];
+
+// Worn ochre safety stripes painted along both edges of the Harbor Steps ramp: [x, z0, z1]
+const RAMP_EDGES = [[-9.3, 0.3, 11.8], [5.3, 0.3, 11.8]];   // inboard of the cheek cells (heightAt goes stepped there)
+
+function addGroundDecals(scene, terrain) {
+  const grime = decalBuilder(terrain), streaks = decalBuilder(terrain), paint = decalBuilder(terrain);
+  const h = (x, z) => terrain.heightAt(x, z);
+  const white = cellUV(GR.white), wu = (white[0] + white[2]) / 2, wv = (white[1] + white[3]) / 2;
+  const LIM = HALF_W - 2;
+  // 1. contact creases: a crisp dark band on the low side of every wall / riser / kerb foot
+  const crease = (x0, z0, x1, z1, nx, nz) => {
+    const L = Math.hypot(x1 - x0, z1 - z0), n = Math.max(1, Math.round(L));
+    const ax = (x1 - x0) / L, az = (z1 - z0) / L;
+    const rows = [[0.02, 0.5], [0.28, 0.8], [0.8, 1]];
+    for (let i = 0; i < n; i++) {
+      const sA = (i / n) * L, sB = ((i + 1) / n) * L;
+      for (let k = 0; k + 1 < rows.length; k++) {
+        const [da, ca] = rows[k], [db, cb] = rows[k + 1];
+        const c = [[sA, da, ca], [sB, da, ca], [sB, db, cb], [sA, db, cb]].map(([s, d, sh]) => [x0 + ax * s + nx * d, z0 + az * s + nz * d, wu, wv, sh]);
+        // CCW from above: the quad's winding depends on which side the low ground is
+        quad((ax * nz - az * nx) > 0 ? c : [c[0], c[3], c[2], c[1]]);
+      }
+    }
+  };
+  for (const axis of ['x', 'z']) for (let c = -LIM; c <= LIM; c++) {
+    let run = null;
+    const flush = () => { if (run && run.u1 - run.u0 >= 1) {
+      const [x0, z0, x1, z1] = axis === 'x' ? [c, run.u0, c, run.u1] : [run.u0, c, run.u1, c];
+      crease(x0, z0, x1, z1, axis === 'x' ? run.face : 0, axis === 'z' ? run.face : 0);
+    } run = null; };
+    for (let u = -LIM; u < LIM; u++) {
+      const m = u + 0.5;
+      const at = (d) => axis === 'x' ? h(c + d, m) : h(m, c + d);
+      const a = at(-0.3), b = at(0.3);
+      const dh = a - b, face = dh > 0 ? 1 : -1, low = Math.min(a, b);
+      // a true step (wall / riser / kerb): big jump across the line, flat-ish ground either side
+      // (steep but continuous banks, bowls and chute shoulders don't qualify)
+      if (Math.abs(dh) >= 0.42 && Math.abs(at(-0.6) - a) < 0.2 && Math.abs(at(0.6) - b) < 0.2 && low > WATER_Y + 0.2) {
+        if (run && run.face === face && run.u1 === u) run.u1 = u + 1;
+        else { flush(); run = { face, u0: u, u1: u + 1 }; }
+      } else flush();
+    }
+    flush();
+  }
+  function quad(c) { grime.quad(c); }
+  // 2. skate-wheel wear: bundles of thin broken rubber lines along the worn lines riders carve
+  const r = rand(8086);
+  for (const [x0, z0, x1, z1, w] of WEAR) {
+    const L = Math.hypot(x1 - x0, z1 - z0), ax = (x1 - x0) / L, az = (z1 - z0) / L, bx = -az, bz = ax;
+    const lines = 4 + Math.floor(r() * 3);
+    for (let k = 0; k < lines; k++) {
+      const off = (r() - 0.5) * 2 * w * 0.85, hw = 0.02 + r() * 0.035, shade = 0.8 + r() * 0.1, u0 = r() * 10;
+      let s = r() * 3, prev = null;
+      const n = Math.ceil(L);
+      for (let i = 0; i <= n; i++) {
+        const t = Math.min(L, s + i), x = x0 + ax * t + bx * off, z = z0 + az * t + bz * off, y = h(x, z);
+        const cur = { x, z, y, t };
+        if (prev && Math.abs(y - prev.y) < 0.6 && t > prev.t) {
+          const e = (q) => Math.min(1, Math.min(q.t, L - q.t) / 3);   // fade in / out over 3 m
+          const sh = (q) => 1 - (1 - shade) * e(q);
+          streaks.quad([
+            [prev.x - bx * hw, prev.z - bz * hw, u0 + prev.t / 6, 0, sh(prev)], [x - bx * hw, z - bz * hw, u0 + t / 6, 0, sh(cur)],
+            [x + bx * hw, z + bz * hw, u0 + t / 6, 1, sh(cur)], [prev.x + bx * hw, prev.z + bz * hw, u0 + prev.t / 6, 1, sh(prev)],
+          ]);
+        }
+        prev = cur;
+      }
+    }
+  }
+  // 3. repairs + stains on flat decks (never on the build pads, water or slopes)
+  const onPad = (x, z) => PADS.some(p => x > p.x0 - 1 && x < p.x1 + 1 && z > p.z0 - 1 && z < p.z1 + 1);
+  const flatAt = (x, z, rx, rz) => {
+    const y = h(x, z);
+    for (const [dx, dz] of [[-rx, -rz], [rx, -rz], [rx, rz], [-rx, rz], [0, rz], [rx, 0], [0, -rz], [-rx, 0]]) if (Math.abs(h(x + dx, z + dz) - y) > 0.02) return false;
+    return y > WATER_Y + 0.5;
+  };
+  const kinds = [GR.rect, GR.rect, GR.lpatch, GR.strip, GR.round, GR.oil, GR.oil, GR.crack, GR.crack, GR.scuff, GR.scuff];
+  let placed = 0;
+  for (let n = 0; n < 3200 && placed < 300; n++) {
+    const kind = kinds[Math.floor(r() * kinds.length)];
+    const big = kind === GR.oil ? 1.2 + r() * 1.6 : kind === GR.crack ? 1.4 + r() * 1.6 : kind === GR.scuff ? 1.4 + r() * 1.4 : 0.9 + r() * 1.8;
+    const l = kind === GR.strip ? big * 2.2 : big, w = big;
+    // ~60 % land in the hero district (plaza, roll-in, overlook, overpass deck), the rest anywhere
+    const hero = r() < 0.6;
+    const cx = Math.round((hero ? -70 + r() * 130 : (r() * 2 - 1) * 150) * 2) / 2, cz = Math.round((hero ? -40 + r() * 158 : (r() * 2 - 1) * 150) * 2) / 2;
+    if (onPad(cx, cz) || !flatAt(cx, cz, l / 2 + 0.1, w / 2 + 0.1)) continue;
+    const yaw = kind === GR.oil || kind === GR.scuff || kind === GR.crack ? r() * Math.PI * 2 : (r() < 0.5 ? 0 : Math.PI / 2);
+    grime.rect(cx, cz, yaw, l, w, cellUV(kind), 1);
+    placed++;
+  }
+  // 4. painted chevrons (opaque cel paint, worn by wheels)
+  const row = (k) => [0, 1 - (k + 1) / 3, 1, 1 - k / 3];   // 0 ochre chevron, 1 coral chevron, 2 ochre stripe
+  for (const [x, z, yaw, l, w, v] of CHEVRONS) paint.rect(x, z, yaw, l, w, row(v), 1, 6, 4);
+  for (const [x, z0, z1] of RAMP_EDGES) paint.rect(x, (z0 + z1) / 2, Math.PI / 2, z1 - z0, 0.3, row(2), 1, Math.ceil(z1 - z0), 1);
+
+  const grimeG = grime.geo(), streakG = streaks.geo(), paintG = paint.geo();
+  const mk = (g, mat, name, order) => { if (!g) return; const m = new THREE.Mesh(g, mat); m.name = name; m.userData.noOutline = true; m.renderOrder = order; scene.add(m); return m; };
+  mk(grimeG, multiplyMat(grimeAtlas()), 'groundGrime', 1);
+  mk(streakG, multiplyMat(streakTex()), 'wheelWear', 1);
+  const pm = toon(0xffffff, { map: chevronTex(), alphaTest: 0.5, roughness: 0.85, wear: 0, grime: 0, noCache: true });
+  pm.polygonOffset = true; pm.polygonOffsetFactor = -3; pm.polygonOffsetUnits = -6;
+  const pmesh = mk(paintG, pm, 'paintedChevrons', 0);
+  if (pmesh) pmesh.receiveShadow = true;
+}
+
+// ---------- elevated skyway monorail: a curved guideway sweeping round the north rim and out over the bay ----------
+const TRACK_Y = 40;               // guideway top (the car rides on it)
+// Kit pylons: origin at deck, foot at local y = -46 (world y = -6 at TRACK_Y = 40).
+const SKYWAY_PYLON_SY = (TRACK_Y + 6) / 46;
+const TRACK_PTS = [[-820, -238], [-300, -228], [120, -222], [292, -176], [366, -52], [380, 140], [334, 360], [226, 620], [160, 900]];
+const TRACK = (() => {
+  const pts = [TRACK_PTS[0], ...TRACK_PTS, TRACK_PTS[TRACK_PTS.length - 1]];
+  const xs = [], zs = [];
+  for (let i = 1; i < pts.length - 2; i++) {
+    const [p0, p1, p2, p3] = [pts[i - 1], pts[i], pts[i + 1], pts[i + 2]];
+    const n = Math.max(4, Math.ceil(Math.hypot(p2[0] - p1[0], p2[1] - p1[1]) / 3));
+    for (let k = 0; k < n; k++) {
+      const t = k / n, t2 = t * t, t3 = t2 * t;
+      const f = (a, b, c, d) => 0.5 * ((2 * b) + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
+      xs.push(f(p0[0], p1[0], p2[0], p3[0])); zs.push(f(p0[1], p1[1], p2[1], p3[1]));
+    }
+  }
+  const last = TRACK_PTS[TRACK_PTS.length - 1];
+  xs.push(last[0]); zs.push(last[1]);
+  const s = new Float32Array(xs.length);
+  for (let i = 1; i < xs.length; i++) s[i] = s[i - 1] + Math.hypot(xs[i] - xs[i - 1], zs[i] - zs[i - 1]);
+  return { xs, zs, s, len: s[s.length - 1] };
+})();
+/** Position + yaw (model forward = +X) at arc length s along the guideway. */
+function trackAt(s, out = {}) {
+  const S = TRACK.s, n = S.length;
+  s = Math.max(0, Math.min(TRACK.len - 1e-3, s));
+  let lo = 0, hi = n - 1;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (S[m] <= s) lo = m; else hi = m; }
+  const u = (s - S[lo]) / Math.max(1e-6, S[hi] - S[lo]);
+  const dx = TRACK.xs[hi] - TRACK.xs[lo], dz = TRACK.zs[hi] - TRACK.zs[lo];
+  out.x = TRACK.xs[lo] + dx * u; out.z = TRACK.zs[lo] + dz * u; out.y = TRACK_Y;
+  out.yaw = Math.atan2(-dz, dx);
+  return out;
+}
+function trackDist(x, z) {
+  let best = Infinity;
+  for (let i = 0; i < TRACK.xs.length; i += 4) best = Math.min(best, Math.hypot(TRACK.xs[i] - x, TRACK.zs[i] - z));
+  return best;
+}
+const CABLE_S = (() => { let bs = 0, bd = Infinity; for (let s = 0; s < TRACK.len; s += 2) { const p = trackAt(s); const d = Math.hypot(p.x - 380, p.z - 140); if (d < bd) { bd = d; bs = s; } } return bs; })();
+const TRAIN_SHOT_S = (() => { let bs = 0, bd = Infinity; for (let s = 0; s < TRACK.len; s += 2) { const p = trackAt(s); const d = Math.hypot(p.x - 60, p.z + 222); if (d < bd) { bd = d; bs = s; } } return bs; })();
+
+/** White guideway beam with a charcoal soffit and coral fascia stripe, merged into one draw. */
+function guidewayGeo() {
+  const geos = [];
+  const step = 9, p = {}, q = {};
+  for (let s = 0; s < TRACK.len - 0.5; s += step) {
+    trackAt(s, p); trackAt(Math.min(TRACK.len, s + step), q);
+    const len = Math.hypot(q.x - p.x, q.z - p.z) + 0.35, ry = Math.atan2(-(q.z - p.z), q.x - p.x);
+    const cx = (p.x + q.x) / 2, cz = (p.z + q.z) / 2;
+    geos.push(vc(xfBox(len, 1.6, 3.2, cx, TRACK_Y - 0.8, cz, ry), G.white, true));
+    geos.push(vc(xfBox(len, 0.22, 2.4, cx, TRACK_Y - 1.7, cz, ry), G.char, true));
+    geos.push(vc(xfBox(len, 0.24, 3.28, cx, TRACK_Y - 0.42, cz, ry), G.coral, true));
+  }
+  return merge(geos);
+}
+
+
+// ---------- harbor viaduct: cable-stayed monorail slicing diagonally across the Harbor Plaza ----------
+// Straight line from a tunnel portal in the east land cliff, over the bay, the bowl yard and the plaza
+// mid-ground, out across the sea to the far shore. Two cable-stayed masts (canal + sea) carry the
+// 180 m plaza span, so nothing touches a skateable / buildable surface. Guideway top at VIA_Y.
+// Underside (soffit / ribs) is VIA_Y - 2.55, high enough to clear a 13.2 m assembler on plaza (0)
+// and overlook (+3) with several metres to spare.
+const VIA_Y = VIADUCT.y;
+const VIA_P1 = VIADUCT.p1;                  // sea mast off the overlook promenade
+const VIA_P2 = VIADUCT.p2;                  // canal mast (north leg lands on the canal head seawall; collision in terrain.js)
+const VIA = (() => {
+  const dx = VIA_P1.x - VIA_P2.x, dz = VIA_P1.z - VIA_P2.z, L = Math.hypot(dx, dz);
+  const ux = dx / L, uz = dz / L;                          // unit vector toward the sea (SW)
+  const k = (VIA_P2.z + 70) / uz;                          // back from the canal mast to the cliff face (z = -70)
+  const x0 = VIA_P2.x - ux * k, z0 = -70;
+  const sOf = (x, z) => (x - x0) * ux + (z - z0) * uz;
+  return { x0, z0, ux, uz, nx: -uz, nz: ux, yaw: Math.atan2(-uz, ux), len: 1560, sP1: sOf(VIA_P1.x, VIA_P1.z), sP2: sOf(VIA_P2.x, VIA_P2.z), sOf };
+})();
+/** Position + yaw (model forward = +X, toward the sea) at arc length s from the tunnel portal. */
+function viaAt(s, out = {}) {
+  out.x = VIA.x0 + VIA.ux * s; out.z = VIA.z0 + VIA.uz * s; out.y = VIA_Y; out.yaw = VIA.yaw;
+  return out;
+}
+const viaPt = (s, y, across = 0) => new THREE.Vector3(VIA.x0 + VIA.ux * s + VIA.nx * across, y, VIA.z0 + VIA.uz * s + VIA.nz * across);
+const isSea = (x, z) => z > 121 || (x > 151 && z > -67) || (x > 61.5 && x < 70.5 && z > 21 && z < 115);
+const _Y = new THREE.Vector3(0, 1, 0), _q = new THREE.Quaternion();
+/** Thin round member from a to b. */
+function rodGeo(a, b, r, segs = 5) {
+  const d = new THREE.Vector3().subVectors(b, a), L = d.length();
+  const g = new THREE.CylinderGeometry(r, r, L, segs, 1);
+  g.translate(0, L / 2, 0);
+  g.applyQuaternion(_q.setFromUnitVectors(_Y, d.normalize()));
+  g.translate(a.x, a.y, a.z);
+  return g;
+}
+
+/** Deck, guideway, fascia, parapets, soffit ribs, the extra-long stay fans and the tunnel portal. */
+function buildViaduct(scene) {
+  const body = [], glow = [];
+  const s0 = -4, s1 = VIA.len, L = s1 - s0, mid = viaAt((s0 + s1) / 2);
+  const lb = (w, h, d, lx, y, lz, col, list = body) =>
+    list.push(vc(new THREE.BoxGeometry(w, h, d).translate(lx, y, lz).rotateY(VIA.yaw).translate(mid.x, 0, mid.z), col));
+  // run-wise extrusion of an (across, y) profile, laid along the line like `lb`
+  const prof = (pts, col, list = body) => {
+    const sh = new THREE.Shape(pts.map(([a, y]) => new THREE.Vector2(a, y)));
+    const g = new THREE.ExtrudeGeometry(sh, { depth: L, bevelEnabled: false, curveSegments: 1 });
+    g.translate(0, 0, -L / 2).rotateY(Math.PI / 2).rotateY(VIA.yaw).translate(mid.x, 0, mid.z);
+    list.push(vc(g, col));
+  };
+  const Y0 = VIA_Y;
+  // straddle guideway beam with chamfered top corners
+  prof([[-1.15, Y0 - 0.9], [1.15, Y0 - 0.9], [1.15, Y0 - 0.12], [0.97, Y0], [-0.97, Y0], [-1.15, Y0 - 0.12]], G.conc);
+  // box-girder deck: vertical fascia faces, then a 45-deg-ish beveled soffit so the underside reads as a clean wedge
+  prof([[-3.8, Y0 - 0.9], [-3.8, Y0 - 1.95], [-2.75, Y0 - 2.5], [2.75, Y0 - 2.5], [3.8, Y0 - 1.95], [3.8, Y0 - 0.9]].reverse(), G.white);
+  lb(L, 0.34, 7.72, 0, Y0 - 1.22, 0, G.coral);                    // coral fascia stripe
+  lb(L, 0.1, 4.9, 0, Y0 - 2.53, 0, G.char);                       // charcoal soffit inset
+  for (const z of [-3.69, 3.69]) {
+    lb(L, 0.75, 0.22, 0, VIA_Y - 0.52, z, G.white2);              // parapets
+    lb(L, 0.06, 0.09, 0, VIA_Y - 0.12, z, PAL.cyan, glow);        // LED edge line
+  }
+  // soffit cross-ribs over the land crossing (rhythm in the cast shadow + from below)
+  const local = (s, y, a) => viaPt(s, y, a);
+  for (let s = VIA.sP2 - 120; s <= VIA.sP1 + 90; s += 9) {
+    const c = local(s, VIA_Y - 2.55, 0);
+    body.push(vc(new THREE.BoxGeometry(0.55, 0.3, 4.6).rotateY(VIA.yaw).translate(c.x, c.y - 0.04, c.z), G.slateM));
+  }
+  // long stay fans from both masts (the kit mast carries the short inner stays)
+  const MS = VIADUCT.mastScale;
+  for (const sm of [VIA.sP1, VIA.sP2]) {
+    for (const side of [-1, 1]) {
+      [50, 60, 70, 80].forEach((D, i) => {
+        for (const a of [-1, 1]) {
+          const top = local(sm + side * 1.0, VIA_Y + MS * (60.5 - i * 2.3), a * 0.9);
+          const deck = local(sm + side * D, VIA_Y - 0.3, a * 3.55);
+          body.push(vc(rodGeo(top, deck, 0.12, 8), G.white2));
+          // chamfered anchor block where each stay lands on the parapet
+          const an = local(sm + side * D, VIA_Y - 0.12, a * 3.55);
+          body.push(vc(new THREE.CylinderGeometry(0.2, 0.3, 0.36, 8).rotateY(VIA.yaw).translate(an.x, an.y, an.z), G.char));
+        }
+      });
+    }
+  }
+  const deckM = new THREE.Mesh(merge(body), vcToonMat());
+  deckM.name = 'harborViaduct';
+  deckM.castShadow = true; deckM.receiveShadow = true;
+  const glowM = new THREE.Mesh(merge(glow), kitGlowMat());
+  glowM.userData.noOutline = true;
+  deckM.add(glowM);
+  scene.add(deckM);
+
+  // Cut-and-cover headhouse on the east rim: the raised guideway no longer meets the cliff
+  // mid-air. A shed along the approach (deep enough for the tram consist) sits on the terrace
+  // and opens through a portal whose piers and sill grow out of the coping.
+  const px = VIA.x0, pz = -69.85, pg = [], pgl = [];
+  const houseS0 = -102, houseS1 = -0.5, houseLen = houseS1 - houseS0, houseMid = (houseS0 + houseS1) / 2;
+  const houseW = 18, houseTop = VIA_Y + 7.6, houseBot = RIM_Y - 0.25;
+  const houseH = houseTop - houseBot, houseCy = (houseTop + houseBot) / 2;
+  const hb = (s, y, a, w, h, d, col) => {
+    const p = viaPt(s, y, a);
+    pg.push(vBox(w, h, d, p.x, p.y, p.z, col, false, VIA.yaw));
+  };
+  hb(houseMid, houseTop - 0.5, 0, houseLen, 1.05, houseW + 0.9, G.white);                 // roof
+  hb(houseMid, houseTop - 0.16, 0, houseLen + 0.2, 0.28, houseW + 1.15, G.coral);         // roof fascia
+  hb(houseMid, houseCy, houseW / 2 - 0.4, houseLen, houseH, 0.95, G.slateM);              // side walls
+  hb(houseMid, houseCy, -(houseW / 2 - 0.4), houseLen, houseH, 0.95, G.slateM);
+  hb(houseS0 + 0.55, houseCy, 0, 1.1, houseH, houseW - 0.5, G.char);                      // rear bulkhead
+  hb(houseMid, houseTop - 1.2, 0, houseLen - 1.2, 0.22, houseW - 1.8, G.char);            // dark inner soffit
+  const sillTop = VIA_Y - 2.45, sillH = sillTop - RIM_Y + 0.2;
+  pg.push(vBox(20.5, sillH, 2.8, px, RIM_Y + sillH / 2 - 0.08, pz - 0.35, G.slateM));     // sill: coping → soffit
+  pg.push(vBox(15.6, 8.0, 0.4, px, VIA_Y + 1.45, pz - 0.2, G.char));                      // dark mouth
+  pg.push(vBox(24.2, 1.5, 2.1, px, VIA_Y + 7.15, pz + 0.4, G.white));                     // lintel
+  pg.push(vBox(24.4, 0.36, 2.2, px, VIA_Y + 6.5, pz + 0.4, G.coral));
+  const pierTop = VIA_Y + 7.15 - 0.75, pierH = pierTop - houseBot, pierCy = houseBot + pierH / 2;
+  for (const sx of [-1, 1]) {
+    pg.push(vBox(2.3, pierH, 2.3, px + sx * 11.3, pierCy, pz + 0.4, G.white));            // piers from terrace
+    pg.push(vBox(9.0, houseH, 2.6, px + sx * 16.5, houseCy, -71.05, G.slateM));           // cliff wings
+  }
+  pgl.push(vBox(18.6, 0.14, 0.1, px, VIA_Y + 6.1, pz + 0.2, PAL.cyan));
+  const portal = meshOf(pg, vcToonMat());
+  portal.castShadow = true; portal.receiveShadow = true;
+  scene.add(portal);
+  const pglM = meshOf(pgl, kitGlowMat());
+  pglM.userData.noOutline = true;
+  scene.add(pglM);
+  return deckM;
+}
+
+/** Kit poses for the viaduct: the two cable-stayed masts + T-piers wherever the line is over water. */
+function viaductPoses() {
+  const masts = [VIA.sP1, VIA.sP2].map(s => { const p = viaAt(s); return { x: p.x, y: VIA_Y, z: p.z, ry: VIA.yaw, s: VIADUCT.mastScale }; });
+  const piers = [];
+  const pier = (s) => { const p = viaAt(s); if (s > 8 && s < VIA.len - 10 && isSea(p.x, p.z)) piers.push({ x: p.x, y: VIA_Y - 1.05, z: p.z, ry: VIA.yaw }); };
+  for (let s = VIA.sP2 - 116; s > 0; s -= 60) pier(s);
+  for (let s = VIA.sP1 + 62; s < VIA.len; s += 62) pier(s);
+  return { masts, piers };
 }
 
 /**
- * Open-air skyline: foundry stacks + cooling towers on the north rim, harbor gantry crane and
- * lighthouse, an elevated tram viaduct, and a 1.5 km ring of pastel districts / far-shore city.
- * Near scenery is one fogged vertex-colour draw; the far ring bakes its own haze (fog off) so the
- * silhouettes layer instead of vanishing. Billboards share one atlas draw.
+ * Open-air skyline: foundry stacks + cooling towers on the north rim, lighthouse, container ship,
+ * the skyway monorail guideway, and a 1.5 km ring of stepped cream / slate-blue / white-glass city.
+ * Hero architecture (arches, crane, kiosks, wall bays, mid-rise towers, pylons) streams in from
+ * public/models/harbor_kit.glb — see placeHarborKit. Far ring bakes its own haze (fog off).
  */
 function addVista(scene) {
   const r = rand(99);
-  const vcG = [], farG = [], bbG = [];
+  const vcG = [], farG = [];
   const V = (geo, color) => vcG.push(vc(geo, color, true));
   const VB = (w, h, d, x, y, z, color, ry = 0) => vcG.push(vBox(w, h, d, x, y, z, color, true, ry));
   const haze = new THREE.Color(ENV.fog);
@@ -620,138 +1343,347 @@ function addVista(scene) {
     for (let i = 0; i < c.count; i++) { _c.setRGB(c.getX(i), c.getY(i), c.getZ(i)).lerp(haze, k); c.setXYZ(i, _c.r, _c.g, _c.b); }
     farG.push(g);
   };
-  const board = (i, w, h, x, y, z, ry) => {
-    const fx = Math.sin(ry), fz = Math.cos(ry);
-    VB(w + 0.6, h + 0.6, 0.3, x - fx * 0.2, y, z - fz * 0.2, INK, ry);
-    bbG.push(bbPlane(i, w, h, x, y, z, ry));
-  };
-  const lift = (geos, y) => geos.map(g => g.translate(0, y, 0));
 
   // --- foundry stacks on the north rim (smoke rises from the middle one) ---
-  for (const [sx, h, col] of [[-12, 40, PAL.white], [STACK.x, STACK.y - RIM_Y, PAL.white], [96, 34, PAL.pcoral]]) {
+  for (const [sx, h] of [[-12, 40], [STACK.x, STACK.y - RIM_Y], [96, 34]]) {
     const sz = STACK.z;
-    V(new THREE.CylinderGeometry(3.0, 4.0, h, 14).translate(sx, RIM_Y + h / 2, sz), col);
-    for (const [y, c] of [[h - 6, PAL.coral], [h - 8.2, PAL.cyan], [h - 3, PAL.coral]]) {
+    V(new THREE.CylinderGeometry(3.0, 4.0, h, 14).translate(sx, RIM_Y + h / 2, sz), G.white);
+    for (const [y, c] of [[h - 6, G.coral], [h - 8.2, G.char], [h - 3, G.coral]]) {
       V(new THREE.CylinderGeometry(3.15, 3.2, 1.2, 14).translate(sx, RIM_Y + y, sz), c);
     }
-    V(new THREE.CylinderGeometry(3.2, 3.2, 0.8, 14).translate(sx, RIM_Y + h - 0.2, sz), PAL.slateD);
+    V(new THREE.CylinderGeometry(3.2, 3.2, 0.8, 14).translate(sx, RIM_Y + h - 0.2, sz), G.char);
   }
   // foundry sheds behind the berm
   for (let i = 0; i < 6; i++) {
-    const x = -120 + i * 52 + r() * 10, z = -186 - r() * 20, w = 30 + r() * 14, h = 12 + r() * 10;
-    VB(w, h, 22, x, RIM_Y + h / 2, z, i % 2 ? PAL.sky : PAL.white);
-    VB(w + 0.3, 1.2, 22.3, x, RIM_Y + h - 2, z, i % 3 ? PAL.cobalt : PAL.coral);
-    VB(w * 0.9, 1.4, 4, x, RIM_Y + h + 0.7, z, PAL.slate);
+    const x = -120 + i * 52 + r() * 10, z = -194 - r() * 18, w = 30 + r() * 14, h = 12 + r() * 10;
+    VB(w, h, 22, x, RIM_Y + h / 2, z, i % 2 ? G.cream2 : G.white);
+    VB(w + 0.3, 1.2, 22.3, x, RIM_Y + h - 2, z, i % 3 ? G.slateM : G.coral);
+    VB(w * 0.9, 1.4, 4, x, RIM_Y + h + 0.7, z, G.slateL);
   }
   // cooling towers (lathe hyperboloids)
   const ctProfile = [];
   for (let k = 0; k <= 12; k++) { const t = k / 12; ctProfile.push(new THREE.Vector2(20 - 8 * Math.sin(t * Math.PI * 0.85) + 2 * t, t * 52)); }
   for (const [x, z] of [[230, -230], [292, -205]]) {
-    V(new THREE.LatheGeometry(ctProfile, 20).translate(x, RIM_Y, z), PAL.white);
-    V(new THREE.CylinderGeometry(15.4, 15.4, 2.4, 20, 1, true).translate(x, RIM_Y + 40, z), PAL.coral);
+    V(new THREE.LatheGeometry(ctProfile, 20).translate(x, RIM_Y, z), G.white);
+    V(new THREE.CylinderGeometry(15.4, 15.4, 2.4, 20, 1, true).translate(x, RIM_Y + 40, z), G.coral);
   }
-
-  // --- harbor gantry crane straddling the pier mouth (trolley animated separately) ---
-  for (const lx of [CRANE.x - CRANE.span / 2, CRANE.x + CRANE.span / 2]) {
-    for (const lz of [CRANE.z - 6, CRANE.z + 6]) VB(1.2, CRANE.y - WATER_Y, 1.2, lx, (CRANE.y + WATER_Y) / 2, lz, PAL.yellow);
-    VB(1.4, 1.2, 13.4, lx, CRANE.y - 0.6, CRANE.z, PAL.yellow);
-    VB(1.0, 1.0, 12, lx, 8, CRANE.z, PAL.cobalt);
-  }
-  VB(CRANE.span + 14, 1.6, 2.2, CRANE.x + 4, CRANE.y + 0.9, CRANE.z - 1.6, PAL.yellow);
-  VB(CRANE.span + 14, 1.6, 2.2, CRANE.x + 4, CRANE.y + 0.9, CRANE.z + 1.6, PAL.yellow);
-  VB(6, 4, 5, CRANE.x - CRANE.span / 2 + 2, CRANE.y + 3.6, CRANE.z, PAL.white);
-  VB(6.1, 0.8, 5.1, CRANE.x - CRANE.span / 2 + 2, CRANE.y + 4.2, CRANE.z, PAL.coral);
   // lighthouse on a rock off the pier
-  V(new THREE.CylinderGeometry(6, 8, 4, 10).translate(58, WATER_Y + 1, 152), PAL.slate);
-  V(new THREE.CylinderGeometry(1.8, 2.4, 16, 12).translate(58, WATER_Y + 11, 152), PAL.white);
-  for (const y of [5, 9, 13]) V(new THREE.CylinderGeometry(2.0, 2.1, 1.4, 12).translate(58, WATER_Y + y + 1, 152), PAL.coral);
+  V(new THREE.CylinderGeometry(6, 8, 4, 10).translate(58, WATER_Y + 1, 152), G.slateM);
+  V(new THREE.CylinderGeometry(1.8, 2.4, 16, 12).translate(58, WATER_Y + 11, 152), G.white);
+  for (const y of [5, 9, 13]) V(new THREE.CylinderGeometry(2.0, 2.1, 1.4, 12).translate(58, WATER_Y + y + 1, 152), G.coral);
   V(new THREE.CylinderGeometry(1.4, 1.4, 2, 10).translate(58, WATER_Y + 20, 152), PAL.cyan);
-  V(new THREE.ConeGeometry(2.2, 2.4, 10).translate(58, WATER_Y + 22.2, 152), PAL.coral);
-  // container ship at anchor
+  V(new THREE.ConeGeometry(2.2, 2.4, 10).translate(58, WATER_Y + 22.2, 152), G.char);
+  // container ship at anchor: slate hull, white superstructure, restrained slate / white / coral / ochre boxes
   const sx = -70, sz = 230;
-  VB(110, 9, 22, sx, WATER_Y + 3.5, sz, PAL.cobalt);
-  VB(110.4, 1.6, 22.4, sx, WATER_Y + 0.4, sz, PAL.coral);
-  VB(14, 14, 18, sx + 44, WATER_Y + 15, sz, PAL.white);
+  VB(110, 9, 22, sx, WATER_Y + 3.5, sz, G.slate);
+  VB(110.4, 1.6, 22.4, sx, WATER_Y + 0.4, sz, G.coral);
+  VB(110.6, 0.5, 22.6, sx, WATER_Y + 8.1, sz, G.white);
+  VB(14, 14, 18, sx + 44, WATER_Y + 15, sz, G.white);
+  VB(14.2, 1.2, 18.2, sx + 44, WATER_Y + 19.4, sz, G.char);
+  VB(4, 6, 4, sx + 46, WATER_Y + 25, sz, G.white2);
+  const boxCols = [G.white, G.slateL, G.coral, G.white2, G.ochre, G.slateM, G.steel];
   for (let i = 0; i < 7; i++) for (let k = 0; k < 3; k++) {
-    VB(12, 2.6, 6, sx - 36 + i * 12.4, WATER_Y + 9.3 + k * 2.6, sz - 6.5 + (i + k) % 3 * 6.4, [PAL.coral, PAL.yellow, PAL.cyan, PAL.lime, PAL.white][(i * 3 + k) % 5]);
+    VB(12, 2.6, 6, sx - 36 + i * 12.4, WATER_Y + 9.3 + k * 2.6, sz - 6.5 + (i + k) % 3 * 6.4, boxCols[(i * 3 + k * 2) % boxCols.length]);
   }
-
-  // --- elevated tram viaduct along the north rim (the freight train runs on it) ---
-  VB(900, 1.2, 7, 0, TRACK_Y - 0.6, TRACK_Z, PAL.white);
-  VB(900, 0.4, 0.3, 0, TRACK_Y - 0.2, TRACK_Z - 3.6, PAL.cyan);
-  VB(900, 0.4, 0.3, 0, TRACK_Y - 0.2, TRACK_Z + 3.6, PAL.coral);
-  VB(900, 0.1, 0.14, 0, TRACK_Y + 0.05, TRACK_Z - 0.7, PAL.silver);
-  VB(900, 0.1, 0.14, 0, TRACK_Y + 0.05, TRACK_Z + 0.7, PAL.silver);
-  for (let x = -420; x <= 420; x += 30) V(new THREE.CylinderGeometry(0.9, 1.3, TRACK_Y - RIM_Y, 8).translate(x, (TRACK_Y + RIM_Y) / 2 - 0.6, TRACK_Z), PAL.white);
-  for (const [i, lx] of [[0, -90], [1, -10], [6, 70], [3, 150]]) board(i, 16, 16 * 0.36, lx, TRACK_Y - 3.6, TRACK_Z + 3.9, 0);
 
   // white & coral transmission pylons on the west rim
   const pylon = merge([
-    vc(xfBox(0.5, 18, 0.5, 0, 9, 0), PAL.white, true),
-    vc(xfBox(0.56, 1.2, 0.56, 0, 12, 0), PAL.coral, true),
-    vc(xfBox(6, 0.2, 0.2, 0, 17.2, 0), PAL.slateD, true),
+    vc(xfBox(0.5, 18, 0.5, 0, 9, 0), G.white, true),
+    vc(xfBox(0.56, 1.2, 0.56, 0, 12, 0), G.coral, true),
+    vc(xfBox(6, 0.2, 0.2, 0, 17.2, 0), G.slateM, true),
   ]);
   const pylons = [];
-  for (let i = 0; i < 6; i++) pylons.push({ x: -HALF_W - 30, y: RIM_Y, z: -120 + i * 40 });
+  for (let i = 0; i < 6; i++) pylons.push({ x: -HALF_W - 170, y: RIM_Y, z: -120 + i * 40 });
   scene.add(instanced(pylon, vcFlatMat(), pylons, { shadows: false }));
-
-  // --- near ring (land sectors only): stylized towers with rooftop boards ---
-  const onLand = (x, z) => z < -175 || (x < -175 && z < 105) || (x > 175 && z < -85);
-  const towerCols = [PAL.white, PAL.sky, PAL.pcoral, PAL.pmint, PAL.cobalt, PAL.white, PAL.plav, PAL.pyellow];
-  const towerBands = [PAL.glass, PAL.white, PAL.white, PAL.glass, PAL.cyan, '#8fd8ff', PAL.white, PAL.glass];
-  const towerAcc = [PAL.coral, PAL.cobalt, PAL.yellow, PAL.violet, PAL.yellow, PAL.cyan, PAL.coral, PAL.cobalt];
-  let placed = 0;
-  for (let n = 0; n < 80 && placed < 18; n++) {
-    const ang = r() * Math.PI * 2, dist = 270 + r() * 220;
-    const x = Math.cos(ang) * dist, z = Math.sin(ang) * dist;
-    if (!onLand(x, z)) continue;
-    placed++;
-    const w = 14 + r() * 12, d = 14 + r() * 10, h = 34 + r() * 60;
-    const ry = faceOrigin(x, z), k = placed % towerCols.length;
-    const parts = [];
-    const top = tower(parts, r, { x, z, w, d, h, body: towerCols[k], band: towerBands[k], accent: towerAcc[k], crown: placed % 3 !== 1, spire: placed % 4 === 0 ? 12 + r() * 8 : 0, ry });
-    vcG.push(...lift(parts, RIM_Y));
-    if (placed % 2 === 0) {
-      const bw = 18 + r() * 4;
-      board((placed / 2) % BB_PANELS.length, bw, bw * 0.36, x + Math.sin(ry) * (d / 2 + 0.6), RIM_Y + top - 4 - bw * 0.18, z + Math.cos(ry) * (d / 2 + 0.6), ry);
-    }
-  }
   add(scene, meshOf(vcG, vcFlatMat()));
 
-  // --- far ring: district silhouettes on the rim + a pastel city across the bay ---
-  const farCols = [PAL.white, PAL.sky, PAL.pmint, PAL.pcoral, PAL.plav, PAL.white, PAL.pyellow];
+  // skyway guideway (the monorail runs on it; pylons + cable-stayed tower come from the kit)
+  const guide = new THREE.Mesh(guidewayGeo(), vcToonMat());
+  guide.name = 'skywayGuideway';
+  scene.add(guide);
+
+  // --- far ring: stepped district silhouettes on the rim + a cream / slate-blue city across the bay ---
+  const farCols = [G.white, G.cream, G.haze, G.slateB, '#e8e2d4', G.white2, '#b8c6dc'];
   for (let i = 0; i < 90; i++) {
     const ang = r() * Math.PI * 2, dist = 560 + r() * 900;
     let x = Math.cos(ang) * dist, z = Math.sin(ang) * dist, base;
     if (onLand(x, z) && dist < 1100) base = RIM_Y;
     else if (z > 660 || x > 680) base = 0.6;
     else continue;
-    const h = 20 + r() * (base > 1 ? 70 : 120), w = 12 + r() * 22, d = 10 + r() * 18;
-    const g = new THREE.BoxGeometry(w, h, d); g.rotateY(r() * 0.8); g.translate(x, base + h / 2 - 0.5, z);
-    F(g, farCols[i % farCols.length], dist);
-    if (i % 3 === 0) F(new THREE.BoxGeometry(w * 0.4, 6, d * 0.4).translate(x, base + h + 3, z), PAL.white, dist);
-    if (i % 4 === 0) F(new THREE.CylinderGeometry(0.6, 0.6, 14, 4).translate(x, base + h + 7, z), PAL.silver, dist);
+    const h = 20 + r() * (base > 1 ? 70 : 120), w = 12 + r() * 22, d = 10 + r() * 18, ry = r() * 0.8;
+    const col = farCols[i % farCols.length];
+    F(new THREE.BoxGeometry(w, h, d).rotateY(ry).translate(x, base + h / 2 - 0.5, z), col, dist);
+    F(new THREE.BoxGeometry(w + 0.6, 1.2, d + 0.6).rotateY(ry).translate(x, base + h * 0.62, z), i % 3 ? G.slateL : G.coral, dist);
+    if (i % 2 === 0) F(new THREE.BoxGeometry(w * 0.62, h * 0.22, d * 0.62).rotateY(ry).translate(x, base + h + h * 0.11 - 0.5, z), col, dist);
+    if (i % 4 === 0) F(new THREE.CylinderGeometry(0.6, 0.6, 14, 4).translate(x, base + h * 1.22 + 7, z), G.white2, dist);
   }
-  // a long suspension bridge silhouette across the far bay
-  for (const bx of [760, 1060]) F(xfBox(6, 120, 6, bx, 60, 860), PAL.coral, 1200);
-  F(xfBox(520, 3, 14, 910, 30, 860), PAL.coral, 1200);
+  // a long cable-stayed bridge silhouette across the far bay
+  for (const bx of [760, 1060]) F(xfBox(6, 120, 6, bx, 60, 860), G.white, 1200);
+  F(xfBox(520, 3, 14, 910, 30, 860), G.slateL, 1200);
   const farMat = new THREE.MeshBasicMaterial({ vertexColors: true, fog: false });
   const farM = meshOf(farG, farMat);
   if (farM) { farM.userData.noOutline = true; scene.add(farM); }
-  add(scene, meshOf(bbG, flat(0xffffff, { map: billboardAtlas() })));
 }
 
-const TRACK_Z = -HALF_H - 34;     // elevated tram viaduct north of the foundry rim
-const TRACK_Y = RIM_Y + 7;
+const onLand = (x, z) => z < -175 || (x < -175 && z < 105) || (x > 175 && z < -85);
+
+// ---------------------------------------------------------------------------------------------
+// Direction G hero architecture kit (scripts/build_harbor_kit.py -> public/models/harbor_kit.glb).
+// Loaded lazily with the same GLTFLoader + MeshoptDecoder pattern as the rider; every asset is
+// instanced, Body primitives get the shared cel material, Glow primitives feed the bloom pass.
+// ---------------------------------------------------------------------------------------------
+export const HARBOR_KIT_URL = 'models/harbor_kit.glb';
+let _kitLoad = null;
+
+/** De-quantize a glTF primitive into plain float position / normal / colour so it can be transformed. */
+function floatGeo(src, matrix) {
+  const g = new THREE.BufferGeometry();
+  for (const [name, size] of [['position', 3], ['normal', 3], ['color', 3]]) {
+    const a = src.attributes[name];
+    if (!a) continue;
+    const arr = new Float32Array(a.count * size);
+    for (let i = 0; i < a.count; i++) { arr[i * 3] = a.getX(i); arr[i * 3 + 1] = a.getY(i); arr[i * 3 + 2] = a.getZ(i); }
+    g.setAttribute(name, new THREE.BufferAttribute(arr, size));
+  }
+  if (src.index) g.setIndex(src.index.clone());
+  g.applyMatrix4(matrix);
+  g.computeBoundingBox(); g.computeBoundingSphere();
+  return g;
+}
+
+export function loadHarborKit(src = (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL || '/') + HARBOR_KIT_URL) {
+  return _kitLoad ??= (async () => {
+    const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
+      import('three/examples/jsm/loaders/GLTFLoader.js'), import('three/examples/jsm/libs/meshopt_decoder.module.js')]);
+    const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
+    const gltf = typeof src === 'string' ? await loader.loadAsync(src) : await loader.parseAsync(src, '');
+    gltf.scene.updateMatrixWorld(true);
+    const kit = new Map();
+    gltf.scene.traverse((o) => {
+      if (!o.isMesh) return;
+      let top = o;
+      while (top.parent && top.parent !== gltf.scene) top = top.parent;
+      if (!kit.has(top.name)) kit.set(top.name, []);
+      kit.get(top.name).push({ geo: floatGeo(o.geometry, o.matrixWorld), glow: /glow/i.test(o.material?.name ?? '') });
+    });
+    return kit;
+  })().catch((err) => { _kitLoad = null; console.warn('[env] harbor_kit.glb unavailable, keeping procedural fallback:', err?.message ?? err); return null; });
+}
+
+let _kitBody = null, _kitGlow = null;
+function kitBodyMat() {
+  return _kitBody ??= toon(0xffffff, { vertexColors: true, roughness: 0.8, wear: 0, grime: 0.04 });
+}
+function kitGlowMat() {
+  return _kitGlow ??= new THREE.MeshBasicMaterial({ vertexColors: true, color: new THREE.Color(1.7, 1.7, 1.7), toneMapped: false, fog: true });
+}
+const poseMatrix = (p, m = new THREE.Matrix4()) => {
+  _d.position.set(p.x, p.y ?? 0, p.z);
+  _d.rotation.set(0, p.ry ?? 0, 0);
+  const s = p.s ?? 1;
+  _d.scale.set(s * (p.sx ?? 1), s * (p.sy ?? 1), s * (p.sz ?? 1));
+  _d.updateMatrix();
+  return m.copy(_d.matrix);
+};
+
+/** Instance every primitive of a kit asset at `poses`. Returns the created meshes. */
+function placeAsset(group, kit, name, poses, { shadows = false, receive = shadows } = {}) {
+  const prims = kit.get(name);
+  if (!prims || !poses.length) return [];
+  return prims.map(({ geo, glow }) => {
+    const mesh = new THREE.InstancedMesh(geo, glow ? kitGlowMat() : kitBodyMat(), poses.length);
+    const m = new THREE.Matrix4();
+    poses.forEach((p, i) => mesh.setMatrixAt(i, poseMatrix(p, m)));
+    mesh.instanceMatrix.needsUpdate = true;
+    mesh.computeBoundingSphere();
+    mesh.name = `kit:${name}${glow ? ':glow' : ''}`;
+    mesh.castShadow = !glow && shadows;
+    mesh.receiveShadow = !glow && receive;
+    if (glow) mesh.userData.noOutline = true;
+    group.add(mesh);
+    return mesh;
+  });
+}
+
+// Kit poses (wall bays, kiosks, canopies, lamps, portals, pipe racks, vent clusters, wheel stops) live in terrain.js,
+// which also derives their collision volumes, roof overhangs and grind lines from the same numbers.
+// Kiosk ground on the tiered skate architecture is resolved against the sloped roll-in (terrain.js kioskPoses: lowest
+// point under the bay, so it never floats).
+const { CANOPIES, LAMPS, PORTALS, PIPE_RACKS, VENT_CLUSTERS, CURB_STOPS } = SCENERY;
+// Full-wall wildstyle mural runs on bare retaining walls: [x0, z0, x1, z1, nx, nz, strip], (nx, nz) toward
+// the low side. Runs stop short of kiosks, wall bays, stair sets and vent clusters.
+const MURAL_RUNS = [
+  // launch terraces flanking the top of the roll-in (all four faces of each)
+  [-64, 71, -52, 71, 0, 1, 0], [-52, 60, -52, 71, 1, 0, 1], [-64, 66, -64, 71, -1, 0, 2], [-64, 60, -52, 60, 0, -1, 3],
+  [-64, 91, -52, 91, 0, -1, 1], [-52, 91, -52, 102, 1, 0, 2], [-64, 91, -64, 96, -1, 0, 3], [-64, 102, -52, 102, 0, 1, 0],
+  // roll-in terrace: lane face (west of the kiosks), east end over the plaza, back wall on the plaza's north edge
+  [-51, 47, -39, 47, 0, 1, 2], [-24, 40, -24, 47, 1, 0, 3], [-40, 40, -24, 40, 0, -1, 0],
+  // scrap-low kiosk terrace
+  [-57, 9, -57, 14, 1, 0, 1], [-68, 14, -57, 14, 0, 1, 2], [-68, 9, -68, 14, -1, 0, 0],
+  // overpass deck wall between the tall wall bays, and the Harbor Steps cheek walls
+  [-40, 0, -36.35, 0, 0, 1, 3], [-27.65, 0, -25.35, 0, 0, 1, 1], [-16.65, 0, -10, 0, 0, 1, 2],
+  [-10, 0, -10, 12, -1, 0, 0], [6, 0, 6, 12, 1, 0, 3],
+  // Long Climb ramp cheeks rising out of the plaza
+  [42, 8, 42, 19, -1, 0, 1], [58, 0, 58, 19, 1, 0, 2],
+  // quarter-bank lip wall along the promenade (either side of its kiosks), scrap-high wall over scrap low
+  [-58, 110, -51, 110, 0, 1, 3], [-37.5, 110, -22, 110, 0, 1, 0], [-60, -36, -48.2, -36, 0, 1, 1],
+  // bowl-yard cliff under the plaza edge (between the vent clusters)
+  [60, -40.6, 60, 0.6, 1, 0, 2], [60, 9.4, 60, 17, 1, 0, 0], [60, -60, 60, -49.4, 1, 0, 3],
+];
+
+const MEGA_ARCH = { x: 236, y: WATER_Y - 0.6, z: 14, ry: -Math.PI / 2, s: 1.3 };
+/** Alcove art (local to a wall bay) for one bay pose: wildstyle fills the alcove pilaster to pilaster. */
+function bayArt(b, m, k) {
+  const wild = [], posters = [];
+  const [kind, i, j] = b.art ?? [];
+  const plane = (w, h, rect, x, y) => posters.push(atlasPlane(w, h, rect, MU, MU, x, y, 0.06).applyMatrix4(m));
+  if (kind === 'wild') {
+    // alcove: x ±3.5, y ay0..-0.55 (TerraceWallBay ay0 -3.0, TerraceWallBayTall -5.75)
+    const y0 = b.tall ? -5.75 : -3.0, y1 = -0.55, w = 7.0, h = y1 - y0;
+    const g = new THREE.PlaneGeometry(w, h, 1, 4);
+    const span = w / (h * WS_W / WS_H), u0 = rand(k * 53 + 11)() * (1 - span);
+    const uv = g.attributes.uv, pos = g.attributes.position, col = [];
+    for (let q = 0; q < uv.count; q++) {
+      const u = uv.getX(q), v = uv.getY(q);
+      uv.setXY(q, ...wildUV(i, u0 + u * span, v));
+      const a = muralAO(y0 + v * h, y0, y1 + 0.15) * 0.92 + 0.08;
+      col.push(a, a, a);
+      pos.setZ(q, 0);
+    }
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.translate(0, (y0 + y1) / 2, 0.06);
+    wild.push(g.applyMatrix4(m));
+  } else if (kind === 'posters') { plane(1.8, 2.3, posterRect(i), -1.25, -1.8); plane(1.8, 2.3, posterRect(j), 1.25, -1.8); }
+  return { wild, posters };
+}
+
+const TOWER_KINDS = ['SkyTowerBlade', 'SkyTowerCantilever', 'SkyTowerTwinCore', 'SkyTowerIndustrial', 'SkyTowerTerraced'];
+// footprint along the local X axis (m, unscaled) — used to pack rows without overlaps
+const TOWER_SPAN = { SkyTowerBlade: 19, SkyTowerCantilever: 31, SkyTowerTwinCore: 33, SkyTowerIndustrial: 56, SkyTowerTerraced: 35 };
+
+/**
+ * The skyline as an intentional waterfront: continuous SeawallPodiumStrip terraces right behind the
+ * berm rims (no bare shelf), then layered rows of the five archetypes rising away from the harbor,
+ * then a looser seeded mid band. Every tower faces the plaza; adjacent towers never repeat a kind.
+ */
+function skylineLayout() {
+  const r = rand(4242), podiums = [], towers = [];
+  const R = RIM_Y - 0.2;
+  // podium strips: [front x, front z, normal (toward the plaza), centres along the rim]
+  const strips = [
+    { n: [1, 0], at: (u) => [-163, u], us: [-138, -98, -58, -18, 22, 62, 97] },                 // west rim
+    { n: [0, 1], at: (u) => [u, -163], us: [-140, -100, -60, 14, 68, 128] },                    // north rim (gaps at the stacks)
+    { n: [0, 1], at: (u) => [u, -72], us: [182, 290, 330] },                                      // east land, over the bay (portal gap)
+    { n: [-1, 0], at: (u) => [163, u], us: [-112, -152] },                                       // east flank
+  ];
+  for (const st of strips) for (const u of st.us) {
+    const [x, z] = st.at(u);
+    podiums.push({ x, y: R, z, ry: Math.atan2(st.n[0], st.n[1]) });
+  }
+  const rows = [
+    // west: low waterfront row (warehouses / terraces) then two taller rows
+    { n: [1, 0], at: (u, b) => [-160 - b, u], u0: -156, u1: 112, back: 34, pool: [3, 4, 1, 4, 3, 1], sy: [0.8, 1.0] },
+    { n: [1, 0], at: (u, b) => [-160 - b, u], u0: -150, u1: 112, back: 74, pool: [2, 1, 4, 0, 1, 2, 3], sy: [1.0, 1.3] },
+    { n: [1, 0], at: (u, b) => [-160 - b, u], u0: -160, u1: 100, back: 116, pool: [1, 0, 2, 4, 1, 2], sy: [1.15, 1.45] },
+    // north, behind the foundry sheds + the skyway
+    { n: [0, 1], at: (u, b) => [u, -160 - b], u0: -170, u1: 180, back: 116, pool: [1, 4, 2, 3, 0, 1], sy: [0.95, 1.3] },
+    { n: [0, 1], at: (u, b) => [u, -160 - b], u0: -190, u1: 200, back: 160, pool: [2, 0, 1, 4, 2], sy: [1.1, 1.45] },
+    // east land behind the bay podiums
+    { n: [0, 1], at: (u, b) => [u, -70 - b], u0: 186, u1: 360, back: 32, pool: [3, 4, 1, 3], sy: [0.85, 1.05] },
+    { n: [0, 1], at: (u, b) => [u, -70 - b], u0: 180, u1: 380, back: 70, pool: [2, 0, 1, 4], sy: [1.0, 1.35] },
+  ];
+  for (const row of rows) {
+    let u = row.u0, k = 0, last = -1;
+    const base = Math.atan2(row.n[0], row.n[1]);
+    while (u < row.u1) {
+      let kind = row.pool[k++ % row.pool.length];
+      if (kind === last) kind = row.pool[k++ % row.pool.length];
+      const name = TOWER_KINDS[kind], s = 0.9 + r() * 0.25, span = TOWER_SPAN[name] * s;
+      if (u + span > row.u1 + 6) break;
+      const uc = u + span / 2, [x, z] = row.at(uc, row.back + (r() - 0.5) * 8);
+      u += span + 5 + r() * 9;
+      if (trackDist(x, z) < 32) continue;
+      last = kind;
+      // the near-symmetric archetypes turn 180 deg on alternate sites so blade fins / sky-bridges swap sides
+      const flip = (kind === 0 || kind === 2) && towers.length % 2 ? Math.PI : 0;
+      towers.push({ x, y: R, z, ry: base + flip + (r() - 0.5) * 0.22, s, sy: row.sy[0] + r() * (row.sy[1] - row.sy[0]), kind: name });
+    }
+  }
+  // looser seeded mid band further out, clear of the skyway and the explicit rows
+  for (let n = 0, c = 0; n < 260 && c < 24; n++) {
+    const ang = r() * Math.PI * 2, dist = 300 + r() * 240;
+    const x = Math.cos(ang) * dist, z = Math.sin(ang) * dist;
+    if (!onLand(x, z) || trackDist(x, z) < 36) continue;
+    if (towers.some(q => Math.hypot(q.x - x, q.z - z) < 40)) continue;
+    const name = TOWER_KINDS[[1, 2, 4, 0, 2][c % 5]];
+    towers.push({ x, y: R, z, ry: faceOrigin(x, z) + (r() - 0.5) * 0.3, s: 0.95 + r() * 0.35, sy: 1.0 + r() * 0.45, kind: name });
+    c++;
+  }
+  return { podiums, towers };
+}
+
+/** Drop the kit into the scene (called once the GLB resolves). */
+function placeHarborKit(scene, kit, trains) {
+  const group = new THREE.Group();
+  group.name = 'harborKit';
+  const m = new THREE.Matrix4();
+  placeAsset(group, kit, 'DrydockPortalArch', PORTALS, { shadows: true });
+  placeAsset(group, kit, 'DrydockMegaArch', [MEGA_ARCH]);
+  placeAsset(group, kit, 'KioskBay', kioskPoses(getTerrain()), { shadows: true });
+  placeAsset(group, kit, 'InductionRingPylon', RING_PYLONS, { shadows: true });
+  // harbor plaza street life: transit canopies, planter islands (on their terrain plinths), lamp masts
+  placeAsset(group, kit, 'HarborCanopyBay', CANOPIES, { shadows: true });
+  placeAsset(group, kit, 'PlanterBenchIsland', PLANTERS, { shadows: true });
+  placeAsset(group, kit, 'StreetLampMast', LAMPS, { shadows: true });
+  placeAsset(group, kit, 'TerraceWallBay', WALL_BAYS.filter(b => !b.tall), { shadows: true });
+  placeAsset(group, kit, 'TerraceWallBayTall', WALL_BAYS.filter(b => b.tall), { shadows: true });
+  placeAsset(group, kit, 'LatticeCrane', [{ x: CRANE.x, y: 0, z: CRANE.z }], { shadows: true });
+  // industrial dressing: overhead pipe bridges, wall-foot vent clusters, precast wheel stops
+  placeAsset(group, kit, 'PipeRack', PIPE_RACKS, { shadows: true });
+  placeAsset(group, kit, 'IndustrialVentCluster', VENT_CLUSTERS, { shadows: true });
+  placeAsset(group, kit, 'CurbBumper', CURB_STOPS, { shadows: true });
+  // grounded skyline: seawall podium strips along the berm rims, five distinct tower archetypes behind
+  const sky = skylineLayout();
+  placeAsset(group, kit, 'SeawallPodiumStrip', sky.podiums);
+  for (const k of TOWER_KINDS) placeAsset(group, kit, k, sky.towers.filter(q => q.kind === k));
+  // harbor viaduct: cable-stayed masts + T-piers in the water
+  const vp = viaductPoses();
+  placeAsset(group, kit, 'CableBridgePylon', vp.masts, { shadows: true });
+  placeAsset(group, kit, 'MonorailPylon', vp.piers);
+  // skyway: T-piers every ~48 m, the A-frame cable-stayed tower where it crosses the bay
+  const piers = [], p = {};
+  for (let s = 20; s < TRACK.len; s += 48) {
+    if (Math.abs(s - CABLE_S) < 40) continue;
+    trackAt(s, p);
+    piers.push({ x: p.x, y: TRACK_Y, z: p.z, ry: p.yaw, sy: SKYWAY_PYLON_SY });
+  }
+  placeAsset(group, kit, 'MonorailPylon', piers);
+  trackAt(CABLE_S, p);
+  placeAsset(group, kit, 'CableBridgePylon', [{ x: p.x, y: TRACK_Y, z: p.z, ry: p.yaw, sy: SKYWAY_PYLON_SY }]);
+  // recessed alcove art + the hero GRINDWORKS neon on the Harbor Steps portal lintel
+  const arts = WALL_BAYS.map((b, k) => bayArt(b, poseMatrix(b, m), k));
+  const wildM = meshOf(arts.flatMap(a => a.wild), wildMat());
+  if (wildM) { wildM.receiveShadow = true; wildM.userData.noOutline = true; wildM.name = 'bayWildstyle'; group.add(wildM); }
+  const artM = meshOf(arts.flatMap(a => a.posters), toon(0xffffff, { map: muralAtlas(), alphaTest: 0.35, roughness: 0.9, wear: 0, grime: 0 }));
+  if (artM) { artM.receiveShadow = true; artM.userData.noOutline = true; group.add(artM); }
+  const neon = PORTALS.filter(q => q.neon).map(q => neonPlane('grindworks', 15.8, 1.95, 0, 12.5, 1.2).applyMatrix4(poseMatrix(q, m)));
+  const neonM = neonMesh(neon);
+  if (neonM) group.add(neonM);
+  scene.add(group);
+  // the bullet trams swap to the authored cars
+  const loco = kit.get('MonorailCar'), mid = kit.get('MonorailCarMid');
+  if (loco && mid) for (const t of trains) t.setParts(loco, mid);
+  return group;
+}
+
 const STACK = { x: 40, y: RIM_Y + 46, z: -HALF_H - 14 };
 const VENTS = [
   { x: 35, y: 13.6, z: -117 },      // foundry boiler
   { x: 64, y: 14.5, z: -120 },      // over the Ladle
 ];
 const CRANE = { x: 14, z: 132, y: 21, span: 44 };
-const ROOST = { x: CRANE.x - 8, y: CRANE.y + 1.75, z: CRANE.z - 1.6 };
-const CAR_GAP = 13.6;
-const TRAIN_RUN = 300;
+const ROOST = { x: CRANE.x - 8, y: CRANE.y + 0.95, z: CRANE.z - 1.6 };   // on the boom's top chord
+const CAR_GAP = 14.5;
 const FOG_NEAR = 170, FOG_FAR = 1000;
 const TRAIN_MAX = 15;
 const SMOKE_N = 40;
@@ -925,56 +1857,73 @@ function carGeoLive() {
   ]);
 }
 
-function carLiveryGeo() {
-  return merge([
-    xfBox(12.26, 0.5, 3.1, 0, 2.3, 0),
-    xfBox(0.5, 1.6, 3.1, -4.6, 3.1, 0),
-    xfBox(0.5, 1.6, 3.1, -3.7, 3.1, 0),
-  ]);
-}
-
-function makeTrain(scene) {
+/**
+ * Skyway bullet tram. Starts as the procedural loco/cars and swaps to the authored kit cars
+ * (MonorailCar nose + MonorailCarMid) once harbor_kit.glb resolves. Every car follows the curved
+ * guideway independently, so the consist bends round the corners.
+ */
+function makeTrain(scene, track = trackAt, name = 'freight', maxCars = TRAIN_MAX) {
   const group = new THREE.Group();
-  group.name = 'freight';
-  const bodyMat = vcToonMat();
-  group.add(new THREE.Mesh(locoGeo(), bodyMat));
-  const lamp = new THREE.Mesh(
+  group.name = name;
+  group.visible = false;
+  scene.add(group);
+  let locoMeshes = [], carMeshes = [], ownedGeos = [], count = 10;
+  let lamp = new THREE.Mesh(
     new THREE.BoxGeometry(0.22, 0.3, 2.2),
     new THREE.MeshBasicMaterial({ color: new THREE.Color(PAL.cyan).multiplyScalar(2.2), toneMapped: false }),
   );
   lamp.position.set(5.6, 2.7, 0);
   lamp.userData.noOutline = true;
-  group.add(lamp);
-  const cars = new THREE.InstancedMesh(carGeoLive(), bodyMat, TRAIN_MAX - 1);
-  const livery = new THREE.InstancedMesh(carLiveryGeo(), toon(0xffffff, { roughness: 0.5, wear: 0, grime: 0 }), TRAIN_MAX - 1);
-  cars.count = 10;
-  livery.count = 10;
-  group.add(cars);
-  group.add(livery);
-  const pops = [PAL.coral, PAL.cyan, PAL.yellow, PAL.lime, PAL.violet, PAL.tangerine, PAL.cobalt, PAL.mint];
-  for (let i = 0; i < TRAIN_MAX - 1; i++) {
-    _d.position.set(-(i + 1) * CAR_GAP, 0, 0);
-    _d.rotation.set(0, 0, 0);
-    _d.scale.set(1, 1, 1);
-    _d.updateMatrix();
-    cars.setMatrixAt(i, _d.matrix);
-    livery.setMatrixAt(i, _d.matrix);
-    livery.setColorAt(i, _c.set(pops[i % pops.length]));
+  function setParts(loco, car, ownGeos = false) {
+    for (const o of locoMeshes) o.removeFromParent();
+    for (const o of carMeshes) { o.removeFromParent(); o.dispose?.(); }
+    for (const g of ownedGeos) g.dispose();
+    ownedGeos = ownGeos ? [...loco, ...car].map(p => p.geo) : [];
+    if (!ownGeos && lamp) {
+      lamp.removeFromParent();
+      lamp.geometry.dispose();
+      lamp.material.dispose();
+      lamp = null;
+    }
+    locoMeshes = loco.map(({ geo, glow }) => {
+      const mm = new THREE.Mesh(geo, glow ? kitGlowMat() : kitBodyMat());
+      if (glow) mm.userData.noOutline = true;
+      mm.matrixAutoUpdate = false; mm.frustumCulled = false;
+      group.add(mm); return mm;
+    });
+    carMeshes = car.map(({ geo, glow }) => {
+      const mm = new THREE.InstancedMesh(geo, glow ? kitGlowMat() : kitBodyMat(), maxCars - 1);
+      mm.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+      if (glow) mm.userData.noOutline = true;
+      mm.frustumCulled = false; mm.count = count;
+      group.add(mm); return mm;
+    });
   }
-  cars.instanceMatrix.needsUpdate = true;
-  livery.instanceMatrix.needsUpdate = true;
-  if (livery.instanceColor) livery.instanceColor.needsUpdate = true;
-  const setCars = (n) => { cars.count = n; livery.count = n; };
-  group.visible = false;
-  scene.add(group);
-  return { group, cars, livery, lamp, setCars };
+  setParts([{ geo: locoGeo(), glow: false }], [{ geo: carGeoLive(), glow: false }], true);
+  locoMeshes[0].add(lamp);
+  const p = {}, m = new THREE.Matrix4(), q = new THREE.Quaternion(), up = new THREE.Vector3(0, 1, 0), one = new THREE.Vector3(1, 1, 1), v = new THREE.Vector3();
+  const at = (s) => { track(s, p); q.setFromAxisAngle(up, p.yaw); return m.compose(v.set(p.x, p.y, p.z), q, one); };
+  /** Place the consist with its nose at arc length s. */
+  function pose(s) {
+    at(s);
+    for (const mm of locoMeshes) { mm.matrix.copy(m); mm.matrixWorldNeedsUpdate = true; }
+    for (let i = 0; i < count; i++) {
+      at(s - (i + 1) * CAR_GAP);
+      for (const mm of carMeshes) mm.setMatrixAt(i, m);
+    }
+    for (const mm of carMeshes) mm.instanceMatrix.needsUpdate = true;
+    track(s, p);
+    return p;
+  }
+  const setCars = (n) => { count = n; for (const mm of carMeshes) mm.count = n; };
+  return { group, setParts, setCars, pose };
 }
 
 function makeCrane(scene) {
   const y = CRANE.y - 0.55, z = CRANE.z;
-  const steel = toon(0xffd624, { roughness: 0.4, metalness: 0.62, wear: 0.1, grime: 0.04 });
-  const cableM = toon(0x2a2f55, { roughness: 0.6, wear: 0, grime: 0 });
-  const magM = toon(0x2e6bff, { roughness: 0.45, metalness: 0.5, wear: 0.05, grime: 0.04 });
+  const steel = toon(0xe8e4dc, { roughness: 0.4, metalness: 0.62, wear: 0.1, grime: 0.04 });
+  const cableM = toon(0x283044, { roughness: 0.6, wear: 0, grime: 0 });
+  const magM = toon(0xf06438, { roughness: 0.45, metalness: 0.5, wear: 0.05, grime: 0.04 });
   const trolley = new THREE.Mesh(merge([
     xfBox(3.8, 0.55, 1.7, 0, 0, 0),
     xfBox(0.18, 0.7, 1.9, -1.7, -0.1, 0),
@@ -1021,8 +1970,9 @@ function makeBirds(scene) {
 }
 
 function poseTrainShot(camera) {
-  camera.position.set(32, TRACK_Y + 8.5, TRACK_Z + 24);
-  camera.lookAt(6, TRACK_Y + 2.6, TRACK_Z);
+  const p = trackAt(TRAIN_SHOT_S - 20);
+  camera.position.set(p.x + 26, TRACK_Y + 8.5, p.z + 24);
+  camera.lookAt(p.x, TRACK_Y + 2.6, p.z);
 }
 function poseRainShot(camera) {
   camera.position.set(-10, 4.4, 18);
@@ -1160,15 +2110,23 @@ export function buildEnvironment(scene) {
   const sun = addLights(scene);
   const floor = addGround(scene);
   addWallArt(scene);
+  addSkateDressing(scene, floor.terrain);
+  addGroundDecals(scene, floor.terrain);
   addVista(scene);
   const smoke = makePuffs(scene, 'smoke', SMOKE_N);
   const steam = makePuffs(scene, 'steam', 18);
   const rain = makeRain(scene);
   const ripples = makeRipples(scene, floor.puddleSpots);
   const train = makeTrain(scene);
+  const viaduct = buildViaduct(scene);
+  const tram = makeTrain(scene, viaAt, 'harborTram', 8);
   const crane = makeCrane(scene);
   const flock = makeBirds(scene);
   maybeAutostart();
+  // Direction G hero architecture streams in asynchronously (procedural scene stays fully usable meanwhile)
+  if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+    loadHarborKit().then((kit) => { if (kit) placeHarborKit(scene, kit, [train, tram]); });
+  }
 
   let t = 0;
   let weatherMode = SHOT.rain ? 'drizzle' : 'auto';
@@ -1177,14 +2135,20 @@ export function buildEnvironment(scene) {
   let weatherT = 0;
   let sfx = null;
   const listener = { x: 0, y: 1.5, z: 0 };
-  const trainPos = { x: 0, y: TRACK_Y + 2, z: TRACK_Z };
+  const trainPos = { x: 0, y: TRACK_Y + 2, z: 0 };
   let waitTrain = SHOT.train ? 0 : 8;
   let trainOn = false;
-  let trainX = -TRAIN_RUN;
+  let trainS = 0;
   let trainCars = 10;
   let trainSpeed = 18;
   let horned = false;
   let circleT = 0;
+  // harbor viaduct tram: starts mid-crossing over the plaza so the line always reads as live
+  const TRAM_CARS = 5, TRAM_SPEED = 12;
+  let tramS = VIA.sOf(-4, 60), tramWait = 0;
+  tram.setCars(TRAM_CARS);
+  tram.group.visible = true;
+  tram.pose(tramS);
   const fogClear = ENV.fog;
   const fogRain = 0x9aa6bc;
   const skyTop0 = sky.material.uniforms.top.value.clone();
@@ -1200,12 +2164,12 @@ export function buildEnvironment(scene) {
   function spawnTrain() {
     trainCars = 8 + ((Math.sin(t * 12.7) * 0.5 + 0.5) * 7 | 0);
     train.setCars(trainCars);
-    trainSpeed = 16 + (trainCars % 5);
-    trainX = -TRAIN_RUN;
+    trainSpeed = 20 + (trainCars % 5);
+    trainS = 0;
     trainOn = true;
     horned = false;
     train.group.visible = true;
-    train.group.position.set(trainX, TRACK_Y, TRACK_Z);
+    train.pose(trainS);
   }
 
   function setWeather(mode) {
@@ -1258,7 +2222,23 @@ export function buildEnvironment(scene) {
   function setBuildView(on) {
     // open air: nothing to hide, but push the haze back while the overview camera is up high
     buildView = !!(on || SHOT.build);
+    // keep the build pads unobstructed from the overview camera
+    viaduct.visible = !buildView;
   }
+  // Aerial framing: the low viaduct deck is a hero element from street level, but from a camera hovering
+  // well above it (district overviews, crane-style shots) a near-field deck slab just cuts across the frame.
+  // The cable masts stay; the deck, stays and tram drop out while the camera is high over the line.
+  const _cp = new THREE.Vector3();
+  const prevSceneBR = scene.onBeforeRender;
+  scene.onBeforeRender = function (renderer, sc, camera, target) {
+    prevSceneBR?.call(this, renderer, sc, camera, target);
+    if (!camera?.isPerspectiveCamera) return;
+    _cp.setFromMatrixPosition(camera.matrixWorld);
+    const across = Math.abs((_cp.x - VIA.x0) * VIA.nx + (_cp.z - VIA.z0) * VIA.nz);
+    const aerial = _cp.y > VIA_Y + 14 && across < 110;
+    viaduct.visible = !buildView && !aerial;
+    if (aerial) tram.group.visible = false;
+  };
 
   function updateWeather(dt) {
     if (weatherMode === 'auto') {
@@ -1293,9 +2273,6 @@ export function buildEnvironment(scene) {
     scene.background.setHex(w > 0.2 ? 0x8a98b0 : ENV.skyMid);
     if (hemi) hemi.intensity = ENV.hemiI - w * 0.35;
     sun.intensity = ENV.sunI - w * 0.8;
-    floor.puddleMat.roughness = 0.18 - w * 0.12;
-    floor.puddleMat.metalness = 0.22 + w * 0.28;
-    floor.puddleMat.opacity = 0.5 + w * 0.25;
     const spots = ripples.spots;
     for (let i = 0; i < RIPPLE_N; i++) {
       const sp = spots[i % spots.length];
@@ -1316,12 +2293,12 @@ export function buildEnvironment(scene) {
   function updateTrain(dt) {
     if (SHOT.train) {
       if (!trainOn) spawnTrain();
-      trainX = 14;
+      trainS = TRAIN_SHOT_S;
       train.setCars(12);
       train.group.visible = true;
-      train.group.position.set(trainX, TRACK_Y, TRACK_Z);
-      trainPos.x = trainX;
-      trainPos.z = TRACK_Z;
+      const p = train.pose(trainS);
+      trainPos.x = p.x;
+      trainPos.z = p.z;
       if (!horned) { horned = true; sfx?.setTrain?.(trainPos, { horn: true }); }
       else sfx?.setTrain?.(trainPos);
       return;
@@ -1332,20 +2309,32 @@ export function buildEnvironment(scene) {
       sfx?.setTrain?.(null);
       return;
     }
-    trainX += trainSpeed * dt;
-    const tail = trainX - trainCars * CAR_GAP - 14;
-    train.group.position.set(trainX, TRACK_Y, TRACK_Z);
-    trainPos.x = trainX;
-    trainPos.z = TRACK_Z;
-    const entering = trainX > -180 && trainX < 60;
+    trainS += trainSpeed * dt;
+    const p = train.pose(trainS);
+    trainPos.x = p.x;
+    trainPos.z = p.z;
+    const entering = Math.hypot(p.x, p.z) < 420;
     if (entering && !horned) { horned = true; sfx?.setTrain?.(trainPos, { horn: true }); }
     else sfx?.setTrain?.(trainPos);
-    if (tail > TRAIN_RUN) {
+    if (trainS - (trainCars + 1) * CAR_GAP > TRACK.len) {
       trainOn = false;
       train.group.visible = false;
-      waitTrain = 90 + Math.abs(Math.sin(t * 3.1)) * 60;
+      waitTrain = 60 + Math.abs(Math.sin(t * 3.1)) * 50;
       sfx?.setTrain?.(null);
     }
+  }
+
+  function updateTram(dt) {
+    if (tramWait > 0) {
+      tramWait -= dt;
+      tram.group.visible = false;
+      if (tramWait <= 0) tramS = -12;
+      return;
+    }
+    tramS += TRAM_SPEED * dt;
+    tram.pose(tramS);
+    tram.group.visible = !buildView;
+    if (tramS - (TRAM_CARS + 1) * CAR_GAP > VIA.len) tramWait = 9;
   }
 
   function updateCrane() {
@@ -1408,6 +2397,7 @@ export function buildEnvironment(scene) {
     t += dt;
     updateWeather(dt);
     updateTrain(dt);
+    updateTram(dt);
     updateCrane();
     updateBirds(dt);
   }

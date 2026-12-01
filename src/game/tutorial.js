@@ -1,6 +1,7 @@
 // First-session coach: walks a new yard through the core loop one step at a time —
 // lay a rail over ore, mine it, build + feed a Smelter, ship off a Dispatch Ledge, then record a Ghost
-// to run that line on its own. Advances on real events / world state; only the closing tips use timers.
+// to run that line on its own. Advances on real events / world state; only the closing tip uses a timer.
+// The contracts panel stays hidden until the tutorial ends (see HUD.renderCoach).
 import * as THREE from 'three';
 import { MAP } from '../world/map.js';
 import { GRID_W } from '../config.js';
@@ -60,19 +61,16 @@ export const STEPS = [
     why: 'Each Ghost is a worker. Stack more laps and machines to grow the factory.',
     hint: 'Not shipping? Re-record a lap that grinds the seam, hits the Smelter twice and crosses the Ledge.', hintAfter: 30,
     target: 'ledge' },
-  { id: 'contract', title: 'Contracts unlock pieces',
-    kb: 'Jobs in the tracker pay out new machines — the Press is next', pad: 'Jobs in the tracker pay out new machines — the Press is next',
-    why: 'Each new machine takes the last one’s output. Keep chaining.',
-    hud: 'goals', dwell: 9 },
   { id: 'shop', title: 'CRED & the shop',
     kb: 'Shipping earns CRED. Press <b>G</b> for the Skate Shop', pad: 'Shipping earns CRED. Open pause → <b>SKATE SHOP</b>',
-    why: 'Spend it on board upgrades and decks. That’s the tour — the yard is yours.',
+    why: 'Spend it on board upgrades and decks. Next up: contracts.',
     hud: 'cred', dwell: 14 },
 ];
 
 const IDX = Object.fromEntries(STEPS.map((s, i) => [s.id, i]));
 // Pre-rework save indices → the closest step in the current list.
-const LEGACY_IDS = ['push', 'ollie', 'rail', 'smelt', 'ingot', 'ship', 'ghost', 'contract', 'contract', 'shop', null, null];
+const LEGACY_IDS = ['push', 'ollie', 'rail', 'smelt', 'ingot', 'ship', 'ghost', 'shop', 'shop', 'shop', null, null];
+const RENAMED = { contract: 'shop' };
 
 function findPiece(world, type) {
   if (!world?.pieces) return null;
@@ -113,7 +111,6 @@ export class Tutorial {
     this._air = false;
     this._playerFedSmelter = false;
     this._ghosts = null;
-    this._contractN = null;
   }
 
   current() {
@@ -138,7 +135,8 @@ export class Tutorial {
     this.done = !!d.done;
     this.skipped = !!d.skipped;
     this.stashTip = !!d.stashTip;
-    if (d.stepId && IDX[d.stepId] != null) this.step = IDX[d.stepId];
+    const sid = RENAMED[d.stepId] || d.stepId;
+    if (sid && IDX[sid] != null) this.step = IDX[sid];
     else if (!this.done && Number.isFinite(d.step)) {
       const id = LEGACY_IDS[d.step];
       if (id) this.step = IDX[id];
@@ -289,11 +287,6 @@ export class Tutorial {
       const n = game.stats?.ghostsRecorded || 0;
       if (this._ghosts == null) this._ghosts = n;
       else if (n > this._ghosts) return this._advance();
-    }
-    if (id === 'contract') {
-      const n = game.progression?.done?.size || 0;
-      if (this._contractN == null) this._contractN = n;
-      else if (n > this._contractN) return this._advance();
     }
     if (step.dwell && this.stepT >= step.dwell) this._advance();
   }

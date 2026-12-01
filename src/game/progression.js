@@ -1,5 +1,9 @@
 // Contracts (assigned tasks) + piece/zone unlocks. Data-driven tiers; 2–4 active at a time.
 import { PIECES } from '../world/pieces.js';
+import { SCRAP_SITES } from '../world/map.js';
+
+/** Junk Cartographer payout: ~5 bounties' worth, most of a Gold deck (see shop.js prices). */
+export const CARTOGRAPHER_CRED = 400;
 
 export const STARTING_PIECES = ['rail', 'kicker', 'quarter', 'smelter', 'ledge'];
 
@@ -58,8 +62,8 @@ export const CONTRACTS = [
   contract('sheet', 2, 'Sheet Metal', 'Ship 14 plates off the ledge.', [
     { stat: 'shipped', item: 'plate', n: 14, verb: 'ship', label: 'Ship 14 plates' },
   ], ['mill', 'funbox'], ['smelt_hall']),
-  contract('scavenger', 2, 'Scavenger', 'Grind junk for 14 scrap.', [
-    { stat: 'scavenged', n: 14, verb: 'scavenge', label: 'Scavenge 14 scrap' },
+  contract('scavenger', 2, 'Scavenger', 'Find 3 scrap piles in Harbor Plaza. Heaps and derelict boilers count; grind one to find it.', [
+    { stat: 'scrapFound', item: 'dock', n: 3, verb: 'find', label: 'Find 3 scrap piles', lifetime: true },
   ], ['foundry', 'manualPad']),
 
   contract('cogs', 3, 'Cogs', 'Ship 24 gears.', [
@@ -81,6 +85,10 @@ export const CONTRACTS = [
     { stat: 'shipped', item: 'truck', n: 20, verb: 'ship', label: 'Ship 20 trucks' },
     { stat: 'shipped', item: 'motor', n: 10, verb: 'ship', label: 'Ship 10 motors' },
   ], [], [], { legend: true, flavor: 'GRINDWORKS LEGEND' }),
+  // Side contract: never gates a tier, stays open after Legend (sandbox) until finished.
+  contract('cartographer', 5, 'Junk Cartographer', `Find every scrap pile hidden across the whole map. Pays ${CARTOGRAPHER_CRED} CRED.`, [
+    { stat: 'scrapFound', item: 'all', n: SCRAP_SITES.length, verb: 'find', label: `Find all ${SCRAP_SITES.length} scrap piles`, lifetime: true },
+  ], [], [], { optional: true, cred: CARTOGRAPHER_CRED }),
 ];
 
 const TIER_MAX = 5;
@@ -103,10 +111,10 @@ export class Progression {
     this.snapshotTier(null, 1);
   }
 
-  /** Lifetime counters minus the snapshot taken when this tier opened. */
+  /** Most counters are measured from the snapshot taken when this tier opened. */
   progressOf(r, i, c, stats) {
     if (r.stat === 'bestMult' || r.fresh) return this.comboBest || 0;
-    const base = this.baselines[c.tier]?.[c.id]?.[i] ?? 0;
+    const base = r.lifetime ? 0 : this.baselines[c.tier]?.[c.id]?.[i] ?? 0;
     return Math.max(0, readReq(r, stats) - base);
   }
 
@@ -115,7 +123,7 @@ export class Progression {
     const snap = {};
     for (const c of this.contractsInTier(tier)) {
       snap[c.id] = c.reqs.map((r) => {
-        if (tier === 1 || !stats || r.stat === 'bestMult' || r.fresh) return 0;
+        if (tier === 1 || !stats || r.stat === 'bestMult' || r.fresh || r.lifetime) return 0;
         return readReq(r, stats);
       });
     }
@@ -164,14 +172,20 @@ export class Progression {
   }
 
   /** Current contracts with progress fractions. */
+  /** Side contracts (optional) unlocked by tier, still open; they keep running in sandbox. */
+  openSideContracts() {
+    return CONTRACTS.filter((c) => c.optional && c.tier <= this.tier && !this.done.has(c.id));
+  }
+
   active(stats) {
     if (this.sandbox) {
+      const side = this.openSideContracts().map((c) => this._view(c, stats));
       return [this._view({
         id: 'sandbox', tier: TIER_MAX, title: 'Sandbox',
         text: 'Yard’s yours. Keep shipping trucks.',
         reqs: [{ stat: 'shipped', item: 'truck', n: 1, label: 'Keep shipping' }],
         pieces: [], zones: [], flavor: this.legend ? 'GRINDWORKS LEGEND' : '',
-      }, stats)];
+      }, stats), ...side];
     }
     return this.contractsInTier().map((c) => this._view(c, stats));
   }
@@ -200,17 +214,23 @@ export class Progression {
   /** Check stats; return newly completed contract views. */
   update(stats) {
     const newly = [];
-    if (this.sandbox) return newly;
-    for (const c of this.contractsInTier()) {
+    const pool = this.sandbox ? this.openSideContracts() : this.contractsInTier();
+    for (const c of pool) {
       if (this.done.has(c.id)) continue;
       if (!reqsMet(c.reqs, stats, (r, i) => this.progressOf(r, i, c, stats))) continue;
       this.done.add(c.id);
       const gained = this.applyRewards(c);
+      // One-time CRED payout, only here (load() rebuilds rewards without paying again).
+      if (c.cred > 0 && stats) {
+        stats.cred = (stats.cred || 0) + c.cred;
+        stats.onEvent?.('cred', c.cred, null);
+      }
       const view = { ...this._view(c, stats), ...gained, complete: true };
       newly.push(view);
       for (const cb of this._cbs) cb({ contract: view, pieces: gained.pieces, zones: gained.zones });
     }
-    const here = this.contractsInTier();
+    if (this.sandbox) return newly;
+    const here = this.contractsInTier().filter((c) => !c.optional);
     if (here.length && here.every((c) => this.done.has(c.id)) && this.tier < TIER_MAX) {
       this.tier++;
       this.snapshotTier(stats);
@@ -248,7 +268,7 @@ export class Progression {
       if (!this.done.has(c.id)) continue;
       this.applyRewards(c);
     }
-    while (this.tier < TIER_MAX && this.contractsInTier().every((c) => this.done.has(c.id))) {
+    while (this.tier < TIER_MAX && this.contractsInTier().every((c) => c.optional || this.done.has(c.id))) {
       this.tier++;
     }
     return this;
@@ -278,6 +298,7 @@ export function attachProgression(game, existing) {
     game.hud?.celebrateUnlock?.({ contract, pieces, zones });
     const title = contract.legend ? (contract.flavor || 'GRINDWORKS LEGEND') : `CONTRACT ✓ ${contract.title}`;
     game.hud?.toast?.(title);
+    if (contract.cred > 0) game.hud?.toast?.(`+${contract.cred} CRED`, 'info');
     game.build?.refreshHotbar?.();
     game.build?.refreshPalette?.();
   });

@@ -1,23 +1,38 @@
-// Bright 2-tone cel kit (Jet Set Radio feel). Same exports as before so pieces/skater keep working.
+// Direction G (Vertical Skyway Drydock) 2-tone cel kit: sunlit architectural graphic novel.
+// Same exports as before so pieces/terrain/environment/skater keep working.
 //
 // toon() returns a CelMaterial: a MeshLambertMaterial patched via onBeforeCompile with
 //   * hard N·L terminator at CEL_THRESHOLD, antialiased with fwidth(N·L) * 0.5
-//   * cool periwinkle, saturation-boosted shadows (never grey/brown)
-//   * a thin sunlit rim accent so silhouettes pop
+//   * crisp cool slate-indigo (#6275A8) shadow band, rich but restrained (never grey/brown/neon)
+//   * a faint warm-cream lift on the sunlit side
+//   * a thin sunlit rim on lit silhouettes + a subtle bright sky rim on shadowed silhouettes
+//     (both masked off up-facing floors so distant ground never bands or shimmers)
 //   * optional, very subtle world-space surface variation (uGrime uniform)
 // Every CelMaterial shares ONE program ('jsr-cel-v1'); per-material values are uniforms.
 // Compatible with map, emissive, vertexColors/instanceColor, InstancedMesh, BatchedMesh,
 // receiveShadow (PCF/basic/VSM sun + directional + spot + point) and fog.
 import * as THREE from 'three';
 
-const CEL_KEY = 'jsr-cel-v1';
+const CEL_KEY = 'gw-cel-g2';
 
 /** Shared look uniforms — tweak `.value` at runtime and every cel material follows. */
 export const celUniforms = {
   uCelThreshold: { value: 0.18 },
-  uCelShadow: { value: new THREE.Vector3(0.608, 0.659, 0.847) }, // ≈ #9ba8d8 periwinkle
-  uCelSat: { value: 1.15 },
-  uCelRim: { value: 0.35 },
+  // Direction G cool slate-indigo (#6275A8 hue with a faint violet lean, lifted so shadows stay
+  // airy rather than muddy) — warm-cream sunlit decks pop hard against it.
+  uCelShadow: { value: new THREE.Vector3(0.52, 0.58, 0.86) },
+  uCelSat: { value: 1.14 },
+  uCelRim: { value: 0.3 },
+  uCelWarm: { value: new THREE.Vector3(1.04, 1.02, 0.975) },  // warm cream sunlit lift
+  uCelSkyRim: { value: 0.42 },
+  uCelSkyCol: { value: new THREE.Vector3(0.86, 0.95, 1.12) },  // bright sky bounce on shadowed edges
+  // Dark-albedo shadow lift: charcoal/navy surfaces borrow a cool slate-indigo (#414D78, linear)
+  // albedo floor on their shadow side so they read as 2-tone instead of crushing to black.
+  uCelLift: { value: new THREE.Vector3(0.0528, 0.0742, 0.188) },
+  uCelLiftAmt: { value: 0.5 },
+  // Cast-shadow quantize window: the PCF factor is snapped through smoothstep(lo, hi) so sun
+  // shadows land as crisp graphic-novel shapes rather than soft grey smudges.
+  uCelShadowEdge: { value: new THREE.Vector2(0.38, 0.52) },
 };
 
 let gradientMap = null;
@@ -64,6 +79,12 @@ uniform float uCelThreshold;
 uniform vec3 uCelShadow;
 uniform float uCelSat;
 uniform float uCelRim;
+uniform vec3 uCelWarm;
+uniform float uCelSkyRim;
+uniform vec3 uCelSkyCol;
+uniform vec3 uCelLift;
+uniform float uCelLiftAmt;
+uniform vec2 uCelShadowEdge;
 uniform float uGrime;
 uniform sampler2D celGrimeMap;
 
@@ -77,23 +98,35 @@ struct LambertMaterial {
 vec3 celRef = vec3( 0.0 );
 float celLuma( const in vec3 c ) { return dot( c, vec3( 0.2126, 0.7152, 0.0722 ) ); }
 float celLit = 0.0;
+vec3 celIrr = vec3( 0.0 );
+// Rims belong to silhouettes, not to floors seen at grazing angles: fade them on up-facing normals.
+float celRimMask( const in vec3 n ) {
+	vec3 upV = normalize( ( viewMatrix * vec4( 0.0, 1.0, 0.0, 0.0 ) ).xyz );
+	return 1.0 - smoothstep( 0.62, 0.9, dot( n, upV ) );
+}
 
 void RE_Direct_Cel( const in IncidentLight directLight, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in LambertMaterial material, inout ReflectedLight reflectedLight ) {
 	float NdotL = dot( geometryNormal, directLight.direction );
 	float fw = max( fwidth( NdotL ) * 0.5, 1e-4 );
 	float shadow = clamp( celLuma( directLight.color ) / max( celLuma( celRef ), 1e-5 ), 0.0, 1.0 );
+	// Quantize the filtered shadow-map factor: razor-crisp cel shadow edges, no grey penumbra.
+	// The window only widens where the factor changes faster than ~1px (far field) so the edge
+	// stays antialiased instead of aliasing into stairs.
+	float sfw = min( fwidth( shadow ) * 0.5, 0.3 );
+	shadow = smoothstep( uCelShadowEdge.x - sfw, uCelShadowEdge.y + sfw, shadow );
 	float lit = smoothstep( uCelThreshold - fw, uCelThreshold + fw, NdotL ) * shadow;
 	celLit = max( celLit, lit );
-	vec3 sunDiffuse = celRef * BRDF_Lambert( material.diffuseColor );
+	vec3 sunDiffuse = celRef * BRDF_Lambert( material.diffuseColor ) * uCelWarm;
 	reflectedLight.directDiffuse += lit * sunDiffuse;
-	// rim accent: thin crisp band on grazing, sun-facing edges
+	// rim accent: thin crisp band on grazing, sun-facing edges (never on floors)
 	float rimT = 1.0 - saturate( dot( geometryNormal, geometryViewDir ) );
 	float fr = max( fwidth( rimT ) * 0.5, 1e-4 );
-	float rim = smoothstep( 0.68 - fr, 0.68 + fr, rimT ) * smoothstep( uCelThreshold, uCelThreshold + 0.35, NdotL );
+	float rim = smoothstep( 0.7 - fr, 0.7 + fr, rimT ) * smoothstep( uCelThreshold, uCelThreshold + 0.35, NdotL ) * celRimMask( geometryNormal );
 	reflectedLight.directDiffuse += rim * lit * uCelRim * sunDiffuse;
 }
 
 void RE_IndirectDiffuse_Cel( const in vec3 irradiance, const in vec3 geometryPosition, const in vec3 geometryNormal, const in vec3 geometryViewDir, const in vec3 geometryClearcoatNormal, const in LambertMaterial material, inout ReflectedLight reflectedLight ) {
+	celIrr += irradiance;
 	reflectedLight.indirectDiffuse += irradiance * BRDF_Lambert( material.diffuseColor );
 }
 
@@ -104,10 +137,20 @@ void RE_IndirectDiffuse_Cel( const in vec3 irradiance, const in vec3 geometryPos
 const CEL_SHADOW_TINT = /* glsl */`
 #include <lights_fragment_end>
 {
-	// Cool-tinted, saturation-boosted shadow side: whatever the sun doesn't reach.
+	// Crisp slate-indigo shadow side (rich, restrained saturation): whatever the sun doesn't reach.
 	vec3 ind = reflectedLight.indirectDiffuse;
-	vec3 tinted = ind * uCelShadow;
+	// Low-luminance albedos get a cool slate-indigo floor on the shadow side only (lit side untouched),
+	// so charcoal jackets / navy cargo pants / dark retaining walls keep readable 2-tone contrast.
+	float celDark = ( 1.0 - smoothstep( 0.03, 0.2, celLuma( material.diffuseColor ) ) ) * uCelLiftAmt;
+	vec3 liftAlb = max( material.diffuseColor, mix( material.diffuseColor, uCelLift, celDark ) );
+	vec3 shadowInd = ind + celIrr * BRDF_Lambert( liftAlb - material.diffuseColor );
+	vec3 tinted = shadowInd * uCelShadow;
 	tinted = max( mix( vec3( celLuma( tinted ) ), tinted, uCelSat ), 0.0 );
+	// Subtle bright sky rim on shadowed silhouettes so dark sides still read against the city.
+	float skyT = 1.0 - saturate( dot( geometryNormal, geometryViewDir ) );
+	float sfw = max( fwidth( skyT ) * 0.5, 1e-4 );
+	float skyRim = smoothstep( 0.74 - sfw, 0.74 + sfw, skyT ) * celRimMask( geometryNormal ) * ( 1.0 - celLit );
+	tinted += shadowInd * uCelSkyCol * ( skyRim * uCelSkyRim );
 	reflectedLight.indirectDiffuse = mix( tinted, ind, celLit );
 }
 `;
@@ -134,6 +177,27 @@ const CEL_WORLD_VERTEX = /* glsl */`
 	vCelWorld = ( modelMatrix * celWP ).xyz;
 }
 `;
+
+// Crisp-shadow filter: three's PCF rotates a 5-tap Vogel disk with per-pixel noise, which turns
+// into wobbly stairs once the cel shader hard-thresholds it. Cel materials instead take a 3×3
+// tent-weighted grid of hardware-PCF (bilinear) taps — a smooth quadratic-B-spline-like kernel
+// whose iso-contour thresholds into clean, rounded shadow shapes.
+let shadowPars = null;
+function celShadowPars() {
+  if (shadowPars) return shadowPars;
+  const src = THREE.ShaderChunk.shadowmap_pars_fragment;
+  const fn = src.indexOf('float getShadow( sampler2DShadow');
+  const a = fn < 0 ? -1 : src.indexOf('shadow = (', fn);
+  const b = a < 0 ? -1 : src.indexOf(') * 0.2;', a);
+  shadowPars = b < 0 ? src : src.slice(0, a) + `vec2 celT = max( shadowRadius, 1.0 ) / shadowMapSize;
+				shadow = 0.0;
+				for ( int cy = -1; cy <= 1; cy ++ ) for ( int cx = -1; cx <= 1; cx ++ ) {
+					float cw = ( cx == 0 ? 2.0 : 1.0 ) * ( cy == 0 ? 2.0 : 1.0 );
+					shadow += cw * texture( shadowMap, vec3( shadowCoord.xy + vec2( float( cx ), float( cy ) ) * celT, shadowCoord.z ) );
+				}
+				shadow *= 0.0625;` + src.slice(b + ') * 0.2;'.length);
+  return shadowPars;
+}
 
 let lightsBegin = null;
 function celLightsBegin() {
@@ -228,6 +292,7 @@ function patchCel(shader, mat) {
     .replace('#include <common>', `#include <common>\nuniform float uInkId;${kit ? KIT_FRAG_PARS : ''}`)
     .replace('#include <lights_lambert_pars_fragment>', CEL_PARS)
     .replace('#include <color_fragment>', (kit ? KIT_COLOR : '') + CEL_GRIME)
+    .replace('#include <shadowmap_pars_fragment>', celShadowPars())
     .replace('#include <lights_fragment_begin>', celLightsBegin())
     .replace('#include <lights_fragment_end>', CEL_SHADOW_TINT)
     .replace('#include <dithering_fragment>', INK_WRITE);
@@ -295,7 +360,7 @@ export function toon(color, opts = {}) {
 }
 
 const outlineMat = new THREE.MeshBasicMaterial({
-  color: 0x1c1630,
+  color: 0x1b2038,
   side: THREE.BackSide,
   transparent: true,
   opacity: 0.55,

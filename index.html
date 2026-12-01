@@ -6,46 +6,107 @@
     <title>GRINDWORKS</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-    <link href="https://fonts.googleapis.com/css2?family=Rubik:wght@500;700;900&family=Stardos+Stencil:wght@700&family=Special+Elite&display=swap" rel="stylesheet" />
+    <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:ital,wght@0,600;0,700;1,600;1,700&family=Rajdhani:wght@600;700&family=Rubik:wght@400;500;700&display=swap" rel="stylesheet" />
     <link rel="stylesheet" href="/src/style.css" />
   </head>
   <body>
     <div id="app"></div>
 
-    <div id="hud" class="hidden">
-      <div id="hud-left">
-        <div id="score-box" class="sticker">
-          <div class="label">SCORE</div>
-          <div id="score">0</div>
-          <div id="cred-row"><span class="label">CRED</span> <span id="cred">0</span><span id="cred-stamp" class="hidden"></span></div>
-          <div id="shipped"></div>
+    <div id="hud" class="hidden mode-skate">
+      <!-- ============ TOP-LEFT: brand + mode, coach, contracts, bag ============ -->
+      <div id="hud-tl" class="hud-col">
+        <div id="hud-head">
+          <div class="brand" aria-label="GRINDWORKS"><span class="brand-mark"></span><span class="brand-txt">GRIND<em>WORKS</em></span></div>
+          <div id="mode-badge"></div>
+          <button type="button" id="rush-widget" class="empty" title="Freight Rush"></button>
+          <button type="button" id="gm-btn" title="Ghost Manager"><span class="pt-ico ico-crew"></span><span class="gm-lbl">GHOSTS</span><span id="gm-count">0</span><kbd data-kb="M" data-pad="RS">M</kbd></button>
         </div>
-        <button type="button" id="rush-widget" class="empty" title="Freight Rush"></button>
+        <div id="rec" class="hidden"></div>
+
         <div id="coach" class="hidden">
-          <div class="coach-card">
-            <span class="tape"></span>
-            <div id="coach-step"></div>
+          <div class="coach-card glass">
+            <div class="coach-head"><span class="coach-tag">TUTORIAL</span><span id="coach-step"></span></div>
             <div id="coach-line"></div>
             <div id="coach-keys"></div>
             <div id="coach-why"></div>
             <button type="button" class="coach-skip" data-coach="skip">SKIP TUTORIAL</button>
           </div>
         </div>
-      </div>
 
-      <div id="mode-badge" class="sticker"></div>
-      <div id="rec" class="sticker hidden"></div>
-
-      <div id="goals" class="panel contracts-panel">
-        <div class="panel-title">CONTRACTS <span id="goals-count"></span> <small class="collapse-hint">~ / RS</small></div>
-        <div id="panel-tabs">
-          <button type="button" data-tab="contracts" class="on">JOBS</button>
-          <button type="button" data-tab="bounties">BOUNTIES</button>
+        <div id="goals" class="panel glass contracts-panel">
+          <div class="panel-title"><span class="pt-ico ico-clip"></span><span class="pt-txt">CONTRACTS</span><span id="goals-count"></span><span class="collapse-hint" title="Collapse (~)">▾</span></div>
+          <div id="panel-tabs">
+            <button type="button" data-tab="contracts" class="on">JOBS</button>
+            <button type="button" data-tab="bounties">BOUNTIES</button>
+          </div>
+          <div id="contract-list"></div>
+          <div id="bounty-list"></div>
+          <ul id="goal-list" class="sr-only"></ul>
         </div>
-        <div id="contract-list"></div>
-        <div id="bounty-list"></div>
-        <ul id="goal-list" class="sr-only"></ul>
+
+        <div id="bag-wrap" class="glass">
+          <div class="panel-title"><span class="pt-ico ico-bag"></span><span class="pt-txt">INVENTORY <small>(BAG)</small></span><span id="bag-count" class="pt-count"></span></div>
+          <div id="bag"></div>
+          <div id="guide-chip" class="hidden"></div>
+        </div>
       </div>
+
+      <!-- ============ TOP-RIGHT: score banner, analytics, crew (build) ============ -->
+      <div id="hud-tr" class="hud-col">
+        <div id="score-box">
+          <span class="sb-slash" aria-hidden="true"></span>
+          <div class="label">SCORE</div>
+          <div id="score">0</div>
+          <div id="score-sub">
+            <span id="score-combo" class="hidden"></span>
+            <span id="cred-row"><span class="label">CRED</span> <span id="cred">0</span><span id="cred-stamp" class="hidden"></span></span>
+          </div>
+        </div>
+        <div id="analytics" class="glass">
+          <div class="panel-title"><span class="pt-ico ico-fac"></span><span class="pt-txt">PRODUCTION ANALYTICS</span></div>
+          <div id="an-eff"><span>Factory Efficiency</span><b id="an-eff-val">—</b></div>
+          <div id="shipped"></div>
+          <div id="an-chart"><svg id="an-spark" viewBox="0 0 240 46" preserveAspectRatio="none" aria-hidden="true">
+            <defs><linearGradient id="an-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3AE8B0" stop-opacity="0.55"/><stop offset="1" stop-color="#36E2FF" stop-opacity="0"/></linearGradient></defs>
+            <path id="an-area" d="" fill="url(#an-grad)"/><path id="an-line" d="" fill="none"/>
+          </svg><span id="an-rate"></span></div>
+        </div>
+        <div id="ghost-panel" class="panel glass">
+          <div class="panel-title"><span class="pt-ico ico-crew"></span><span class="pt-txt">CREW</span><button type="button" class="pt-btn" data-gm="open" title="Open Ghost Manager">MANAGE <kbd data-kb="M" data-pad="RS">M</kbd></button></div>
+          <div class="panel-tabs" id="crew-tabs">
+            <button type="button" class="on" data-crew="ghosts">GHOSTS</button>
+            <button type="button" data-crew="factory">FACTORY</button>
+          </div>
+          <div id="factory-totals" class="factory-totals hidden"></div>
+          <div id="ghost-list"></div>
+          <div id="factory-list" class="hidden"></div>
+          <div class="crew-hint"><span class="kb-only"><kbd data-kb="M" data-pad="RS">M</kbd> manager · click a row to pick · drag phase</span><span class="pad-only"><kbd data-kb="LT" data-pad="LT">LT</kbd> tab · D-pad pick/phase · <kbd data-kb="X" data-pad="X">X</kbd> on/off · <kbd data-kb="Start" data-pad="Start">Start</kbd> find · <kbd data-kb="RS" data-pad="RS">RS</kbd> manager</span></div>
+        </div>
+      </div>
+
+      <!-- ============ BOTTOM-LEFT: trick energy ============ -->
+      <div id="tally" class="glass"></div>
+
+      <!-- ============ BOTTOM-CENTER: combo chain + trick meter arc ============ -->
+      <div id="hud-bc">
+        <div id="combo">
+          <div id="combo-names"></div>
+          <div id="combo-score"></div>
+        </div>
+        <div id="charge"><div id="charge-fill"></div><span>POP</span></div>
+        <div id="special">
+          <svg id="special-arc" viewBox="0 0 360 96" aria-hidden="true"><g id="special-track"></g><g id="special-fill"></g></svg>
+          <span class="sp-badge" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M13.5 2 5 13.5h5.6L9.5 22 19 9.8h-5.7z"/></svg></span>
+          <span id="special-label">TRICK METER</span>
+          <div id="speed"></div>
+        </div>
+      </div>
+      <div id="balance"><div class="zone a"></div><div class="zone b"></div><div class="mid"></div><div id="balance-needle"></div></div>
+
+      <!-- ============ BOTTOM-RIGHT: control pills ============ -->
+      <div id="hints"></div>
+
+      <div id="toasts"></div>
 
       <div id="unlock-banner" class="hidden">
         <div id="unlock-banner-title">UNLOCKED</div>
@@ -64,40 +125,39 @@
         <div id="skate-shop-body"></div>
       </div>
 
-      <div id="combo">
-        <div id="combo-names"></div>
-        <div id="combo-score"></div>
-        <div id="special" class="hidden"><div id="special-fill"></div><span id="special-label">SPECIAL</span></div>
-      </div>
-      <div id="tally"></div>
-      <div id="bag-wrap"><div class="label">BAG</div><div id="bag"></div></div>
-      <div id="charge"><div id="charge-fill"></div><span>POP</span></div>
-      <div id="balance"><div class="zone a"></div><div class="zone b"></div><div class="mid"></div><div id="balance-needle"></div></div>
-      <div id="speed"></div>
-      <div id="hints"></div>
-      <div id="toasts"></div>
-
       <div id="build-ui" class="hidden">
         <div id="build-bottom">
-          <div id="piece-info" class="panel"></div>
-          <div id="hotbar"></div>
-        </div>
-        <div id="ghost-panel" class="panel">
-          <div class="panel-title">CREW</div>
-          <div class="panel-tabs" id="crew-tabs">
-            <button type="button" class="on" data-crew="ghosts">GHOSTS</button>
-            <button type="button" data-crew="factory">FACTORY</button>
-          </div>
-          <div id="factory-totals" class="factory-totals hidden"></div>
-          <div id="ghost-list"></div>
-          <div id="factory-list" class="hidden"></div>
-          <div class="crew-hint">Pad: LT tab · D-pad pick/phase · X on/off · START find</div>
+          <div id="piece-info" class="panel glass"></div>
+          <div id="hotbar" class="glass"></div>
         </div>
       </div>
       <div id="tooltip" class="hidden"></div>
+      <div id="loop-locked" class="hidden" aria-live="polite"><span class="ll-tag">LOOP LOCKED!</span><span class="ll-sub"></span></div>
+      <div id="ghost-mgr" class="hidden" role="dialog" aria-label="Ghost Manager">
+        <div id="ghost-mgr-card" class="glass">
+          <div class="gm-head">
+            <span class="pt-ico ico-crew"></span>
+            <span class="gm-title">GHOST MANAGER</span>
+            <span id="gm-sub"></span>
+            <button type="button" class="gm-x" data-gm="close" title="Close">CLOSE <kbd data-kb="Esc" data-pad="B">Esc</kbd></button>
+          </div>
+          <div id="gm-list"></div>
+          <div class="gm-foot">
+            <button type="button" id="gm-new" data-gm="new"><span class="gm-rec"></span>RECORD NEW GHOST <kbd data-kb="N" data-pad="Y">N</kbd></button>
+            <div id="gm-keys"></div>
+          </div>
+        </div>
+      </div>
       <div id="vhs-rewind" class="hidden" aria-hidden="true"><span class="vhs-label">◀◀ REWIND</span></div>
       <div id="retake-modal" class="hidden" role="dialog" aria-label="Retake result"></div>
       <div id="world-mark" class="hidden"><span class="wm-ring"></span><span class="wm-arrow"></span></div>
+      <!-- next-stop guidance: projected building tags (moved only via transform) -->
+      <div id="guide-layer" aria-hidden="true">
+        <div id="guide-primary" class="guide-tag hidden"><div class="gt-card"><span class="ibadge gt-badge"></span><div class="gt-txt"><b class="gt-name"></b><span class="gt-act"></span></div><span class="gt-dist"></span></div><div class="gt-chev"></div></div>
+        <div id="guide-secondary" class="guide-tag secondary hidden"><div class="gt-card"><span class="ibadge gt-badge"></span><div class="gt-txt"><b class="gt-name"></b><span class="gt-act"></span></div></div><div class="gt-stem"></div></div>
+        <div id="guide-edge" class="hidden"><span class="ge-arrow"></span><div class="ge-pill"><span class="ibadge gt-badge"></span><div class="gt-txt"><b class="gt-name"></b><span class="gt-act"></span></div></div></div>
+        <div id="guide-bneck"></div>
+      </div>
     </div>
 
     <div id="title">
@@ -120,20 +180,20 @@
             <p>Hold <b>L</b> / pad <b>Y</b> while airborne, approaching a wall at an angle to <b>Wallride</b>.</p>
             <p><b>SPACE</b> / pad <b>A</b> during the ride to <b>Wallie</b> off, or steer away to drop.</p>
             <p>Approach a wall steeply and press <b>SPACE</b> / pad <b>A</b> for a <b>Wallplant</b>.</p>
-            <p>Vert landings auto-<b>Revert</b>. Tap <b>SHIFT</b> / pad <b>RT</b> just before another landing to revert, then tap again to start a manual.</p>
+            <p><b>O</b> / pad <b>LT/RT</b> switches stance. Tap it as you land from vert to <b>Revert</b>, then tap <b>Up-Down</b> / <b>Down-Up</b> to link a manual.</p>
           </div>
           <div class="card c3">
             <h3>BUILD</h3>
-            <p><b>TAB</b> skate / build. Contracts in the top-right unlock pieces and zones.</p>
+            <p><b>TAB</b> skate / build. Contracts in the top-left unlock pieces and zones.</p>
             <p><b>C</b> skate / factory · <b>1–9</b> pick · <b>V</b> snap (Smart / Grid / Free) · hold <b>ALT</b> freeform.</p>
             <p><b>R</b> rotate 15° (<b>Shift+Wheel</b> fine) · <b>LMB</b> place (drag freeform rails) · <b>RMB / X</b> delete</p>
             <p><b>WASD</b> pan · <b>Q/E</b> turn · <b>F</b> filter crate · <b>U / Ctrl+Z</b> undo · <b>B</b> recipes</p>
           </div>
           <div class="card c4">
             <h3>PAD</h3>
-            <p><b>A</b> ollie / wallie / plant · <b>X</b> flip · <b>B</b> grab · <b>Y</b> grind / wallride · <b>RT</b> manual / revert</p>
+            <p><b>A</b> ollie / wallie / plant · <b>X</b> flip · <b>B</b> grab · <b>Y</b> grind / wallride · <b>LT/RT</b> switch / revert · stick <b>Up-Down</b> manual</p>
             <p><b>START</b> record · <b>SELECT</b> build</p>
-            <p>Build: stick cursor · <b>A</b> place · <b>B</b> delete · <b>Y</b> rotate · <b>LB/RB</b> piece · <b>LS</b> category</p>
+            <p>Build: stick cursor · <b>A</b> place · <b>B</b> delete · <b>Y</b> rotate · <b>X</b> snap · <b>LB/RB</b> piece · <b>LS</b> category</p>
           </div>
         </div>
         <div class="loop-explainer">
@@ -148,7 +208,7 @@
     </div>
 
     <div id="menu" class="hidden">
-      <div class="menu-inner panel">
+      <div class="menu-inner panel glass">
         <div class="panel-title big">PAUSED</div>
         <button data-act="resume">RESUME</button>
         <button data-act="shop">SKATE SHOP</button>

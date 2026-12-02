@@ -1,10 +1,10 @@
 // GRINDWORKS prototype — entry point. Wires world, skater, ghosts, build mode, HUD and rendering together.
 import * as THREE from 'three';
 
-import { PAL, CELL, GRID_W, GRID_H, HALF_W, HALF_H, BGM_TRACKS } from './config.js';
-import { buildEnvironment, applyRenderSettings } from './render/environment.js';
+import { PAL, CELL, GRID_W, GRID_H, HALF_W, HALF_H, BGM_TRACKS, BGM_META } from './config.js';
+import { buildEnvironment, applyRenderSettings, loadHarborKit } from './render/environment.js';
 import { createPostPipeline } from './render/postprocess.js';
-import { createSkater, applyPose, updateCargo } from './render/skaterModel.js';
+import { createSkater, applyPose, updateCargo, loadRiderAsset, loadSkaterAnims } from './render/skaterModel.js';
 import { FX } from './render/fx.js';
 import { GuideFx } from './render/guideFx.js';
 import { createGuideState, resolveGuide } from './game/guide.js';
@@ -21,15 +21,33 @@ import { Tutorial, attachTutorial } from './game/tutorial.js';
 import { FLAG } from './game/frame.js';
 import { Input } from './input.js';
 import { HUD } from './ui/hud.js';
+import { TouchControls } from './ui/touch.js';
+import { CruiseInput } from './game/cruise.js';
 import { Minimap } from './ui/minimap.js';
 import { BuildController } from './ui/build.js';
 import { Sfx } from './audio.js';
 import { Bgm } from './bgm.js';
+import * as Saves from './game/saves.js';
+import { BroadcastController, DISTRICT_BROADCASTS } from './game/broadcast.js';
+import { RadioDrops } from './game/adlibs.js';
+import { SettingsPanel } from './ui/settings.js';
+import { QualityController, readDeviceEnv } from './render/quality.js';
+import * as Gfx from './game/graphics.js';
+import * as Settings from './game/settings.js';
 
-const SAVE_KEY = 'grindworks-save-v2';
+// Saves live in src/game/saves.js (v3: AUTOSAVE + 3 manual slots). Pre-overhaul keys are wiped on boot.
+Saves.purgeLegacySaves();
 // Pad LB while recording: release under TAP fires rewind; hold CANCEL seconds cancels the take.
 const REC_LB_TAP = 0.25;
 const REC_LB_CANCEL = 1;
+// Automated / screenshot URLs never get a GRIND FM cutscene on their own (they click NEW GAME headlessly).
+const NO_AUTO_BROADCAST = (() => {
+  try {
+    const q = new URLSearchParams(location.search);
+    return ['f4', 'f5', 'perf', 'autostart', 'propshot', 'envshot', 'train', 'rain', 'crane', 'nointro'].some((k) => q.has(k));
+  } catch { return false; }
+})();
+const DISTRICT_BROADCAST_DELAY = 1.4; // s after an unlock: let the gate drop + unlock banner land first
 
 class Game {
   constructor() {
@@ -63,10 +81,19 @@ class Game {
 
     // ---------- systems ----------
     this.input = new Input();
+    this.cruise = new CruiseInput(this.input);
+    this.settings = Settings.loadSettings();
+    this.controlScheme = this.settings.controls;
+    this.baseFov = this.settings.fov;
+    this.touch = new TouchControls(this.input);
     this.hud = new HUD();
     this.sfx = new Sfx();
     this.bgm = new Bgm(BGM_TRACKS);
     this.sfx.bindBgm?.(this.bgm);
+    this.bgm.onTrack = (file) => this.hud.nowPlaying({
+      title: BGM_META[file]?.title || file.replace(/\.[^.]+$/, ''),
+      artist: BGM_META[file]?.artist || '',
+    });
     this.env.bindSfx?.(this.sfx); // train horn/rumble + rain loop are driven from env.update
     this.stats = new Stats();
     this.fx = new FX(this.scene);
@@ -90,6 +117,19 @@ class Game {
     this.shop = new Shop();
     this.bounties = new BountyBoard();
     this.tutorial = new Tutorial();
+    // GRIND FM 108.4: The Automator's intro + district-unlock stingers (live fly-through cutscenes)
+    this.broadcast = new BroadcastController(this);
+    this.radio = new RadioDrops(this);          // The Automator's between-song drops
+    this.initSettings();                         // graphics quality (Auto by default), audio levels, gameplay options
+    this.bgm.onSongChange = (prev) => this.radio.onSongChange(prev);
+    this.seenBroadcasts = new Set();
+    this._bcQueue = [];
+    this._bcAt = 0;
+    this.onNewGameStarted = (opts = {}) => {
+      if (opts.skipIntro || NO_AUTO_BROADCAST) return;
+      this.seenBroadcasts.add('intro');
+      this.broadcast.play('intro');
+    };
 
     this.actor = new Actor('You');
     this.skater = new Skater(this.world, this.actor, this.skaterHooks());
@@ -125,6 +165,7 @@ class Game {
         this.hud.toast(scav ? `SCRAP PILE FOUND ${scav.parts[0].have}/${scav.parts[0].need}` : `SCRAP PILE FOUND ${it.found}/${it.total}`, 'info');
       }
       if (type === 'craft') { /* soft tick handled by fx */ }
+      if (type === 'bowlCharged') { this.sfx.special?.(); this.hud.toast('BOWL CHARGED! TRUCK ASSEMBLING!'); this.hud.screenFlash?.('#18d8ff', 380); }
       if (type === 'cred' && it > 0 && !n?.isGhost) this.sfx.cred?.(it); // ('cred', amount, actor)
       if (type === 'bounty') {
         const added = this.stats.awardRushToken?.(1);
@@ -137,22 +178,41 @@ class Game {
     this.validateTimer = -1;
     this.world.onChange(() => { this.validateTimer = 0.12; this.saveSoon(); });
 
-    if (!this.load()) this.seed();
-    attachProgression(this, this.progression);
-    attachShop(this, this.shop);
-    attachTutorial(this, this.tutorial); // HUD ticks it and polls the pad on its own loop
+    // Title backdrop: the latest save (or a fresh starter yard) runs behind the Main Menu. Nothing is
+    // "in play" until the player picks CONTINUE / NEW GAME / LOAD GAME.
+    this._live = false;   // a run is in progress (true from start() until MAIN MENU)
+    this._bg = null;      // { id, savedAt } of the save the scene currently mirrors (CONTINUE short-circuit)
+    this.bootPreviewYard();
     this.hud.setMode('skate', 'keyboard');
     this.setupMenus();
+    this.setupSaveUi();
+    this.refreshTitle();
+    window.addEventListener('pagehide', () => { if (this._live) this.saveToSlot(Saves.AUTO_SLOT, undefined, { silent: true }); });
 
     this.clock = new THREE.Clock();
     this.renderer.setAnimationLoop(() => this.frame());
+    this._booting = true;
+    this.revealTitleWhenReady();
+  }
+
+  /**
+   * Boot staging: the title starts as logo-only over an opaque backdrop (index.html `#title.booting`).
+   * Once the 3D assets are in and a couple of frames have rendered, the yard fades in behind the logo
+   * and the CONTINUE / NEW GAME / LOAD GAME bar appears with its final labels.
+   */
+  async revealTitleWhenReady() {
+    const assets = Promise.allSettled([loadHarborKit(), loadRiderAsset(), loadSkaterAnims(), document.fonts?.ready]);
+    await Promise.race([assets, new Promise((r) => setTimeout(r, 10000))]); // never strand the player on a slow asset
+    for (let i = 0; i < 3; i++) await new Promise((r) => requestAnimationFrame(r)); // kit placed + shaders compiled
+    this.refreshTitle();
+    this._booting = false;
+    document.getElementById('title')?.classList.remove('booting');
   }
 
   // ---------------- starter yard ----------------
   seed() {
     const w = this.world;
     w.resetMap();
-    this.progression?.load?.({});
     for (const g of this.ghosts) g.dispose();
     this.ghosts = [];
     const rails = MAP.starter.filter(p => p.type === 'rail');
@@ -186,6 +246,7 @@ class Game {
       onLaunch: () => {},
       onFlip: () => this.sfx.pop(),
       onBump: () => this.sfx.bump(),
+      onOrePit: (x, y, z) => { this.sfx.bail?.(); this.fx.pop(x, y + 2.2, z, 'ORE PIT!', '#ff3bd0'); },
       onGrindStart: (kind) => this.sfx.grindStart(kind === 'pipe' || kind === 'coping' || kind === 'ledge' ? kind : 'rail'),
       onGrindCell: () => {
         this.stats.grindCells++;
@@ -198,7 +259,12 @@ class Game {
       onRevert: () => this.sfx.tone(180, 0.07, 'triangle', 0.07),
       onLipStall: (start) => { this.sfx.lipStall(!!start); if (start) this.stats.lipStall(this.skater.lip?.piece?.type); },
       onTransfer: () => this.sfx.tone(420, 0.08, 'triangle', 0.08),
-      onSpecialReady: () => { this.sfx.special?.(); this.hud.toast('SPECIAL READY — double-tap a direction', 'info'); },
+      onSpecialReady: () => {
+        this.sfx.special?.();
+        const touch = this.input.lastDevice === 'touch';
+        this.hud.toast(this.isCruise() ? 'SPECIAL READY — your next tricks are specials!'
+          : touch ? 'SPECIAL READY — tap the bolt, then swipe a trick' : 'SPECIAL READY — double-tap a direction', 'info');
+      },
       onSpecial: (name) => { this.sfx.special?.(); this.hud.toast(name); },
       onSpecialState: (on) => this.recorder.event('special', { on: !!on }),
       onComboBank: () => {
@@ -213,6 +279,16 @@ class Game {
           this.stats.cred = (this.stats.cred || 0) + 25;
           this.hud.toast('★ NEW GAP: ' + gapName + ' (+25 CRED)');
         }
+      },
+      onSkylineSpine: () => {
+        const cred = this.stats.noteSkylineSpine?.(this.actor) ?? 0;
+        const p = this.skater.pos;
+        this.fx.pop(p.x, p.y + 2.6, p.z, `SKYLINE SPINE TRANSFER! +${cred} CRED`, '#ffd624', false);
+        this.fx.sparks(p.x, p.y + 1.2, p.z, 0x28d8ff, 26, 8);
+        this.fx.sparks(p.x, p.y + 1.2, p.z, 0xffbf1f, 20, 7);
+        this.sfx.special?.();
+        this.hud.toast(`SKYLINE SPINE TRANSFER! +${cred} CRED`);
+        this.hud.screenFlash?.('#28d8ff', 460);
       },
       onCrewSync: () => this.stats.noteCrewSync?.(),
       onBoost: () => this.sfx.special?.(),
@@ -469,18 +545,29 @@ class Game {
 
   // ---------------- main loop ----------------
   frame() {
-    const dt = Math.min(this.clock.getDelta(), 1 / 30);
+    // frame-rate limit (settings): skip whole display refreshes until the cap interval has passed
+    const cap = this.settings.fpsCap;
+    if (cap) {
+      const now = performance.now(), min = 1000 / cap;
+      if (now - this._capAt < min - 1.5) return;
+      this._capAt = Math.max(this._capAt + min, now - min);
+    }
+    const raw = this.clock.getDelta();
+    const dt = Math.min(raw, 1 / 30);
+    this.gfxTick(raw);
     this.time += dt;
     const input = this.input;
     input.poll();
+    this.touch.update(this);
 
     if (!this.started) {
-      if (input.padButtons.some((b) => b)) this.start();
+      // title: pad / arrow-key focus is routed through menuPad() and the menu keydown handler (modals first)
       this.attractCam(dt);
       this.env.update?.(dt);
       this.renderScene();
       return;
     }
+    if (this.broadcast.active) { this.cutsceneFrame(dt, input); return; }
     if (this._pendingRetake) {
       // gameplay is frozen while the player picks a take
       if (input.pressed('ollie')) this.resolveRetake(true);
@@ -488,8 +575,12 @@ class Game {
       this.renderScene();
       return;
     }
-    if (input.pressed('menu') && !this.hud.shopOpen && !this.hud.bookOpen && !this.hud.ghostMgrOpen) this.toggleMenu(); // Esc closes overlays first
+    if (input.pressed('menu') && !this.hud.shopOpen && !this.hud.bookOpen && !this.hud.ghostMgrOpen) { // Esc closes overlays first
+      if (this.modalOpen()) this.backOut();
+      else this.toggleMenu();
+    }
     if (this.paused) { this.renderScene(); return; }
+    if (this._pumpBroadcasts(dt)) { this.cutsceneFrame(0, input); return; }
 
     const overlay = this.hud.shopOpen || this.hud.bookOpen || this.hud.ghostMgrOpen;
     if (overlay || this.mode !== 'skate') { this._recLbT0 = 0; this._recLbFill = 0; }
@@ -504,7 +595,9 @@ class Game {
       }
       this._pollRecordLb(input);
       if (input.pressed('rush')) this.triggerFreightRush();
-      this.skater.update(dt, input, this.camYaw);
+      const cruise = this.isCruise();
+      this.skater.assist = cruise;
+      this.skater.update(dt, cruise ? this.cruise.frame(dt, this.skater, this.world) : input, this.camYaw);
       if (this.recorder.active) {
         this.recorder.update(dt, this.skater.snapshot(), this.skater.captureState());
         if (this.recorder.tooLong) { this.cancelRecord(); this.hud.toast('Loop too long (max 2 min)', 'warn'); }
@@ -512,7 +605,7 @@ class Game {
       }
       const snap = this.skater.snapshot();
       const wasInside = this.actor.inside;
-      this.actor.interact(this.world, snap.x, snap.y, snap.z, (snap.flags & FLAG.grinding) !== 0, this.stats, this.fx);
+      this.actor.interact(this.world, snap.x, snap.y, snap.z, this.skater.trickState(), this.stats, this.fx);
       for (const id of this.actor.inside) if (!wasInside.has(id)) this.stats.gateCombo(this.actor.mult);
       if (this.skater.mode === 'grind') this.fx.sparks(snap.x, snap.y + 0.05, snap.z, 0xffd23b, 2, 3.5);
       const sk = this.skater;
@@ -624,14 +717,104 @@ class Game {
     }
   }
 
+  // ---------------- GRIND FM broadcasts ----------------
+  /**
+   * One cutscene frame: the yard keeps living (world, crew, conveyors, ocean, monorail, resource glow) while the
+   * skater is frozen and The Automator flies the camera. Space / Enter / Esc or pad A / B / Start skip after the
+   * debounce; Build / Pause / Shop / Ghost Manager toggles are swallowed.
+   */
+  cutsceneFrame(dt, input) {
+    const bc = this.broadcast;
+    if (bc.canSkip) {
+      const fp = input.framePressed;
+      const key = fp && (fp.has('Space') || fp.has('Enter') || fp.has('NumpadEnter') || fp.has('Escape'));
+      const pad = [0, 1, 9].some((i) => input.padButtons[i] && !input.prevPadButtons[i]);
+      if (key || pad) {
+        bc.skip();
+        // the skip press must not also ollie / grab / record / pause on the first live frame
+        input.suppress(['ollie', 'grab', 'del', 'record', 'menu']);
+      }
+    }
+    this.stats.now = this.time;
+    this.world.update(dt, this.stats, this.craftSink);
+    for (const g of this.ghosts) {
+      g.actor.bagCap = this.actor.bagCap;
+      g.update(dt, this.world, this.stats, this.fx, this.time);
+    }
+    collideGhosts(this.ghosts, this.fx, this.time);
+    this.fx.update(dt);
+    this.env.update?.(dt);
+    const s = this.skater.snapshot();
+    this.model.root.position.set(s.x, s.y, s.z);
+    this.model.root.rotation.y = s.yaw;
+    applyPose(this.model, s.pose, s.p1, s.p2, s.boardYaw, this.time, dt, { steer: 0, landImpact: 0, speed: 0, vy: 0 });
+    updateCargo(this.model, this.actor.bag, this.time);
+    this.sfx.updateAmbience(dt, this.camera.position);
+    this.env.setListener?.(this.camera.position);
+    this.sfx.updateSkate?.({ mode: 'ground', speed: 0, steer: 0, manual: false, braking: false, pushing: false, airTime: 0 }, dt);
+    this.sfx.setLoops(0, 0);
+    if (bc.active) bc.update(dt);
+    else this.updateCamera(dt); // skipped this frame: start blending back to the chase cam right away
+    this.renderScene();
+  }
+
+  /** Chase-cam pose the gameplay camera would take right now (no side effects): the cutscene's landing pose. */
+  chasePose() {
+    const cam = this.camera;
+    const save = { pos: this.camPos.clone(), look: this.camLook.clone(), init: this._camInit, cp: cam.position.clone(), cq: cam.quaternion.clone(), fov: cam.fov, yaw: this.camYaw, blend: this.modeBlend };
+    this._camInit = false;
+    this.updateCamera(0);
+    const out = { pos: this.camPos.clone(), look: this.camLook.clone(), fov: this.baseFov + Math.min(14, this.skater.speed * 0.55) };
+    this.camPos.copy(save.pos); this.camLook.copy(save.look); this._camInit = save.init;
+    cam.position.copy(save.cp); cam.quaternion.copy(save.cq); this.camYaw = save.yaw; this.modeBlend = save.blend;
+    if (cam.fov !== save.fov) { cam.fov = save.fov; cam.updateProjectionMatrix(); }
+    return out;
+  }
+
+  /** Queue the district stinger(s) for freshly unlocked zones — once per zone per save. */
+  queueDistrictBroadcast(zones = []) {
+    if (NO_AUTO_BROADCAST) return;
+    for (const z of zones) {
+      const id = DISTRICT_BROADCASTS[z];
+      if (!id || this.seenBroadcasts.has(id) || this._bcQueue.includes(id)) continue;
+      this._bcQueue.push(id);
+    }
+    if (this._bcQueue.length) this._bcAt = Math.max(this._bcAt || 0, performance.now() + DISTRICT_BROADCAST_DELAY * 1000);
+  }
+
+  /** Live frame: start the next queued stinger once the beat has passed and the player is free. Returns true if one began. */
+  _pumpBroadcasts(dt) {
+    if (!this._bcQueue.length || this.broadcast.active) return false;
+    void dt;
+    const late = (performance.now() - (this._bcAt || 0)) / 1000; // wall clock: slow frames never stretch the beat
+    if (late < 0) return false;
+    if (this.recorder.active || this._pendingRetake || this.modalOpen() || this.hud.shopOpen || this.hud.bookOpen || this.hud.ghostMgrOpen) return false;
+    if (this.skater.mode === 'air' && late < 4) return false; // let a trick land first (max 4 s)
+    const id = this._bcQueue.shift();
+    if (this.mode !== 'skate') this.setMode('skate');
+    this.seenBroadcasts.add(id);
+    this.saveSoon();
+    this.skater.endCombo?.(false);
+    this._bcAt = performance.now() + 600; // a breath between back-to-back stingers
+    return this.broadcast.play(id);
+  }
+
+  /** Pause menu → REPLAY INTRO. */
+  replayIntro() {
+    if (this.paused) this.toggleMenu(false);
+    if (this.recorder.active) this.cancelRecord();
+    if (this.mode !== 'skate') this.setMode('skate');
+    this.broadcast.play('intro');
+  }
+
   // WebGLAnimation requests its next frame before calling us. Keep render failures inside
   // this frame; otherwise the HUD continues ticking while the canvas retains its last image.
   renderScene() {
-    this.minimap.setActive(this.started && !this.paused && !this._pendingRetake && this.mode === 'skate'
+    this.minimap.setActive(this.started && !this.paused && !this._pendingRetake && !this.broadcast?.active && this.mode === 'skate'
       && !this.hud.shopOpen && !this.hud.bookOpen && !this.hud.ghostMgrOpen);
     this.minimap.update(this.camera, this.skater.pos, this.skater.heading);
     try {
-      this.composer.render();
+      this.quality.render(this.scene, this.camera);
     } catch (error) {
       this._renderErrors = (this._renderErrors ?? 0) + 1;
       if (this._renderErrors <= 3 || this._renderErrors % 120 === 0) console.error('[GW render] scene failed; retrying without transient FX', error);
@@ -716,9 +899,12 @@ class Game {
   updateCamera(dt) {
     const sk = this.skater;
     // skate chase cam (in Caveman run mode, hold camera steady like a 3D platformer when running sideways/back)
+    const lookDrag = this.input?.consumeLookDelta?.() || 0;
+    if (lookDrag) { this.camYaw -= lookDrag * 0.0055; this._touchLookT = 0.45; }
     let d = sk.heading - this.camYaw;
     d = Math.atan2(Math.sin(d), Math.cos(d));
-    if (sk.walking) {
+    if ((this._touchLookT ?? 0) > 0) this._touchLookT -= dt;
+    else if (sk.walking) {
       const rs = this.input?.rightStick?.();
       if (rs && Math.abs(rs.x) > 0.15) this.camYaw -= rs.x * 2.4 * dt;
       else if (sk.speed > 1.0 && Math.cos(d) > 0.25) this.camYaw += d * Math.min(1, dt * 0.75);
@@ -774,7 +960,7 @@ class Game {
     }
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
-    const fov = (62 + Math.min(14, sk.speed * 0.55)) * (1 - e) + 40 * e;
+    const fov = (this.baseFov + Math.min(14, sk.speed * 0.55)) * (1 - e) + 40 * e;
     if (Number.isFinite(fov) && fov > 1 && fov < 179 && Math.abs(this.camera.fov - fov) > 0.05) { this.camera.fov += (fov - this.camera.fov) * Math.min(1, dt * 4); this.camera.updateProjectionMatrix(); }
   }
 
@@ -803,6 +989,7 @@ class Game {
   start() {
     if (this.started) return;
     this.started = true;
+    this._live = true;
     this.sfx.init();
     this.sfx.startAmbience();
     this.bgm.start();
@@ -813,118 +1000,785 @@ class Game {
   }
 
   setupMenus() {
-    document.getElementById('start-btn').addEventListener('click', () => this.start());
-    document.getElementById('title').addEventListener('click', (e) => { if (e.target.id === 'title') this.start(); });
+    const title = document.getElementById('title');
+    document.getElementById('title-actions')?.addEventListener('click', (e) => {
+      const b = e.target.closest?.('[data-title]');
+      if (b && !b.disabled) this.titleAction(b.dataset.title);
+    });
+    // clicking the bare backdrop takes the primary action (never while a modal sits on top)
+    title.addEventListener('click', (e) => { if (e.target.id === 'title' && !this.modalOpen()) this.titleAction('primary'); });
     const menu = document.getElementById('menu');
     menu.addEventListener('click', (e) => {
-      const act = e.target.dataset?.act;
+      const act = e.target.closest?.('[data-act]')?.dataset.act;
       if (!act) return;
       if (act === 'resume') this.toggleMenu(false);
-      if (act === 'sfx') {
-        this.sfx.enabled = !this.sfx.enabled;
-        this.bgm.setMuted(!this.sfx.enabled);
-        e.target.textContent = `SOUND: ${this.sfx.enabled ? 'ON' : 'OFF'}`;
-      }
-      if (act === 'ghostpops') { this.fx.ghostPopsEnabled = !this.fx.ghostPopsEnabled; e.target.textContent = `GHOST POPUPS: ${this.fx.ghostPopsEnabled ? 'ON' : 'OFF'}`; }
-      if (act === 'controls') {
-        this.toggleMenu(false);
-        this.bgm.stop();
-        this.started = false;
-        document.getElementById('title').classList.remove('hidden');
-        document.getElementById('start-btn').textContent = 'BACK TO IT';
-      }
-      if (act === 'reset') {
-        if (confirm('Reset the yard? This deletes all your pieces and ghosts.')) {
-          localStorage.removeItem(SAVE_KEY);
-          this.recorder.cancel(); this.ring.visible = false;
-          if (this._pendingRetake) { this._pendingRetake = null; this.hud.retakeModal?.(null); }
-          this.skater.endCombo(true);
-          this.stats.reset();
-          this.shop = new Shop(); this.bounties = new BountyBoard(); attachShop(this, this.shop); this.skater.score = 0;
-          this.actor.bag.length = 0; this.actor.resetTally();
-          this.tutorial.replay(); // a fresh yard gets the walkthrough again
-          this.seed(); this.build.refreshPalette?.();
-          this.toggleMenu(false);
-        }
-      }
+      if (act === 'save') this.openSaveModal('save');
+      if (act === 'load') this.openSaveModal('load');
+      if (act === 'newgame') this.confirmNewGame();
+      if (act === 'settings') this.settingsUi.open();
+      // touch-only shortcuts for things that used to be on-screen buttons
+      const pulse = { 't-rush': 'rush', 't-walk': 'dismount' }[act];
+      if (pulse) { this.toggleMenu(false); this.input.virtualPulse(pulse); return; }
+      if (act === 't-bag') { document.body.classList.toggle('touch-bag'); this.toggleMenu(false); return; }
+      if (act === 'controls') this.openControls();
+      if (act === 'replay-intro') { this.replayIntro(); return; }
+      if (act === 'mainmenu') this.toMainMenu();
+      this.refreshPauseMenu(); // HUD's own listener (shop / skip / replay tutorial) has already run
     });
   }
 
+  /** Cruise (one-button) controls: chosen in the pause menu, or automatic on touchscreens. */
+  isCruise() {
+    return this.controlScheme === 'cruise' || (this.controlScheme === 'auto' && this.input.lastDevice === 'touch');
+  }
+
+  // ---------------- settings: graphics / audio / gameplay ----------------
+  initSettings() {
+    this.quality = new QualityController({ renderer: this.renderer, post: this.post, env: this.env, fx: this.fx, scene: this.scene });
+    this.deviceEnv = readDeviceEnv(this.renderer);
+    this.deviceFp = Gfx.deviceFingerprint(this.deviceEnv);
+    this.fpsMeter = { acc: 0, n: 0, fps: 0 };
+    this._capAt = 0;
+    this.fpsEl = document.getElementById('fps-readout');
+    // ?gfx=<auto|ultra|high|medium|low|lowest> forces a mode for this session (not saved); ?perf pins High so
+    // draw-call / triangle captures stay comparable run to run.
+    const q = new URLSearchParams(location.search);
+    const forced = q.get('gfx');
+    this._gfxForced = Gfx.QUALITY_MODES.includes(forced) && forced !== 'custom' ? forced : (q.has('perf') ? 'high' : null);
+    this.applyGraphicsMode();
+    this.applySettings({ audio: true, fpsCap: true, hud: true, controls: true, camera: true, gameplay: true });
+    this.settingsUi = new SettingsPanel(this);
+  }
+
+  saveSettings() { Settings.saveSettings(this.settings); }
+
+  /** (Re)build the active graphics from the quality mode: Auto resumes this device's learned step, or guesses and tunes. */
+  applyGraphicsMode() {
+    const mode = this._gfxForced ?? this.settings.quality;
+    if (mode === 'auto') {
+      const saved = Settings.loadAutoStep(this.deviceFp);
+      const guess = Gfx.detectDevice(this.deviceEnv);
+      const start = saved ? saved.step : guess.step;
+      this.gfxAdapter = Gfx.createAdapter({ step: start, calibrating: !saved, fpsCap: this.settings.fpsCap, settle: 4 });
+      if (!saved) console.info(`[GW gfx] auto: first run on this device, starting at step ${start} (score ${guess.score}; ${guess.flags.join(', ') || 'no flags'})`);
+      this.quality.apply(Gfx.graphicsAtStep(start));
+    } else {
+      this.gfxAdapter = null;
+      this.quality.apply(mode === 'custom' ? this.settings.custom : Gfx.presetGraphics(mode));
+    }
+    this.updateFpsReadout();
+  }
+
+  setQualityMode(mode) {
+    this._gfxForced = null;
+    this.settings.quality = mode;
+    this.applyGraphicsMode();
+    this.saveSettings();
+  }
+
+  /** A single option was changed by hand: becomes Custom (or the preset it happens to match). */
+  setCustomGraphics(g) {
+    this._gfxForced = null;
+    const norm = Gfx.normalizeGraphics(g);
+    this.settings.custom = norm;
+    this.settings.quality = Gfx.presetFor(norm);
+    if (this.settings.quality === 'custom') { this.gfxAdapter = null; this.quality.apply(norm); this.updateFpsReadout(); }
+    else this.applyGraphicsMode();
+    this.saveSettings();
+  }
+
+  recalibrateGraphics() {
+    Settings.clearAutoStep(this.deviceFp);
+    this.setQualityMode('auto');
+  }
+
+  /** Per-frame: FPS meter, quality-controller housekeeping and the Auto adapter. */
+  gfxTick(raw) {
+    const m = this.fpsMeter;
+    if (raw > 0 && raw < 0.5) { m.acc += raw; m.n++; }
+    if (m.acc >= 0.5) {
+      m.fps = m.n / m.acc; m.acc = 0; m.n = 0;
+      this.updateFpsReadout();
+      if (this.settingsUi?.isOpen) this.settingsUi.refreshStatus();
+    }
+    this.quality.frame(raw);
+    const ad = this.gfxAdapter;
+    if (!ad || document.hidden) return;
+    const wasCalibrating = ad.calibrating;
+    const r = Gfx.adapterFrame(ad, raw);
+    if (r) {
+      console.info(`[GW gfx] auto ${r.action} → step ${r.step}/${Gfx.MAX_STEP} at ${r.fps} fps`);
+      this.quality.apply(Gfx.graphicsAtStep(r.step));
+      if (!this._gfxForced) Settings.saveAutoStep(this.deviceFp, r.step, r.fps);
+      if (this.settingsUi?.isOpen) this.settingsUi.render();
+    } else if (wasCalibrating && !ad.calibrating && !this._gfxForced) {
+      Settings.saveAutoStep(this.deviceFp, ad.step, ad.fps);
+    }
+  }
+
+  updateFpsReadout() {
+    if (!this.fpsEl || !this.settings.showFps || !this.quality?.g) return;
+    this.fpsEl.textContent = Gfx.describe(this.quality.g, this._gfxForced ?? this.settings.quality, this.fpsMeter.fps);
+  }
+
+  /** Push (parts of) this.settings into the live systems. */
+  applySettings(parts = {}) {
+    const s = this.settings;
+    if (parts.audio) {
+      const a = s.audio, on = !a.muted;
+      if (this.sfx.enabled !== on) this.sfx.enabled = on;
+      this.sfx.setVolume(a.master * a.sfx);
+      this.bgm.setVolume(a.master * a.music);
+      this.bgm.setMuted(!on);
+      this.broadcast.setVoiceVolume(on ? a.master * a.voice : 0);
+      if (!on) this.radio?.cancel();
+    }
+    if (parts.fpsCap) { this._capAt = 0; if (this.gfxAdapter) this.gfxAdapter.fpsCap = s.fpsCap; }
+    if (parts.hud) { this.fpsEl?.classList.toggle('hidden', !s.showFps); this.updateFpsReadout(); }
+    if (parts.controls) this.controlScheme = s.controls;
+    if (parts.camera) this.baseFov = s.fov;
+    if (parts.gameplay) this.fx.ghostPopsEnabled = s.ghostPops;
+  }
+
   toggleMenu(force) {
-    this.paused = force ?? !this.paused;
+    const next = force ?? !this.paused;
+    if (!next) this.closeModals();
+    this.paused = next;
     document.getElementById('menu').classList.toggle('hidden', !this.paused);
     this.sfx.updateSkate?.({ mode: 'ground', speed: 0, steer: 0, manual: false, braking: false, pushing: false, airTime: 0 }, 0.05);
     this.sfx.setLoops(0, 0);
-    if (this.paused) this.bgm.pause();
-    else this.bgm.resume();
+    if (this.paused) { this.bgm.pause(); this.radio?.pause(); this.refreshPauseMenu(); this._navEl = null; }
+    else { this.bgm.resume(); this.radio?.resume(); }
+  }
+
+  /** Pause-menu labels that depend on live state (sound / ghost pops / tutorial skip vs replay). */
+  refreshPauseMenu() {
+    const menu = document.getElementById('menu');
+    if (!menu) return;
+    const btn = (a) => menu.querySelector(`[data-act="${a}"]`);
+    const bag = btn('t-bag'); if (bag) bag.textContent = document.body.classList.contains('touch-bag') ? 'HIDE BAG' : 'SHOW BAG';
+    const tutDone = !!this.tutorial?.done;
+    btn('skip-tut')?.classList.toggle('hidden', tutDone);
+    btn('replay-tut')?.classList.toggle('hidden', !tutDone);
+  }
+
+  showTitle() {
+    document.getElementById('title').classList.remove('hidden');
+    this._navEl = null;
+    this.refreshTitle();
+  }
+
+  /** Main Menu: autosave, end the run, back to the title with the yard still running behind it. */
+  toMainMenu() {
+    if (this.broadcast.active) this.broadcast.skip();
+    if (this.recorder.active) { this.recorder.cancel(); this.ring.visible = false; }
+    if (this._pendingRetake) { this._pendingRetake = null; this.hud.retakeModal?.(null); }
+    for (const g of this.ghosts) if (g.pacerMode) this.endPacer(g);
+    this.skater.endCombo(false);
+    this.saveToSlot(Saves.AUTO_SLOT, undefined, { silent: true });
+    this.toggleMenu(false);
+    if (this.mode !== 'skate') this.setMode('skate');
+    this.hud.toggleGhostMgr?.(false);
+    if (this.hud.shopOpen) this.hud.toggleShop(false);
+    if (this.hud.bookOpen) this.hud.toggleBook(false);
+    this.started = false;
+    this._live = false;
+    this.bgm.stop(); this.radio?.cancel();
+    this.sfx.setLoops(0, 0);
+    document.getElementById('hud').classList.add('hidden');
+    this.showTitle();
+  }
+
+  // ---------------- main menu (title) ----------------
+  /** Rebuild the title button bar: CONTINUE / RESUME RUN / NEW GAME primary, NEW GAME + LOAD GAME secondary. */
+  refreshTitle() {
+    const title = document.getElementById('title');
+    const primary = document.getElementById('start-btn');
+    if (!title || !primary) return;
+    const latest = Saves.latestSlot();
+    const mode = this._live ? 'resume' : latest ? 'continue' : 'new';
+    primary.dataset.mode = mode;
+    const lbl = primary.querySelector('.tb-lbl');
+    const sub = primary.querySelector('.tb-sub');
+    if (lbl) lbl.textContent = mode === 'resume' ? 'RESUME RUN' : mode === 'continue' ? 'CONTINUE' : 'NEW GAME';
+    if (sub) {
+      const tier = (t) => (t === 'LEGEND' ? 'LEGEND' : `T${t}`);
+      sub.textContent = mode === 'resume' ? 'BACK TO YOUR CURRENT RUN'
+        : mode === 'continue' ? `${latest.label} · ${tier(latest.tier)} · ${latest.cred} CRED` : '';
+      sub.classList.toggle('hidden', mode === 'new');
+    }
+    document.getElementById('title-new')?.classList.toggle('hidden', mode === 'new');
+    const load = document.getElementById('title-load');
+    if (load) { load.disabled = !latest; load.title = latest ? 'Pick a save slot' : 'No saves yet'; }
+  }
+
+  titleAction(kind) {
+    if (this._booting || this.modalOpen()) return;
+    if (kind === 'primary') {
+      const mode = document.getElementById('start-btn')?.dataset.mode;
+      if (mode === 'resume') { this.start(); return; }
+      if (mode === 'continue') { this.continueLatest(); return; }
+      this.newGame();
+      return;
+    }
+    if (kind === 'new') this.confirmNewGame();
+    if (kind === 'load') this.openSaveModal('load');
+    if (kind === 'settings') this.settingsUi.open();
+  }
+
+  continueLatest() {
+    const latest = Saves.latestSlot();
+    if (!latest) { this.newGame(); return; }
+    // the title backdrop already mirrors this exact save: just drop in
+    if (this._bg && this._bg.id === latest.id && this._bg.savedAt === latest.savedAt) {
+      this._enterGameplay();
+      this.hud.toast(`CONTINUING ${latest.label}`, 'info');
+      return;
+    }
+    this.loadFromSlot(latest.id);
+  }
+
+  confirmNewGame() {
+    if (!this._live && !Saves.hasAnySave()) { this.newGame(); return; }
+    this.confirm({
+      title: 'START A NEW GAME?',
+      body: 'Fresh starter yard, tier 1, tutorial from the top. Your <b>manual slots are kept</b>; the <b>AUTOSAVE</b> is replaced.'
+        + (this._live ? '<br>Unsaved progress in this run will be lost.' : ''),
+      yes: 'NEW GAME', danger: true,
+      onYes: () => this.newGame(),
+    });
+  }
+
+  // ---------------- modals: save / load + confirm ----------------
+  modalOpen() {
+    const open = (id) => { const el = document.getElementById(id); return !!el && !el.classList.contains('hidden'); };
+    return open('confirm-modal') || open('save-modal') || open('controls-modal') || open('settings-modal');
+  }
+
+  /** Esc / pad B: close the top-most layer only (confirm → save/load → pause menu). */
+  backOut() {
+    if (!document.getElementById('confirm-modal').classList.contains('hidden')) { this.closeConfirm(false); return; }
+    if (!document.getElementById('save-modal').classList.contains('hidden')) { this.closeSaveModal(); return; }
+    if (!document.getElementById('controls-modal').classList.contains('hidden')) { this.closeControls(); return; }
+    if (this.settingsUi?.isOpen) { this.settingsUi.close(); return; }
+    if (this.paused) this.toggleMenu(false);
+  }
+
+  closeModals() { this.closeConfirm(false); this.closeSaveModal(); this.closeControls(); this.settingsUi?.close(); }
+
+  /** Full controls reference, opened from the pause menu (the title screen stays clean). */
+  openControls() {
+    const modal = document.getElementById('controls-modal');
+    modal.classList.remove('hidden');
+    document.getElementById('ctl-body')?.scrollTo?.(0, 0);
+    this._navEl = null;
+  }
+
+  closeControls() {
+    const modal = document.getElementById('controls-modal');
+    if (!modal || modal.classList.contains('hidden')) return;
+    modal.classList.add('hidden');
+    this._navEl = null;
+  }
+
+  setupSaveUi() {
+    const modal = document.getElementById('save-modal');
+    modal.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (e.target === modal) { this.closeSaveModal(); return; } // backdrop
+      const b = e.target.closest?.('[data-sv]');
+      if (!b) return;
+      const act = b.dataset.sv, id = b.dataset.id;
+      if (act === 'close') this.closeSaveModal();
+      else if (act === 'save') this.requestSave(id);
+      else if (act === 'load') this.requestLoad(id);
+      else if (act === 'delete') this.requestDelete(id);
+    });
+    const ctl = document.getElementById('controls-modal');
+    ctl.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (e.target === ctl || e.target.closest?.('[data-ctl="close"]')) this.closeControls();
+    });
+    const cf = document.getElementById('confirm-modal');
+    cf.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (e.target === cf) { this.closeConfirm(false); return; }
+      const v = e.target.closest?.('[data-cf]')?.dataset.cf;
+      if (v) this.closeConfirm(v === 'yes');
+    });
+    // Keyboard for every menu layer. Capture phase so Esc/Enter never leak into gameplay input
+    // behind an open modal; the HUD's own capture listener bails out while a modal is open.
+    window.addEventListener('keydown', (e) => {
+      const layer = this._navLayer();
+      if (!layer) return;
+      const modal = this.modalOpen();
+      const inInput = e.target?.tagName === 'INPUT';
+      if (e.code === 'Escape') {
+        if (!modal) return; // pause menu: Input's Esc toggles it as before
+        e.preventDefault(); e.stopPropagation(); this.backOut(); return;
+      }
+      if (inInput) {
+        if (e.code === 'Enter') { e.preventDefault(); this.requestSave(e.target.dataset.label); }
+        if (modal) e.stopPropagation();
+        return;
+      }
+      if (layer.id === 'settings-modal') {
+        const tab = { KeyQ: -1, KeyE: 1, PageUp: -1, PageDown: 1 }[e.code];
+        if (tab) { e.preventDefault(); e.stopPropagation(); this.settingsUi.nextTab(tab); return; }
+        const side = { ArrowLeft: -1, ArrowRight: 1, KeyA: -1, KeyD: 1 }[e.code];
+        const btns = this._syncNav();
+        if (side && btns?.[this._navIdx]?.classList.contains('st-row')) { e.preventDefault(); e.stopPropagation(); this.settingsUi.adjustFocused(side); return; }
+      }
+      const nav = { ArrowUp: -1, ArrowLeft: -1, ArrowDown: 1, ArrowRight: 1 }[e.code];
+      if (nav) { e.preventDefault(); this._moveFocus(nav); if (modal) e.stopPropagation(); return; }
+      if (e.code === 'Enter' || e.code === 'NumpadEnter' || (modal && e.code === 'Space')) {
+        e.preventDefault(); e.stopPropagation();
+        this._activateFocus();
+        return;
+      }
+      if (modal) e.stopPropagation();
+    }, true);
+  }
+
+  openSaveModal(mode = 'load') {
+    this._svMode = mode === 'save' ? 'save' : 'load';
+    this._svFlash = null;
+    const modal = document.getElementById('save-modal');
+    modal.classList.remove('hidden');
+    modal.classList.toggle('mode-save', this._svMode === 'save');
+    document.activeElement?.blur?.();
+    this._navEl = null;
+    this.renderSaveModal();
+    this.sfx.click?.();
+  }
+
+  closeSaveModal() {
+    const modal = document.getElementById('save-modal');
+    if (!modal || modal.classList.contains('hidden')) return;
+    modal.classList.add('hidden');
+    this._navEl = null;
+    if (!document.getElementById('title').classList.contains('hidden')) this.refreshTitle();
+  }
+
+  renderSaveModal() {
+    const modal = document.getElementById('save-modal');
+    if (!modal || modal.classList.contains('hidden')) return;
+    const save = this._svMode === 'save';
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const slots = Saves.listSlots();
+    const latest = Saves.latestSlot();
+    document.getElementById('sv-mode').textContent = save ? 'SAVE' : 'LOAD';
+    document.getElementById('sv-title').textContent = save ? 'SAVE GAME' : 'LOAD GAME';
+    document.getElementById('sv-sub').textContent = this._svFlash
+      || (save ? 'Pick a slot · autosave is written for you' : `${slots.filter((x) => !x.empty).length} save${slots.filter((x) => !x.empty).length === 1 ? '' : 's'} on this browser`);
+    const plural = (n, one, many = one + 'S') => `${n} ${n === 1 ? one : many}`;
+    const rows = slots.map((sl) => {
+      const isLatest = latest && latest.id === sl.id;
+      const pills = sl.empty ? '' : [
+        `<span class="sv-pill tier${sl.tier === 'LEGEND' ? ' legend' : ''}">${sl.tier === 'LEGEND' ? 'LEGEND' : 'TIER ' + esc(sl.tier)}</span>`,
+        `<span class="sv-pill cred">${esc(sl.cred)} CRED</span>`,
+        `<span class="sv-pill">${plural(sl.ghosts, 'GHOST')}</span>`,
+        `<span class="sv-pill">${plural(sl.machines, 'MACHINE')}</span>`,
+        `<span class="sv-pill">${esc(sl.zones?.unlocked ?? 1)}/${esc(sl.zones?.total ?? 1)} ZONES</span>`,
+        sl.bag ? `<span class="sv-pill">BAG ${esc(sl.bag)}</span>` : '',
+      ].join('');
+      const name = save && !sl.auto
+        ? `<input class="sv-label" data-label="${sl.id}" maxlength="20" spellcheck="false" value="${esc(sl.empty ? Saves.defaultLabel(sl.id) : sl.label)}" aria-label="Slot name">`
+        : `<span class="sv-nm">${esc(sl.label)}</span>`;
+      const badges = (sl.auto ? `<span class="sv-badge">${save ? 'AUTO · READ-ONLY' : 'AUTO'}</span>` : '')
+        + (isLatest ? '<span class="sv-badge latest">LATEST</span>' : '')
+        + (sl.corrupt ? '<span class="sv-badge bad">UNREADABLE</span>' : '');
+      const acts = [];
+      if (save && !sl.auto) acts.push(`<button type="button" class="sv-go" data-sv="save" data-id="${sl.id}">${sl.empty ? 'SAVE' : 'OVERWRITE'}</button>`);
+      if (!save && !sl.empty) acts.push(`<button type="button" class="sv-go" data-sv="load" data-id="${sl.id}">LOAD</button>`);
+      if ((!sl.empty || sl.corrupt) && !(save && sl.auto)) acts.push(`<button type="button" class="sv-del" data-sv="delete" data-id="${sl.id}">DELETE</button>`);
+      const emptyTxt = sl.corrupt ? 'This slot could not be read — delete it to reuse.'
+        : sl.auto ? 'Written automatically while you play.' : save ? 'Empty — save your run here.' : 'Nothing saved here yet.';
+      return `<div class="sv-slot${sl.auto ? ' is-auto' : ''}${sl.empty ? ' is-empty' : ''}${isLatest ? ' is-latest' : ''}" data-slot="${sl.id}">
+        <span class="sv-sw"></span>
+        <div class="sv-main">
+          <div class="sv-name">${name}${badges}<span class="sv-when">${sl.empty ? 'EMPTY SLOT' : esc(Saves.formatSavedAt(sl.savedAt))}</span></div>
+          ${sl.empty ? `<div class="sv-empty">${emptyTxt}</div>` : `<div class="sv-pills">${pills}</div>`}
+        </div>
+        <div class="sv-acts">${acts.join('')}</div>
+      </div>`;
+    });
+    document.getElementById('sv-list').innerHTML = rows.join('');
+    document.getElementById('sv-foot').innerHTML = save
+      ? '<b>3</b> manual slots · rename a slot before saving · <b>Enter</b> saves from the name box · <b>Esc</b> / pad <b>B</b> closes'
+      : '<b>AUTOSAVE</b> updates every 15s and on every build change · <b>Esc</b> / pad <b>B</b> closes';
+    this._navEl = null; // rows changed: re-seat focus on the next nav tick
+  }
+
+  requestSave(id) {
+    if (!Saves.MANUAL_SLOTS.includes(id)) return;
+    const label = document.querySelector(`#save-modal input[data-label="${id}"]`)?.value;
+    const existing = Saves.listSlots().find((x) => x.id === id);
+    if (existing && !existing.empty) {
+      this.confirm({
+        title: `OVERWRITE ${Saves.defaultLabel(id)}?`,
+        body: `Replace <b>${existing.label.replace(/[<>&]/g, '')}</b> (${Saves.formatSavedAt(existing.savedAt)}) with your current run?`,
+        yes: 'OVERWRITE',
+        onYes: () => this.saveToSlot(id, label),
+      });
+      return;
+    }
+    this.saveToSlot(id, label);
+  }
+
+  requestLoad(id) {
+    const go = () => this.loadFromSlot(id);
+    if (!this._live) { go(); return; }
+    this.confirm({
+      title: `LOAD ${Saves.defaultLabel(id)}?`,
+      body: 'Your current run will be replaced. Unsaved progress since your last save will be lost.',
+      yes: 'LOAD', onYes: go,
+    });
+  }
+
+  requestDelete(id) {
+    const sl = Saves.listSlots().find((x) => x.id === id);
+    if (!sl) return;
+    this.confirm({
+      title: `DELETE ${Saves.defaultLabel(id)}?`,
+      body: sl.corrupt ? 'This unreadable save will be removed.' : `<b>${sl.label.replace(/[<>&]/g, '')}</b> will be gone for good.`,
+      yes: 'DELETE', danger: true,
+      onYes: () => {
+        Saves.deleteSlot(id);
+        if (this._bg?.id === id) this._bg = null;
+        this._svFlash = `DELETED ${Saves.defaultLabel(id)}`;
+        this.renderSaveModal();
+        this.refreshTitle();
+        if (!Saves.hasAnySave() && this._svMode === 'load' && !this._live) this.closeSaveModal();
+      },
+    });
+  }
+
+  confirm({ title, body = '', yes = 'CONFIRM', no = 'CANCEL', danger = false, onYes }) {
+    const el = document.getElementById('confirm-modal');
+    document.getElementById('cf-title').textContent = title;
+    document.getElementById('cf-body').innerHTML = body;
+    el.querySelector('.cf-yes').textContent = yes;
+    el.querySelector('.cf-no').textContent = no;
+    document.getElementById('confirm-card').classList.toggle('danger', !!danger);
+    this._confirmCb = onYes;
+    this._confirmDanger = !!danger;
+    el.classList.remove('hidden');
+    document.activeElement?.blur?.();
+    this._navEl = null;
+    this.sfx.click?.();
+  }
+
+  closeConfirm(accept) {
+    const el = document.getElementById('confirm-modal');
+    if (!el || el.classList.contains('hidden')) return;
+    el.classList.add('hidden');
+    this._navEl = null;
+    const cb = this._confirmCb;
+    this._confirmCb = null;
+    if (accept) cb?.();
+  }
+
+  // ---------------- layered menu focus (pad + arrow keys) ----------------
+  _navLayer() {
+    const vis = (id) => { const el = document.getElementById(id); return el && !el.classList.contains('hidden') ? el : null; };
+    return vis('confirm-modal') || vis('save-modal') || vis('controls-modal') || vis('settings-modal') || (vis('title') && document.getElementById('title-actions')) || (this.paused && vis('menu')) || null;
+  }
+
+  _navButtons(layer) {
+    return [...layer.querySelectorAll('button')].filter((b) => !b.disabled && b.offsetParent !== null && !b.closest('.hidden'));
+  }
+
+  _syncNav() {
+    const layer = this._navLayer();
+    if (!layer) { this._navEl = null; return null; }
+    const btns = this._navButtons(layer);
+    if (layer !== this._navEl) {
+      this._navEl = layer;
+      let i = 0;
+      if (layer.id === 'confirm-modal') i = btns.findIndex((b) => b.classList.contains(this._confirmDanger ? 'cf-no' : 'cf-yes'));
+      else if (layer.id === 'save-modal') i = btns.findIndex((b) => b.classList.contains('sv-go'));
+      else if (layer.id === 'settings-modal') i = btns.findIndex((b) => b.classList.contains('st-row'));
+      this._navIdx = Math.max(0, i);
+    }
+    if (this._navIdx >= btns.length) this._navIdx = Math.max(0, btns.length - 1);
+    document.querySelectorAll('#title-actions .pad-focus, #menu .pad-focus, #save-modal .pad-focus, #controls-modal .pad-focus, #confirm-modal .pad-focus, #settings-modal .pad-focus')
+      .forEach((b) => b.classList.remove('pad-focus'));
+    btns[this._navIdx]?.classList.add('pad-focus');
+    btns[this._navIdx]?.scrollIntoView?.({ block: 'nearest' });
+    return btns;
+  }
+
+  _moveFocus(d) {
+    const btns = this._syncNav();
+    if (!btns?.length) return;
+    this._navIdx = (this._navIdx + d + btns.length) % btns.length;
+    this._syncNav();
+  }
+
+  _activateFocus() {
+    const btns = this._syncNav();
+    btns?.[this._navIdx]?.click();
+  }
+
+  /** Called by the HUD pad loop while the title, pause menu or a modal is up. */
+  menuPad(ui) {
+    if (!this._navLayer()) return;
+    const btns = this._syncNav();
+    if (this._navEl?.id === 'settings-modal') {
+      // settings: up/down walk rows, left/right change the focused value, LB/RB switch tabs
+      if (ui.edge(4) || ui.edge(5)) { this.settingsUi.nextTab(ui.edge(4) ? -1 : 1); return; }
+      if (ui.dx && btns?.[this._navIdx]?.classList.contains('st-row')) { this.settingsUi.adjustFocused(ui.dx); return; }
+    }
+    const d = ui.dy || ui.dx;
+    if (d) this._moveFocus(d);
+    if (ui.edge(0)) this._activateFocus();
+    else if (ui.edge(1)) this.backOut();
   }
 
   resize() {
     const w = window.innerWidth, h = window.innerHeight;
-    this.renderer.setSize(w, h);
-    this.composer.setSize(w, h);
+    if (this.quality) this.quality.applyResolution();
+    else { this.renderer.setSize(w, h); this.composer.setSize(w, h); }
     this.camera.aspect = w / h;
     this.camera.updateProjectionMatrix();
   }
 
-  // ---------------- persistence ----------------
-  saveSoon() { this.saveAt = this.time + 1.0; }
-
-  save() {
-    try {
-      const data = {
-        v: 2,
-        world: this.world.serialize(),
-        progression: this.progression?.serialize?.(),
-        shop: this.shop?.serialize?.(),
-        bounties: this.bounties?.serialize?.(),
-        tutorial: this.tutorial?.serialize?.(),
-        ghosts: this.ghosts.map((g) => g.serialize()),
-        stats: this.stats.serialize(),
-        score: this.skater.score,
-        player: { x: this.skater.pos.x, z: this.skater.pos.z, heading: this.skater.heading },
-      };
-      localStorage.setItem(SAVE_KEY, JSON.stringify(data));
-    } catch (err) {
-      console.warn('save failed', err);
-    }
+  // ---------------- session lifecycle: new / save / load ----------------
+  /** Drop every piece of per-run state (ghosts, recording, modals, combo, stats, bag, score). */
+  _teardownSession() {
+    if (this.broadcast?.active) this.broadcast.skip();
+    this._bcQueue = [];
+    this._bcAt = 0;
+    this.seenBroadcasts = new Set();
+    if (this.recorder.active) this.recorder.cancel();
+    this.ring.visible = false;
+    if (this._pendingRetake) { this._pendingRetake = null; this.hud.retakeModal?.(null); }
+    this._recLbT0 = 0; this._recLbFill = 0;
+    if (this.mode !== 'skate') this.setMode('skate');
+    this.hud.toggleGhostMgr?.(false);
+    if (this.hud.shopOpen) this.hud.toggleShop(false);
+    if (this.hud.bookOpen) this.hud.toggleBook(false);
+    this.skater.endCombo(true);
+    for (const g of this.ghosts) g.dispose();
+    this.ghosts = [];
+    Ghosts.resetGhostSeq?.();
+    Ghosts.showGhostConflicts?.(this.scene, null);
+    this.stats.reset();
+    this.actor.bag.length = 0;
+    this.actor.masterwork = {};
+    this.actor.resetTally();
+    this.skater.score = 0;
+    const sp = this.skater.special;
+    if (sp) { sp.value = 0; sp.ready = false; sp.remaining = 0; }
+    this.guideState = createGuideState();
+    this._guideT = 0;
+    this.validateTimer = -1;
+    this.saveAt = 0;
+    this.autosaveT = 0;
   }
 
-  load() {
+  /**
+   * Swap in a run's progression / shop / bounties / tutorial and (re)bind them to the game + HUD.
+   * Each call receives fresh instances and attachProgression is idempotent per instance, so no
+   * listener is ever registered twice (stats → tutorial forwarding is hooked once for the Game).
+   */
+  _installSystems(progression, shop, bounties, tutorial) {
+    this.progression = progression;
+    this.shop = shop;
+    this.bounties = bounties;
+    this.tutorial = tutorial;
+    attachProgression(this, progression);
+    attachShop(this, shop);
+    attachTutorial(this, tutorial); // HUD ticks it and polls the pad on its own loop
+    this.build.refreshPalette?.();
+    this.hud.ghostMgrDirty?.();
+    this.hud.renderCoach?.(this);
+  }
+
+  _freshRun() {
+    this._teardownSession();
+    this.seed();
+    this._installSystems(new Progression(), new Shop(), new BountyBoard(), new Tutorial());
+    this.camYaw = this.skater.heading;
+    this._camInit = false;
+  }
+
+  /** Title backdrop on boot: the latest save if it reads cleanly, else a fresh starter yard. */
+  bootPreviewYard() {
+    const latest = Saves.latestSlot();
+    const rec = latest ? Saves.readSlot(latest.id) : null;
+    if (rec) {
+      try {
+        this._teardownSession();
+        this._applySnapshot(rec.snapshot);
+        this._bg = { id: latest.id, savedAt: rec.meta.savedAt };
+        this.saveAt = 0;
+        return;
+      } catch (err) {
+        console.warn('[GW saves] preview load failed — showing a fresh yard', err);
+      }
+    }
+    this._freshRun();
+    this._bg = null;
+    this.saveAt = 0;
+  }
+
+  /** Close every menu layer and put the player on the board. */
+  _enterGameplay() {
+    this.closeModals();
+    if (this.paused) this.toggleMenu(false);
+    if (!this.started) this.start();
+    else { this.clock.getDelta(); this._camInit = false; }
+    this.camYaw = this.skater.heading;
+  }
+
+  /** NEW GAME: wipe the run in place, re-seed the starter yard and drop in at tutorial step 0. */
+  newGame({ skipIntro = false } = {}) {
+    this._freshRun();
+    this._enterGameplay();
+    // fresh run replaces the autosave; manual slots are untouched
+    const ok = this.saveToSlot(Saves.AUTO_SLOT, undefined, { silent: true });
+    if (!ok) Saves.deleteSlot(Saves.AUTO_SLOT);
+    this.hud.toast('NEW GAME — welcome to the yard', 'info');
+    this.sfx.goal?.();
+    // GRIND FM intro (skipped for automation URLs / newGame({ skipIntro: true }))
+    this.onNewGameStarted?.({ skipIntro });
+    if (this.seenBroadcasts.has('intro')) this.saveToSlot(Saves.AUTO_SLOT, undefined, { silent: true });
+  }
+
+  /** Everything needed to rebuild the run exactly (v3). */
+  snapshot() {
+    const mw = {};
+    for (const [k, n] of Object.entries(this.actor.masterwork || {})) if (n > 0) mw[k] = n;
+    return {
+      v: Saves.SAVE_VERSION,
+      world: this.world.serialize(),
+      progression: this.progression?.serialize?.(),
+      shop: this.shop?.serialize?.(),
+      bounties: this.bounties?.serialize?.(),
+      tutorial: this.tutorial?.serialize?.(),
+      seenBroadcasts: [...this.seenBroadcasts],
+      ghosts: this.ghosts.map((g) => g.serialize()),
+      stats: this.stats.serialize(),
+      score: this.skater.score,
+      player: {
+        x: this.skater.pos.x, z: this.skater.pos.z, heading: this.skater.heading,
+        bag: this.actor.bag.slice(), masterwork: mw,
+      },
+    };
+  }
+
+  /**
+   * Write the current run to a slot. Manual slots take an optional custom label; the autosave is
+   * only ever written here with id 'auto'. Returns true on success.
+   */
+  saveToSlot(id, label, { silent = false } = {}) {
+    if (!Saves.isSlotId(id)) return false;
+    let res;
     try {
-      const raw = localStorage.getItem(SAVE_KEY);
-      if (!raw) return false;
-      const d = JSON.parse(raw);
-      // progression first: zones it has rewarded must be open before saved pieces are placed in them
-      this.progression?.load?.(d.progression);
-      const world = d.world ?? {};
-      const zones = [...(world.zones ?? [])];
-      for (const id of this.progression?.unlockedZones ?? []) zones.push({ id, unlocked: true });
-      this.world.load({ ...world, zones });
-      for (const gd of d.ghosts ?? []) {
-        const g = new Ghost(this.scene, { frames: f32FromB64(gd.frames), events: gd.events, duration: gd.duration }, { id: gd.id, name: gd.name, color: gd.color, offset: gd.offset, enabled: gd.enabled, bag: gd.bag, cloneOf: gd.cloneOf });
-        g.validate(this.world);
-        this.ghosts.push(g);
-      }
-      if (d.stats) this.stats.load(d.stats);
-      this.progression.ensureBaselines?.(this.stats); // backfill per-tier baselines missing from older saves
-      this.shop = new Shop().load(d.shop);
-      this.bounties = new BountyBoard().load(d.bounties);
-      this.tutorial = new Tutorial().load(d.tutorial);
-      this.skater.score = d.score || 0;
-      const sp = this.world.cellCenter(MAP.spawn.i, MAP.spawn.j);
-      this.skater.spawn(sp.x, sp.z, MAP.spawn.heading);
-      const ph = d.player ? this.world.heightAt(d.player.x, d.player.z) : 99;
-      if (d.player && ph < 50 && !this.world.isWaterAt?.(d.player.x, d.player.z)) {
-        this.skater.pos.set(d.player.x, ph, d.player.z);
-        this.skater.heading = this.skater.bodyYaw = d.player.heading;
-      }
-      this.camYaw = this.skater.heading;
-      return true;
+      res = Saves.writeSlot(id, this.snapshot(), { label, zonesTotal: this.world.zones?.length });
     } catch (err) {
-      console.warn('load failed, starting fresh', err);
+      console.warn('[GW saves] snapshot failed', err);
+      res = { ok: false, reason: 'snapshot' };
+    }
+    if (!res.ok) {
+      if (!silent) {
+        const msg = res.reason === 'quota' ? 'SAVE FAILED — browser storage is full' : 'SAVE FAILED';
+        this.hud.toast(msg, 'warn');
+        this._svFlash = msg;
+        this.renderSaveModal();
+      }
       return false;
     }
+    this._bg = { id, savedAt: res.meta.savedAt };
+    if (!silent) {
+      const custom = res.meta.label !== Saves.defaultLabel(id) ? ` · ${res.meta.label}` : '';
+      this.hud.toast(`SAVED TO ${Saves.defaultLabel(id)}${custom}`);
+      this.sfx.chime?.(3);
+      this._svFlash = `✓ SAVED TO ${Saves.defaultLabel(id)}`;
+      this.renderSaveModal();
+    }
+    return true;
+  }
+
+  /** Periodic / world-change autosave: only the 'auto' slot, only during live unpaused play. */
+  save() {
+    if (!this.started || this.paused) return false;
+    return this.saveToSlot(Saves.AUTO_SLOT, undefined, { silent: true });
+  }
+
+  saveSoon() { this.saveAt = this.time + 1.0; }
+
+  loadFromSlot(id) {
+    const rec = Saves.readSlot(id);
+    if (!rec) {
+      this.hud.toast(`${Saves.defaultLabel(id)} is empty or unreadable`, 'warn');
+      this.renderSaveModal();
+      return false;
+    }
+    this._teardownSession();
+    let ok = true;
+    try {
+      this._applySnapshot(rec.snapshot);
+    } catch (err) {
+      console.error('[GW saves] load failed — starting a fresh yard', err);
+      ok = false;
+      this._freshRun();
+    }
+    this._bg = ok ? { id, savedAt: rec.meta.savedAt } : null;
+    this._enterGameplay();
+    this.saveAt = 0;
+    this.autosaveT = 0;
+    if (ok) {
+      this.hud.toast(`LOADED ${Saves.defaultLabel(id)}${rec.meta.label !== Saves.defaultLabel(id) ? ' · ' + rec.meta.label : ''}`); this.sfx.chime?.(2);
+      if (this.world.loadDropped?.length) this.hud.toast(`${this.world.loadDropped.length} piece(s) no longer fit after an update and were removed`, 'warn');
+    } else this.hud.toast(`${Saves.defaultLabel(id)} could not be loaded — fresh yard instead`, 'warn');
+    return ok;
+  }
+
+  /**
+   * Rebuild a run from a v3 snapshot onto a torn-down session, in dependency order:
+   * progression → unlocked zones → world → ghosts → stats → shop → bounties → tutorial → player.
+   */
+  _applySnapshot(d) {
+    if (!d || typeof d !== 'object') throw new Error('empty snapshot');
+    // progression first: zones it has rewarded must be open before saved pieces are placed in them
+    const progression = new Progression().load(d.progression);
+    const world = d.world ?? {};
+    const zones = [...(world.zones ?? [])];
+    for (const id of progression.unlockedZones) zones.push({ id, unlocked: true });
+    this.world.load({ ...world, zones });
+    for (const gd of d.ghosts ?? []) {
+      const g = new Ghost(this.scene, { frames: f32FromB64(gd.frames), events: gd.events, duration: gd.duration }, { id: gd.id, name: gd.name, color: gd.color, offset: gd.offset, enabled: gd.enabled, bag: gd.bag, cloneOf: gd.cloneOf });
+      g.validate(this.world);
+      this.ghosts.push(g);
+    }
+    if (d.stats) this.stats.load(d.stats);
+    progression.ensureBaselines?.(this.stats); // backfill per-tier baselines missing from older saves
+    this._installSystems(progression, new Shop().load(d.shop), new BountyBoard().load(d.bounties), new Tutorial().load(d.tutorial));
+    this.skater.score = Number(d.score) || 0;
+    this.seenBroadcasts = new Set((Array.isArray(d.seenBroadcasts) ? d.seenBroadcasts : []).filter((x) => typeof x === 'string'));
+    const sp = this.world.cellCenter(MAP.spawn.i, MAP.spawn.j);
+    this.skater.spawn(sp.x, sp.z, MAP.spawn.heading);
+    const pl = d.player;
+    const ph = pl && Number.isFinite(pl.x) && Number.isFinite(pl.z) ? this.world.heightAt(pl.x, pl.z) : 99;
+    if (pl && ph < 50 && !this.world.isWaterAt?.(pl.x, pl.z)) {
+      this.skater.pos.set(pl.x, ph, pl.z);
+      if (Number.isFinite(pl.heading)) this.skater.heading = this.skater.bodyYaw = pl.heading;
+    }
+    // bag + Masterwork ✦ counts (shop.apply above has already restored the Bigger Bag cap)
+    const bag = Array.isArray(pl?.bag) ? pl.bag.filter((x) => typeof x === 'string') : [];
+    this.actor.bag.push(...bag);
+    for (const [k, n] of Object.entries(pl?.masterwork ?? {})) {
+      const held = bag.filter((x) => x === k).length;
+      const v = Math.min(held, Math.floor(Number(n) || 0));
+      if (v > 0) this.actor.masterwork[k] = v;
+    }
+    this.camYaw = this.skater.heading;
+    this._camInit = false;
+    this.hud.ghostMgrDirty?.();
+    this.refreshGhostConflicts();
   }
 }
 

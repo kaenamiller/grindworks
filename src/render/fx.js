@@ -69,6 +69,7 @@ export class FX {
     this.scene = scene;
     this.pops = [];
     this.ghostPopsEnabled = true;
+    this.density = 1; // spark density (graphics Effects setting)
     // spark particles
     this.sparkN = 400;
     const geo = new THREE.BufferGeometry();
@@ -98,6 +99,8 @@ export class FX {
   }
 
   sparks(x, y, z, color = 0xffd624, n = 4, speed = 3) {
+    // graphics Effects setting: thin the burst, keeping at least an occasional spark
+    if (this.density < 1) { n *= this.density; n = Math.floor(n) + (Math.random() < n % 1 ? 1 : 0); if (!n) return; }
     const c = new THREE.Color(color);
     for (let k = 0; k < n; k++) {
       const i = this.sparkIdx++ % this.sparkN;

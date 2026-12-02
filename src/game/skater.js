@@ -10,6 +10,8 @@ const WALL = { probes: 16, radius: 0.75, height: 1, minSpeed: 6, rideMinSpeed: 3
   maxAngle: 65 * Math.PI / 180, plantAngle: 55 * Math.PI / 180, plantRadius: 1,
   gravity: 0.35, kick: 2.4, duration: 1.3, drag: 0.8, gap: 0.32, liftEvery: 0.3,
   walliePop: 1.05, plantPop: 1.08, plantFreeze: 0.12, cooldown: 0.25, turnRate: 12 };
+const PIT_CLEAR = 0.14;   // feet at/below this over an ore pit's deck height = in the hole (bail + reset)
+const PIT_SAFE_GAP = 1.2; // lastSafe is never recorded within this of an ore pit's lip
 const GRIND = { junctionAngle: 25 * Math.PI / 180, maxTurnAngle: 85 * Math.PI / 180, drag: 0.5, endPop: 3.2, maxTransitions: 4096, rebuildSnap: 0.35 };
 const LIP = { duration: 1.5, minSpeed: 3, snapBelow: 0.8, tick: 0.3, dropSpeed: 0.65 };
 const TRANSFER = { airTime: 0.6, points: 180 };
@@ -18,6 +20,10 @@ const COYOTE_TIME = 0.16;
 const JUMP_BUFFER_TIME = 0.16;
 const LANDING = { step: 0.04, horizon: 2, refinements: 5, sideHeight: 0.55 };
 const RAIL_ASSIST = { probes: [0.1, 0.2], minSpeed: 2.5, minAlignment: 0.5, gain: 3, maxLateralSpeed: 4.5 };
+// Cruise auto-grind. Grind is always "held" in the air, so the catch itself has to be picky:
+// loose on the way down, tight on the way up (only a rail right overhead), no lip stalls or coping catches while
+// launching, and the rail you just hopped off (steering) or rolled off the end of stays off-limits for `relatch` s.
+const CRUISE_GRIND = { falling: 1.0, rising: 0.4, risingAbove: 0.15, relatch: 1.0, hopTurn: 0.45, sideHop: 0.3 };
 const SPECIAL = { points: 3600, drain: 0.025, duration: 12, doubleTap: 0.32, inputWindow: 0.45 };
 const SPECIALS = {
   flip: ['Kickflip Underflip', 'Hardflip Late Flip', 'Casper Flip'],
@@ -29,9 +35,11 @@ const BOOST = { topSpeed: 1.25, accel: 14, linger: 1.4, ease: 0.6, cooldown: 0.6
 const SPUR = { grindSpeed: 1.35 };
 const QUENCH = { duration: 10, minCarve: 0.1 };
 const GAP = { points: 320, mult: 2, energy: 2 };
-const LANDMARKS = ['starterSpot', 'ladle', 'coolingPond', 'crusherRow', 'theSpur'];
+/** Skyline Spine Transfer landmark bonus (CRED is paid by Stats#noteSkylineSpine via the onSkylineSpine hook). */
+const SKYLINE = { points: 750, mult: 2, special: 0.3, cooldown: 4, clear: 0.25 };
+const LANDMARKS = ['starterSpot', 'ladle', 'coolingPond', 'crusherRow', 'theSpur', 'skylineSpine'];
 const ZINE = { specialDuration: 1.5, comboGrace: 1.5 };
-const RAMPS = new Set(['bank', 'funbox', 'kicker', 'quarter', 'spine', 'manualPad', 'ladle', 'coolingPond']);
+const RAMPS = new Set(['bank', 'funbox', 'kicker', 'quarter', 'spine', 'manualPad', 'ladle', 'coolingPond', 'skylineSpine']);
 const samePiece = (a, b) => !!a && !!b && (a === b || (a.id != null && a.id === b.id));
 
 const FLIPS = { n: 'Kickflip', u: 'Impossible', d: 'Pop Shove-It', l: 'Heelflip', r: 'Varial Kickflip' };
@@ -67,6 +75,8 @@ export class Skater {
     this.launchPiece = null;
     this.launchSlope = 0;
     this.transferAwarded = false;
+    this.skyline = null;          // { piece, side, done } while airborne off the Skyline Spine
+    this.skylineCd = -Infinity;   // repeat cooldown (s, skater clock)
     this.manual = false;
     this.manualT = 0;
     this.manualQueued = null; // manual pressed in the air: land into it
@@ -75,11 +85,17 @@ export class Skater {
     this.walkLift = 0;
     this.sketchyT = 0;
     this.balance = new Balance();
+    this.assist = false;      // Cruise controls: self-balancing grinds / manuals, auto specials, auto revert
     this.pushing = false;
     this.airTime = 0;
     this.liftT = 0;
     this.spinAccum = 0;
     this.spinAwarded = 0;
+    // Trick-gated resource latches (see trickState()): generous per-jump flags so extraction feels fair.
+    this.comboKinds = new Set(); // 'grind' | 'manual' | 'flip' | 'grab' | 'lip' | 'wall' in the current combo
+    this.airFlipped = false;     // a flip started, or |spin| >= ~145°, during this air (until landing)
+    this.airGrabbed = false;     // holding a grab, or released one < 0.35 s ago, during this air
+    this.grabReleaseT = 0;
     this.vert = null;
     this.wall = null;
     this.plant = null;
@@ -138,6 +154,7 @@ export class Skater {
     this.grind = this.flip = this.grab = null;
     this.vert = null;
     this.launchPiece = null;
+    this.skyline = null;
     this.plant = this.revert = null;
     this.plantUsed = false;
     this.airHeading = null;
@@ -163,7 +180,7 @@ export class Skater {
 
   /** Ramp pieces, or bare terrain banks / rollers / bowls / berms (pump + crest launch surfaces). */
   onRamp(piece, x, z) {
-    if (RAMPS.has(piece?.type)) return true;
+    if (RAMPS.has(piece?.type) || piece?.def?.ramp) return true; // def.ramp: skateable transitions inside factory halls
     return (!piece || piece.type === 'rail') && !!this.world.isRampAt?.(x, z);
   }
 
@@ -172,7 +189,12 @@ export class Skater {
     return !piece && !!this.world.isSlopeAt?.(this.pos.x, this.pos.z);
   }
 
-  /** Remember the last calm spot on solid ground; skating off a quay splashes you back there. */
+  /**
+   * Remember the last calm spot on solid ground; skating off a quay splashes you back there, and rolling / walking /
+   * landing in an ore excavation (world.isOrePitAt) bails you back out the same way. Grinding (the steel rim, or a
+   * player rail laid over the seam) and flying over the opening are always safe. Ghosts replay recorded frames and
+   * never run this.
+   */
   trackSafeGround(dt) {
     const w = this.world, p = this.pos;
     if (!w.isWaterAt) return;
@@ -180,13 +202,22 @@ export class Skater {
       if (this.mode !== 'grind' && p.y < (w.waterY ?? -1.1) + 0.1) this.splash();
       return;
     }
+    const pit = w.isOrePitAt?.(p.x, p.z);
+    if (pit) {
+      if (this.mode !== 'grind' && p.y <= pit.y + PIT_CLEAR) this.pitFall(pit);
+      return;
+    }
     this.safeT = (this.safeT ?? 0) - dt;
     if (this.mode !== 'ground' || this.safeT > 0 || this.manual) return;
     const h = w.heightAt(p.x, p.z);
     if (h > 50 || Math.abs(h - p.y) > 0.08 || w.isRampAt?.(p.x, p.z) || w.isSlopeAt?.(p.x, p.z) || w.pieceAt?.(p.x, p.z)) return;
+    if (w.isOrePitAt?.(p.x, p.z, PIT_SAFE_GAP)) return; // never respawn on the lip of an excavation
     let heading = this.heading;
-    const ahead = (d) => w.isWaterAt(p.x + Math.sin(heading) * d, p.z + Math.cos(heading) * d);
-    if (ahead(4) || ahead(8)) heading += Math.PI;
+    const ahead = (d) => {
+      const x = p.x + Math.sin(heading) * d, z = p.z + Math.cos(heading) * d;
+      return w.isWaterAt(x, z) || !!w.isOrePitAt?.(x, z);
+    };
+    if (ahead(2) || ahead(4) || ahead(8)) heading += Math.PI;
     this.lastSafe = { x: p.x, z: p.z, heading };
     this.safeT = 0.5;
   }
@@ -196,6 +227,19 @@ export class Skater {
     this.hooks.onSplash?.(this.pos.x, this.pos.z);
     this.hooks.onBump?.();
     this.retryAt(s.x, s.z, s.heading);
+    this.safeT = 0.5;
+  }
+
+  /** Fell into an ore excavation: bail feedback, combo lost, back on the last safe spot facing away from the pit. */
+  pitFall(pit) {
+    const w = this.world, s = this.lastSafe ?? this.spawnPoint;
+    let heading = s.heading;
+    const facesPit = (hd) => [1, 2, 4, 6, 8, 10].some(d => w.isOrePitAt?.(s.x + Math.sin(hd) * d, s.z + Math.cos(hd) * d));
+    if (facesPit(heading)) heading += Math.PI;
+    if (facesPit(heading) && pit) heading = Math.atan2(s.x - pit.cx, s.z - pit.cz); // straight away from the pit
+    this.hooks.onBump?.();
+    this.retryAt(s.x, s.z, heading);
+    this.hooks.onOrePit?.(this.pos.x, this.pos.y, this.pos.z);
     this.safeT = 0.5;
   }
 
@@ -248,6 +292,7 @@ export class Skater {
       heading: this.heading, bodyYaw: this.bodyYaw, yawOffset: this.yawOffset,
       speed: this.speed, vy: this.vy, mode: this.mode, fakie: this.fakie, manual: this.manual, boardYaw: this.boardYaw,
       combo: { ...this.combo, names: [...this.combo.names] },
+      comboKinds: [...this.comboKinds],
       revertLinkRemaining: this.revertLinkUntil === null ? null : Math.max(0, this.revertLinkUntil - this.t),
       tally: { ...this.actor.tally },
       mult: this.actor.mult,
@@ -262,6 +307,7 @@ export class Skater {
     this.revertLinkUntil = st.revertLinkRemaining == null ? null : this.t + st.revertLinkRemaining;
     this.bailT = 0;
     this.flip = this.grab = this.grind = this.plant = this.revert = this.vert = null;
+    this.airFlipped = this.airGrabbed = false; this.grabReleaseT = 0;
     this.charging = false; this.charge = 0; this.release = null;
     this.manualQueued = null; this.revertPressedAt = this.vertLandedAt = -Infinity; this.manualT = 0;
     this.walking = false; this.hop = null; this.walkLift = 0;
@@ -275,7 +321,7 @@ export class Skater {
     // A grind can't be resumed without its edge; drop into the air so rail assist can re-catch it.
     this.mode = st.mode === 'bail' ? 'ground' : st.mode === 'grind' ? 'air' : st.mode;
     if (this.mode === 'air') {
-      this.launchPiece = null; this.transferAwarded = true;
+      this.launchPiece = null; this.transferAwarded = true; this.skyline = null;
       this.airTime = this.liftT = this.spinAccum = this.spinAwarded = 0;
       this.plantUsed = false;
       if (st.mode === 'grind') this.vy = 0;
@@ -285,6 +331,7 @@ export class Skater {
     this.manual = !!st.manual && this.mode === 'ground';
     if (this.manual) this.startBalance();
     Object.assign(this.combo, st.combo, { names: [...(st.combo?.names ?? [])] });
+    this.comboKinds = new Set(this.combo.active ? st.comboKinds ?? [] : []);
     Object.assign(this.actor.tally, st.tally);
     this.actor.onTallyChanged?.();
     this.actor.mult = st.mult;
@@ -328,8 +375,58 @@ export class Skater {
     this.hooks.onCrewSync?.('highfive');
   }
 
+  // ---------------- Skyline Spine Transfer ----------------
+  /** Local spine frame for `piece`: { u, v, y } of the skater + the def's skyline geometry. */
+  skylineLocal(piece, x = this.pos.x, z = this.pos.z, y = this.pos.y) {
+    const { u, v } = this.world.toLocal(piece, x, z);
+    return { u, v, y: y - (piece.y0 ?? 0), g: piece.def.skyline };
+  }
+  /** On take-off from the Skyline Spine: remember which side of the crest the air started on. */
+  skylineLaunch(source) {
+    if (source?.type !== 'skylineSpine' || !source.def?.skyline || this.t < this.skylineCd) return null;
+    const { u, v, g } = this.skylineLocal(source);
+    if (u < -0.5 || u > g.width + 0.5) return null;
+    let side = Math.sign(v - g.crestV);
+    if (Math.abs(v - g.crestV) < 0.3) {
+      // popped right at the crest: the side we came from is opposite the direction of travel
+      const { x: dx, z: dz } = this.dir();
+      const ahead = this.skylineLocal(source, this.pos.x + dx * 0.2, this.pos.z + dz * 0.2).v;
+      side = -Math.sign(ahead - v) || side;
+    }
+    return side ? { piece: source, side, done: false } : null;
+  }
+  /** Mid-air: flying through the transfer ring over the crest pays out immediately. */
+  updateSkylineAir() {
+    const sk = this.skyline;
+    if (!sk || sk.done || this.mode !== 'air') return;
+    const { u, v, y, g } = this.skylineLocal(sk.piece);
+    if (Math.sign(v - g.crestV) !== -sk.side) return;
+    const r = g.ring, body = y + 0.9;
+    if (Math.abs(v - g.crestV) < 0.6 && Math.hypot(u - r.u, body - r.y) <= r.r + 0.25) this.awardSkyline('ring');
+  }
+  /** Landing: a clean landing on the far side of the crest is a Skyline Spine Transfer. */
+  checkSkylineLanding() {
+    const sk = this.skyline;
+    this.skyline = null;
+    if (!sk || sk.done) return;
+    const { u, v, g } = this.skylineLocal(sk.piece);
+    if (u < -1 || u > g.width + 1) return;
+    if (Math.sign(v - g.crestV) === -sk.side && Math.abs(v - g.crestV) >= SKYLINE.clear) { this.skyline = sk; this.awardSkyline('land'); this.skyline = null; }
+  }
+  awardSkyline(how) {
+    const sk = this.skyline;
+    if (!sk || sk.done) return;
+    sk.done = true;
+    this.skylineCd = this.t + SKYLINE.cooldown;
+    this.addTrick('Skyline Spine Transfer', SKYLINE.points, SKYLINE.mult);
+    this.gain('lift', 2);
+    this.chargeSpecial(SKYLINE.special);
+    this.hooks.onSkylineSpine?.(how, sk.piece);
+  }
+
   /** Per-frame landmark + booster effects, run after the mode update. */
   updatePieceEffects(dt) {
+    this.updateSkylineAir();
     const piece = this.mode === 'grind' ? this.grind?.piece : this.world.pieceAt?.(this.pos.x, this.pos.z);
     const type = piece?.type;
     if (type === 'coolingPond' && (this.mode === 'grind' || (this.mode === 'ground' && this.isCarving > QUENCH.minCarve))) {
@@ -374,6 +471,19 @@ export class Skater {
       s.value = Math.min(1, s.remaining / duration);
       if (!s.remaining) { s.ready = false; this.specialInput.until = -Infinity; }
     } else s.value = Math.max(0, s.value - dt * SPECIAL.drain);
+    // Touch: the bolt arms a special, and the trick-button swipe picks its variant.
+    const gesture = input.takeSpecialGesture?.();
+    if (gesture && s.ready) {
+      this.specialInput = { dir: gesture, until: this.t + SPECIAL.inputWindow };
+      this.specialTap.t = -Infinity;
+      this.lastInputDir = gesture;
+      return;
+    }
+    // Cruise: a lit meter turns the next trick into a special without any input.
+    if (this.assist) {
+      if (s.ready && this.specialInput.until < this.t) this.specialInput = { dir: 'udl'[Math.floor(Math.random() * 3)], until: this.t + SPECIAL.inputWindow };
+      return;
+    }
     const dir = input.dirName(), action = { u: 'up', d: 'down', l: 'left', r: 'right' }[dir];
     if (dir !== 'n' && (dir !== this.lastInputDir || input.pressed(action))) {
       if (s.ready && this.specialTap.dir === dir && this.t - this.specialTap.t <= SPECIAL.doubleTap) {
@@ -392,6 +502,8 @@ export class Skater {
     const name = SPECIALS[kind][variant];
     this.specialInput.until = -Infinity;
     this.addTrick(name, kind === 'flip' ? 1200 : kind === 'grab' ? 900 : 1000);
+    this.noteKind(kind);
+    if (kind === 'flip') this.airFlipped = true;
     this.setSpecialState(true);
     this.hooks.onSpecial?.(name);
     return { name, special: variant };
@@ -410,6 +522,8 @@ export class Skater {
       kind: FLIP_KIND[direction], t: 0, dur, landT, shove: !special && (direction === 'd' || direction === 'r'),
     };
     if (!special) this.addTrick(this.flip.name + (out ? ' Out' : ''), out ? 120 : 100);
+    this.noteKind('flip');
+    this.airFlipped = true;
     this.gain('spin', 1);
     this.hooks.onFlip?.();
   }
@@ -417,7 +531,7 @@ export class Skater {
   // ---------------- combo / energy ----------------
   addTrick(name, pts, multInc = 1) {
     const c = this.combo;
-    if (!c.active) { c.active = true; c.points = 0; c.mult = 0; c.names = []; c.balanceT = 0; c.special = false; c.specialCredited = 0; }
+    if (!c.active) { c.active = true; c.points = 0; c.mult = 0; c.names = []; c.balanceT = 0; c.special = false; c.specialCredited = 0; this.comboKinds.clear(); }
     const reps = c.names.filter((n) => n === name).length;
     c.names.push(name);
     c.points += Math.round(pts / (1 + reps * 0.6));
@@ -426,9 +540,29 @@ export class Skater {
     this.syncMult();
     this.hooks.onTrick?.(name);
   }
+  /** Record a trick category in the current combo (see trickState().comboKinds). */
+  noteKind(kind) { if (kind) this.comboKinds.add(kind); }
+
+  /**
+   * Unified trick state shared with Ghosts and consumed by Actor#interact (resource extraction,
+   * Phase 3 finales). Plain data, safe to keep between frames.
+   */
+  trickState() {
+    return {
+      grinding: this.mode === 'grind',
+      manual: this.mode === 'ground' && !!this.manual,
+      flipping: !!this.flip || this.airFlipped,
+      grabbing: !!this.grab || this.airGrabbed,
+      airborne: this.mode === 'air',
+      spinDeg: Math.round(Math.abs(this.spinAccum) * 180 / Math.PI),
+      comboMult: this.combo.active ? Math.max(1, this.combo.mult) : 1,
+      comboPoints: this.combo.active ? this.combo.points : 0,
+      comboKinds: this.comboKinds.size,
+    };
+  }
   addPoints(p) { if (this.combo.active) this.combo.points += p; }
   gain(f, amt = 1) {
-    if (!this.combo.active) { const c = this.combo; c.active = true; c.points = 0; c.mult = 0; c.names = []; c.grace = 0; c.balanceT = 0; c.special = false; c.specialCredited = 0; }
+    if (!this.combo.active) { const c = this.combo; c.active = true; c.points = 0; c.mult = 0; c.names = []; c.grace = 0; c.balanceT = 0; c.special = false; c.specialCredited = 0; this.comboKinds.clear(); }
     amt *= this.combo.special ? 2 : 1;
     if ((f === 'spin' || f === 'lift') && this.ladleActive()) amt *= 2;
     this.actor.tally[f] += amt;
@@ -452,6 +586,7 @@ export class Skater {
     this.manualQueued = null;
     this.startBalance();
     this.addTrick(name, 60);
+    this.noteKind('manual');
   }
 
   endManual() {
@@ -499,6 +634,7 @@ export class Skater {
     if (!failed && c.active) this.hooks.onComboBank?.();
     const wasSpecial = c.special;
     c.active = false; c.points = 0; c.mult = 0; c.names = []; c.balanceT = 0; c.special = false; c.specialCredited = 0;
+    this.comboKinds.clear();
     if (wasSpecial || this.actor.special) { this.actor.special = false; this.hooks.onSpecialState?.(false); }
     this.actor.resetTally();
     this.syncMult();
@@ -544,7 +680,7 @@ export class Skater {
         this.charge = Math.min(PHYS.chargeTime, this.charge + dt);
       } else if (this.charging || olliePressed) {
         this.charging = false;
-        this.release = { c: this.charge / PHYS.chargeTime, t: PHYS.lipWindow };
+        this.release = { c: Math.max(this.assist ? 0.6 : 0, this.charge / PHYS.chargeTime), t: PHYS.lipWindow };
         this.charge = 0;
       }
     } else if (this.coyoteT <= 0) {
@@ -568,6 +704,7 @@ export class Skater {
     else if (this.mode === 'air') this.updateAir(dt, input, olliePressed, ollieReleased);
     else if (this.mode === 'grind') this.updateGrind(dt, input);
     else if (this.mode === 'bail') this.updateBail(dt);
+    if (this.mode !== 'air') { this.airFlipped = this.airGrabbed = false; this.grabReleaseT = 0; }
     this.updatePieceEffects(dt);
 
     if (this.mode === 'ground' || this.mode === 'grind') this.creditSpecial();
@@ -730,7 +867,7 @@ export class Skater {
         this.manualT += dt;
         const pressure = source?.type === 'starterSpot' ? 2 : 1; // Dock Manual
         while (this.manualT >= 0.4) { this.manualT -= 0.4; this.gain('pressure', pressure); this.addPoints(25); }
-        if (this.balance.update(dt, input.stick().y, this.balanceMod())) { this.doBail(); return; }
+        if (this.balance.update(dt, input.stick().y, this.balanceMod(), this.assist)) { this.doBail(); return; }
       }
     }
 
@@ -741,6 +878,8 @@ export class Skater {
     if (this.release) {
       const onRamp = sl.slopeBack > 0.25 && this.speed > 3;
       if (!onRamp || this.release.t <= 0) {
+        // an ollie up a Dispatch backstop face pops as a vert air (never out over the water behind it)
+        if (onRamp && this.backstopFace()) { this.launch(sl); return; }
         const c = this.release.c;
         this.popOllie(c, sl);
         return;
@@ -794,6 +933,14 @@ export class Skater {
     this.boardYaw *= Math.max(0, 1 - dt * 10);
   }
 
+  /** True while riding up the face of a Dispatch-hub backstop quarter (terrain.js HUB_QUARTERS). */
+  backstopFace() {
+    const q = this.world.terrain?.backstopAt?.(this.pos.x, this.pos.z);
+    if (!q) return false;
+    const { x, z } = this.dir(), s = q.rise[0] === '-' ? -1 : 1;
+    return (q.rise[1] === 'x' ? x : z) * s > 0.05;
+  }
+
   launch(sl) {
     this.bankPendingRevert();
     const sb = sl.slopeBack;
@@ -808,7 +955,8 @@ export class Skater {
       this.hooks.onOllie?.(c);
     }
     this.release = null;
-    if (sb > 1.6) {
+    // Dispatch backstops always launch vert (even off-angle / slow), so every line turns back toward the terminal.
+    if (sb > 1.6 || this.backstopFace()) {
       // Vert turns travel down the ramp; the landing pivot adds Revert separately.
       const { x: dx, z: dz } = this.dir();
       this.vert = { speed: this.speed, heading: this.heading };
@@ -842,6 +990,7 @@ export class Skater {
     this.launchPiece = source;
     this.launchSlope = this.mode === 'ground' ? this.slopeInfo().slopeBack : 0;
     this.transferAwarded = false;
+    this.skyline = this.skylineLaunch(source);
     this.mode = 'air';
     this.coyoteT = this.jumpBufferT = 0;
     this.predictedLanding = null;
@@ -957,6 +1106,7 @@ export class Skater {
     this.airHeading = null;
     this.balance.stop();
     this.addTrick(transfer ? 'Wallride Transfer' : 'Wallride', transfer ? 220 : 150);
+    this.noteKind('wall');
     if (transfer) { this.gain('lift', 1); this.hooks.onTransfer?.(); }
     this.combo.grace = 0;
     this.hooks.onWallride?.(true);
@@ -982,6 +1132,7 @@ export class Skater {
       if (wallie) {
         this.vy = PHYS.ollieVel * WALL.walliePop * this.mod('pop');
         this.addTrick('Wallie', 180);
+        this.noteKind('wall');
         this.gain('lift', 1);
         this.hooks.onOllie?.(1);
       }
@@ -1040,6 +1191,7 @@ export class Skater {
     this.vy = 0;
     this.setAirHeading(this.plant.heading);
     this.addTrick('Wallplant', 200);
+    this.noteKind('wall');
     this.gain('spin', 1);
     this.combo.grace = 0;
     this.hooks.onWallplant?.();
@@ -1091,10 +1243,15 @@ export class Skater {
 
   railAssist(dt, dx, dz, vy) {
     if (this.vert || this.noGrindT > 0 || this.speed <= RAIL_ASSIST.minSpeed) return 0;
+    if (this.assist && vy > 0) return 0;
     for (const t of RAIL_ASSIST.probes) {
       const x = this.pos.x + dx * this.speed * t, z = this.pos.z + dz * this.speed * t;
       const rail = this.world.nearestGrind(x, this.flightY(t, vy), z, 2.2, 1.5, 2.4);
       if (!rail) continue;
+      if (this.assist) {
+        const e = this.world.graph?.edges[rail.edge], exit = this.railExit;
+        if (e?.kind === 'coping' || (exit?.block && exit.key === (e?.piece ?? rail.edge) && this.t - exit.t < CRUISE_GRIND.relatch)) continue;
+      }
       const rx = rail.x - this.pos.x, rz = rail.z - this.pos.z;
       const forward = rx * dx + rz * dz;
       if (forward <= 0 || forward < RAIL_ASSIST.minAlignment * Math.hypot(rx, rz)) continue;
@@ -1109,7 +1266,7 @@ export class Skater {
     if (this.wall) { this.updateWallride(dt, input); return; }
     if (this.plant) { this.updatePlant(dt); return; }
     if (this.coyoteT > 0 && !this.vert && (olliePressed || ollieReleased)) {
-      this.popOllie(this.charge / PHYS.chargeTime);
+      this.popOllie(Math.max(this.assist ? 0.6 : 0, this.charge / PHYS.chargeTime));
       return;
     }
     if (olliePressed && this.tryWallplant()) return;
@@ -1145,6 +1302,7 @@ export class Skater {
         const special = this.takeSpecial('grab');
         this.grab = { ...(special ?? { name: GRABS[d] }), t: 0, tick: 0, variant: ['n', 'u', 'd', 'l', 'r'].indexOf(d) };
         if (!special) this.addTrick(this.grab.name, 100);
+        this.noteKind('grab');
         this.gain('lift', 1);
       }
       this.grab.t += dt;
@@ -1152,13 +1310,19 @@ export class Skater {
       if (this.grab.tick >= 0.45) { this.grab.tick -= 0.45; this.gain('lift', 1); this.addPoints(40); }
     } else if (this.grab) {
       this.grab = null;
+      this.grabReleaseT = 0.35;
     }
+    // Resource latches: stay true for the rest of this air (flip / big spin) or 0.35 s after a grab.
+    if (this.flip || Math.abs(this.spinAccum) >= Math.PI * 0.8) this.airFlipped = true;
+    if (this.grab) { this.airGrabbed = true; this.grabReleaseT = 0.35; }
+    else if (this.grabReleaseT > 0) { this.grabReleaseT = Math.max(0, this.grabReleaseT - dt); this.airGrabbed = this.grabReleaseT > 0; }
+    else this.airGrabbed = false;
 
     const vy = this.vy;
     this.vy -= PHYS.gravity * dt;
     // grind snap
     const wantsGrind = this.grindBuffer > 0 || input.held('grind');
-    if (wantsGrind && (this.tryGrind(input, false) || this.tryWallride())) return;
+    if (wantsGrind && (this.tryGrind(input, false) || (!this.assist && this.tryWallride()))) return;
 
     // integrate
     const angle = this.airHeading ?? this.heading;
@@ -1218,9 +1382,10 @@ export class Skater {
     this.flip = null;
     const vert = this.vert;
     this.vert = null;
-    if (bail) { this.doBail(); return; }
+    if (bail) { this.skyline = null; this.doBail(); return; }
+    this.checkSkylineLanding();
     this.awardTransfer(this.world.pieceAt?.(this.pos.x, this.pos.z));
-    if (halves >= 1 && Math.abs(this.spinAccum) > Math.PI * 0.75) this.addTrick(`${halves * 180}`, 80 * halves);
+    if (halves >= 1 && Math.abs(this.spinAccum) > Math.PI * 0.75) { this.addTrick(`${halves * 180}`, 80 * halves); this.noteKind('flip'); }
     this.fakie = Math.abs(d) > Math.PI / 2;
     this.bodyYaw = this.heading + (this.fakie ? Math.PI : 0) + 0;
     this.yawOffset = wrap(this.yawOffset);
@@ -1236,7 +1401,7 @@ export class Skater {
     if (buffered) { queued = buffered === 'nose' ? 'Nose Manual' : 'Manual'; input.consumeManualTap(); }
     if (sketchy) queued = null;
     this.vertLandedAt = vert ? this.t : -Infinity;
-    if (vert && this.t - this.revertPressedAt <= REVERT.window) this.startRevert();
+    if (vert && (this.assist || this.t - this.revertPressedAt <= REVERT.window)) this.startRevert();
     else if (queued && this.speed > PHYS.manualMinSpeed) this.startManual(queued);
     this.revertPressedAt = -Infinity;
     this.hooks.onLand?.(this.airTime, impact);
@@ -1246,7 +1411,7 @@ export class Skater {
       if (input.held('ollie')) {
         this.charging = true;
         this.charge = 0;
-      } else this.popOllie(0, this.slopeInfo());
+      } else this.popOllie(this.assist ? 0.6 : 0, this.slopeInfo());
     }
   }
 
@@ -1403,6 +1568,7 @@ export class Skater {
     this.grindBuffer = 0;
     this.endManual();
     this.addTrick(this.grind.name, 180);
+    this.noteKind('lip');
     this.startBalance();
     this.gain(variant === 2 ? 'spin' : 'lift', 1);
     this.hooks.onLipStall?.(true);
@@ -1436,7 +1602,7 @@ export class Skater {
     const lip = this.lip;
     lip.t += dt;
     if (input.pressed('ollie') || lip.t >= LIP.duration) { this.dropLip(input.pressed('ollie')); return; }
-    if (this.balance.update(dt, input.stick().y, this.balanceMod())) { this.noGrindT = 0.5; this.doBail(); return; }
+    if (this.balance.update(dt, input.stick().y, this.balanceMod(), this.assist)) { this.noGrindT = 0.5; this.doBail(); return; }
     lip.tick += dt;
     while (lip.tick >= LIP.tick) { lip.tick -= LIP.tick; this.addPoints(30); }
     this.combo.grace = 0;
@@ -1454,7 +1620,8 @@ export class Skater {
     if (!e || !nodes[e.a] || !nodes[e.b]) return false;
     const A = nodes[e.a].p, B = nodes[e.b].p;
     if (![A.x, A.y, A.z, B.x, B.y, B.z].every(Number.isFinite)) return false;
-    if (!this.hasSpecialInput() && this.tryLipStall(g, e, input, fromGround)) return true;
+    if (this.assist && !fromGround && !this.cruiseCatch(g, e)) return false;
+    if (!this.assist && !this.hasSpecialInput() && this.tryLipStall(g, e, input, fromGround)) return true;
     // Buffer an ascending lip attempt until feet reach the coping instead of snapping sideways early.
     if (fromGround && e.kind === 'coping' && e.piece?.def?.vert && g.y - this.pos.y > LIP.snapBelow &&
       this.slopeInfo().slopeBack > 0.6 && Math.abs(Math.cos(this.heading - Math.atan2(B.x - A.x, B.z - A.z))) < 0.7) return false;
@@ -1470,7 +1637,7 @@ export class Skater {
     if (this.mode === 'air') {
       this.awardTransfer(e.piece);
       const halves = Math.round(Math.abs(this.spinAccum) / Math.PI);
-      if (halves >= 1 && Math.abs(this.spinAccum) > Math.PI * 0.75) this.addTrick(`${halves * 180}`, 80 * halves);
+      if (halves >= 1 && Math.abs(this.spinAccum) > Math.PI * 0.75) { this.addTrick(`${halves * 180}`, 80 * halves); this.noteKind('flip'); }
     }
     const d = input.dirName();
     const { name, boardYaw } = this.grindStyle(e, d);
@@ -1498,11 +1665,22 @@ export class Skater {
     const special = this.takeSpecial('grind');
     if (special) { Object.assign(this.grind, special); this.boardYaw = special.special === 0 ? Math.PI / 2 : special.special === 1 ? Math.PI : 0; }
     else this.addTrick(name, 100);
+    this.noteKind('grind');
     this.startBalance();
     this.gain('heat', 1);
     this.hooks.onGrindStart?.(e.kind);
     this.creditSpecial();
     return true;
+  }
+
+  /** Cruise: should auto-grind take this rail right now? */
+  cruiseCatch(g, e) {
+    if (e.kind === 'coping' && (this.vert || this.vy > 0)) return false;   // launching off a ramp is for air
+    const exit = this.railExit;
+    if (exit && exit.key === (e.piece ?? g.edge) && this.t - exit.t < CRUISE_GRIND.relatch && (exit.block || this.vy > 0)) return false;
+    const hd = Math.hypot(g.x - this.pos.x, g.z - this.pos.z);
+    if (this.vy > 0) return hd <= CRUISE_GRIND.rising && g.dy <= CRUISE_GRIND.risingAbove;
+    return hd <= CRUISE_GRIND.falling;
   }
 
   // Build edits replace the graph: an edge index only belongs to the graph we caught.
@@ -1546,6 +1724,8 @@ export class Skater {
   updateGrind(dt, input) {
     if (this.lip) { this.updateLip(dt, input); return; }
     if (!this.refreshGrindGraph()) return;
+    // the rail we're on; leaving it (off the end, or a steered hop) keeps Cruise from snapping straight back
+    this.railExit = { key: this.grind.piece ?? this.grind.edge, t: this.t, block: true };
     const w = this.world;
     const { nodes, edges } = w.graph;
     if (input.pressed('grind') && !this.hasSpecialInput() && this.tryWallride(true)) return;
@@ -1575,12 +1755,15 @@ export class Skater {
       this.noGrindT = 0.3;
       this.pos.y += 0.1;
       this.startAir(PHYS.ollieVel * (0.7 + 0.45 * c) * this.mod('pop') + velocity.vy, velocity.speed, source);
-      this.setAirHeading(velocity.heading);
+      // Cruise: hop off toward the side you're steering; a straight hop may land back on the same rail
+      const side = this.assist ? input.stick().x : 0;
+      this.railExit.block = Math.abs(side) > CRUISE_GRIND.sideHop;
+      this.setAirHeading(velocity.heading - side * CRUISE_GRIND.hopTurn);
       this.hooks.onGrindEnd?.();
       return;
     }
     // balance: left/right on the stick keeps you on the rail
-    const balFailed = this.balance.update(dt, input.stick().x, this.balanceMod());
+    const balFailed = this.balance.update(dt, input.stick().x, this.balanceMod(), this.assist);
     if (balFailed && (this.grind.switchSafeT ?? 0) > 0) {
       this.balance.value = Math.sign(this.balance.value) * 0.85;
       this.balance.vel = 0;

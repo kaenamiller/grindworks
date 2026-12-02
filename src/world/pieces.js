@@ -27,4 +27,6 @@ export function buildPieceMesh(type) {
   return g;
 }
 
-export const PIECE_ORDER = ['rail', 'kicker', 'quarter', 'smelter', 'press', 'mill', 'ledge', 'railCurve', 'railDown', 'bank', 'funbox', 'wallride', 'foundry', 'drawer', 'lathe', 'winder', 'assembler', 'spine', 'hubba', 'kinkRail', 'rainbowRail', 'railBooster', 'manualPad', 'stash'];
+// 'ledge' (Dispatch Terminal) is world-owned now: three fixed terminals stand on the map (MAP.statics), so it is
+// not in the build crate. `def.fixed` keeps it out of every palette / unlock list.
+export const PIECE_ORDER = ['rail', 'kicker', 'quarter', 'smelter', 'press', 'mill', 'railCurve', 'railDown', 'bank', 'funbox', 'wallride', 'foundry', 'drawer', 'lathe', 'winder', 'assembler', 'spine', 'hubba', 'kinkRail', 'rainbowRail', 'railBooster', 'manualPad', 'stash'];

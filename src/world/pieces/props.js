@@ -323,6 +323,7 @@ const BASE_PROPS = {
       return g;
     },
   },
+  // Retired from MAP.statics (looked like a collectible Scrap Heap). Kept registered so any stray reference still resolves.
   rubble: {
     name: 'Concrete Debris', fw: 2, fd: 2, category: 'skate', static: true,
     height: (u, v) => Math.max(0, 0.85 * (1 - Math.max(Math.abs(u - CELL), Math.abs(v - CELL)) / (CELL * 0.85))),

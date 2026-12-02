@@ -13,11 +13,14 @@
 //   3. bag holds finished goods / contract ship items         -> SHIP n X   (dispatch)
 //   4. a machine has output waiting, bag has room             -> PICK UP n X (secondary)
 //   5. machine starved on trick energy the player is carrying -> FEED HEAT  (secondary, or primary if free)
-//   6. bag empty, nothing ready           -> nearest seam the active contract needs (GRIND ORE)
-//   7. bag holds X but no machine for X is built              -> HUD chip only ("Build a Foundry for SCRAP")
+//   6. bag empty, nothing ready           -> nearest raw source the active contract needs: an ore seam
+//                                            (GRIND ORE) or a trick-gated MAP.resources node
+//                                            (VERT GRAB COPPER / MANUAL CARBON / FLIP GAP RESIN)
+//   7. bag holds X but no machine for X is built              -> HUD chip only ("Build a Foundry for CARBON")
 import { ITEMS, GRID_W, BAG_CAP, CELL, HALF_W, HALF_H } from '../config.js';
 import { RECIPES, IN_CAP, OUT_CAP, isFinishedGood } from './machines.js';
 import { CONTRACTS } from './progression.js';
+import { MAP, RESOURCE_PROMPT, resourceCenter } from '../world/map.js';
 
 const HYSTERESIS = 0.75;      // a new machine must score 25% better to steal the tag
 const STARVED_BONUS = 8;      // metres of preference for a machine already waiting on this item
@@ -32,7 +35,7 @@ const CONSUMERS = {};
 for (const [kind, r] of Object.entries(RECIPES)) for (const it of Object.keys(r.inputs)) (CONSUMERS[it] ??= []).push(kind);
 const PRODUCER = {};
 for (const [kind, r] of Object.entries(RECIPES)) PRODUCER[r.output] = kind;
-const RAW = new Set(['ore', 'copper', 'scrap']);
+const RAW = new Set(['ore', 'copper', 'carbon', 'resin']);
 const RAW_FOR = {};
 function rawsOf(it, out = new Set()) {
   if (RAW.has(it)) { out.add(it); return out; }
@@ -81,7 +84,8 @@ function readContracts(progression, st) {
   for (const c of CONTRACTS) {
     if (c.tier !== tier || progression.done?.has(c.id)) continue;
     for (const r of c.reqs) {
-      if (r.stat === 'scavenged' || (r.stat === 'scrapFound' && r.item === 'dock')) raws.add('scrap');
+      if (r.stat === 'scavenged' || r.stat === 'scrapFound') continue;
+      else if (r.stat === 'minedItems' && RAW.has(r.item)) raws.add(r.item);
       else if (r.item) { if (r.stat === 'shipped') wanted.add(r.item); for (const raw of RAW_FOR[r.item] ?? []) raws.add(raw); }
     }
   }
@@ -147,6 +151,8 @@ export function resolveGuide(game, st) {
   let shipPiece = null, shipDist = Infinity;
   for (const p of world.machinePieces) {
     if (p.machine?.kind !== 'ship') continue;
+    // the fixed hub terminals stand in every district: never send the rider to one behind a locked gate
+    if (world.isZoneUnlockedAt && !world.isZoneUnlockedAt(p.cx, p.cz)) continue;
     const d = Math.hypot(p.cx - sx, p.cz - sz);
     if (d < shipDist) { shipDist = d; shipPiece = p; }
   }
@@ -213,7 +219,8 @@ export function resolveGuide(game, st) {
     if (ep) setSlot(P.active ? S : P, 'energy', ep, ef, 0, 'FEED', upper(MACHINE_NAME[ep.machine.kind] ?? ep.type), ep.cx, anchorY(ep), ep.cz, ed);
   }
 
-  // 6. empty bag, nothing ready: the nearest seam the active contract needs (railed seams preferred)
+  // 6. empty bag, nothing ready: the nearest raw source the active contract needs
+  //    (railed ore seams preferred; trick-gated resource nodes from MAP.resources)
   if (!P.active && !S.active && used === 0) {
     let best = -1, bd = Infinity, bt = '';
     world.ore.forEach((type, cell) => {
@@ -224,7 +231,17 @@ export function resolveGuide(game, st) {
       if (!world.railAtCell?.(cell)) d += 12; // a seam with a rail over it is actually grindable
       if (d < bd) { bd = d; best = cell; bt = type; }
     });
-    if (best >= 0) {
+    let node = null;
+    for (const r of MAP.resources) {
+      if (!st._raws.has(r.type) || !isZoneOpen(world, r.zone)) continue;
+      const c = resourceCenter(r), d = Math.hypot(c.x - sx, c.z - sz);
+      if (d < bd) { bd = d; node = r; }
+    }
+    if (node) {
+      const c = resourceCenter(node);
+      setSlot(P, 'node', null, node.type, 0, RESOURCE_PROMPT[node.type] ?? 'HARVEST', `${upper(ITEMS[node.type]?.label ?? node.type)} ${node.type === 'carbon' ? 'GRATES' : node.type === 'copper' ? 'CONDUIT' : 'PODS'}`,
+        c.x, c.y + 2.4, c.z, Math.hypot(c.x - sx, c.z - sz));
+    } else if (best >= 0) {
       const i = best % GRID_W, j = (best - i) / GRID_W, cx = -HALF_W + (i + 0.5) * CELL, cz = -HALF_H + (j + 0.5) * CELL;
       setSlot(P, 'seam', null, bt, 0, 'GRIND', `${upper(ITEMS[bt]?.label ?? bt)} SEAM`, cx, world.baseHeightAt(cx, cz) + 2.4, cz, Math.hypot(cx - sx, cz - sz));
     }
@@ -244,11 +261,29 @@ function bump(st, prevKey, prevSecKey) {
 
 function upper(s) { return String(s).toUpperCase(); }
 
-/** Tag copy for a slot, e.g. "DROP 4 ORE", "SHIP 3 PLATE", "PICK UP 2 INGOT", "FEED HEAT", "GRIND ORE". */
+/** True when the district with zone id `id` is open (rewarded / unlocked) in this world. */
+function isZoneOpen(world, id) {
+  const zones = world.zones;
+  if (!Array.isArray(zones)) return true;
+  for (let k = 0; k < zones.length; k++) if (zones[k].id === id) return !!zones[k].unlocked;
+  return false;
+}
+
+/** Tag copy for a slot, e.g. "GRIND · DROP 4 ORE", "MANUAL · DROP 3 INGOT", "GRIND · SHIP 3 PLATE", "PICK UP 2 INGOT", "FEED HEAT", "GRIND ORE",
+ * "VERT GRAB COPPER", "MANUAL CARBON", "FLIP GAP RESIN". */
+const TRICK_TAG = { grind: 'GRIND', manual: 'MANUAL', flip: 'FLIP', grab: 'GRAB', combo: 'COMBO' };
+/** Deposit-trick prefix for a drop / ship slot ("GRIND · ", "MANUAL · ", …), '' otherwise. */
+function trickTag(s) {
+  const t = s.kind === 'ship' ? 'grind' : s.kind === 'drop' ? RECIPES[s.piece?.machine?.kind]?.depositTrick : null;
+  return t && TRICK_TAG[t] ? `${TRICK_TAG[t]} · ` : '';
+}
+
 export function guideAction(s) {
   if (!s.active) return '';
+  if (s.kind === 'drop' || s.kind === 'ship') return `${trickTag(s)}${s.verb} ${s.n} ${upper(ITEMS[s.item]?.label ?? s.item)}`;
   if (s.kind === 'energy') return `FEED ${ENERGY_LABEL[s.item] ?? upper(s.item)}`;
   if (s.kind === 'seam') return `GRIND ${upper(ITEMS[s.item]?.label ?? s.item)}`;
+  if (s.kind === 'node') return `${s.verb} ${upper(ITEMS[s.item]?.label ?? s.item)}`;
   return `${s.verb} ${s.n} ${upper(ITEMS[s.item]?.label ?? s.item)}`;
 }
 export { OUT_CAP };

@@ -110,6 +110,12 @@ function installPose(shot, world, placed) {
         const g = MAP.gates.find(q => q.zone === 'smelt_hall');
         const y = world.baseHeightAt(g.x, g.z + 2);
         lookAt(this, g.x, y + 1.6, g.z, 14, y + 6);
+      } else if (HALL_SHOTS[shot] && hallPieces[HALL_SHOTS[shot].cam[0]]) {
+        const [k, side, back, height, ly] = HALL_SHOTS[shot].cam, p = hallPieces[k], y0 = p.y0 ?? 0;
+        const D = p.def.fd * CELL, W = p.def.fw * CELL;
+        const eye = world.toWorld(p, W / 2 + side, -back), at = world.toWorld(p, W / 2, D * .45);
+        this.position.set(eye.x, y0 + height, eye.z);
+        this.lookAt(at.x, y0 + ly, at.z);
       } else if (placed[shot]) {
         const p = placed[shot];
         lookAt(this, p.cx, 1.1, p.cz, shot === 'kinkRail' || shot === 'hubba' ? 11 : 7.5, 4.2);
@@ -120,6 +126,31 @@ function installPose(shot, world, placed) {
     }
     return orig.call(this, force);
   };
+}
+
+// Phase 3 trick-hall showcase shots (`?f4=hall-press`, `hall-mill`, `hall-winder`, `hall-assembler`, `halls`):
+// halls go on the flat Harbor build pad (y 0) so the camera sees each skate obstacle cleanly.
+// cam = [focus piece index, side offset (m, +u), back distance (m, in front of the v = 0 mouth), height, look-at y]
+const HALL_SHOTS = {
+  'hall-press': { place: [['press', 14, 48]], cam: [0, 1.2, 6.5, 2.6, 0.9] },
+  'hall-mill': { place: [['mill', 14, 48]], cam: [0, 1.4, 6.0, 2.3, 1.0] },
+  'hall-winder': { place: [['winder', 14, 46]], cam: [0, 9.5, 3.5, 7.5, 2.0] },
+  'hall-assembler': { place: [['assembler', 12, 44]], cam: [0, 13, 7, 15.5, 1.2] },
+  halls: { place: [['press', -8, 52], ['mill', 6, 52], ['winder', 19, 50]], cam: [1, 3, 22, 10, 2.2] },
+};
+const hallPieces = [];
+function placeHalls(world, shot) {
+  const def = HALL_SHOTS[shot];
+  for (const [type, x, z] of def.place) {
+    const c = world.cellOf(x, z);
+    const p = world.canPlace(type, c.i, c.j, 0) ? world.place(type, c.i, c.j, 0) : null;
+    hallPieces.push(p);
+    if (p?.machine) {
+      p.machine.busy = true; p.machine.progress = .4;
+      if (p.machine.bowlCharge != null) { p.machine.bowlCharge = .72; p.machine.bowlIdle = 0; }
+    }
+  }
+  world.rebuildGraph();
 }
 
 function report(result) {
@@ -145,6 +176,12 @@ export function runF4(world, shot) {
     result.falls = world.zoneFalls.reduce((n, e) => n + e.root.children.length, 0);
     for (const effect of world.zoneFalls) effect.update(0.72);
     for (const effect of world.zoneFalls) effect.update = () => false;
+  }
+  if (HALL_SHOTS[kind]) {
+    // keep the machines animated (busy) for the shot; Assembly Bowl ring shown at 72% charge
+    placeHalls(world, kind);
+    const keep = () => { for (const p of world.machinePieces) if (p.machine?.recipe) { p.machine.busy = true; p.machine.progress = .4; if (p.machine.bowlCharge != null) { p.machine.bowlCharge = .72; p.machine.bowlIdle = 0; } } };
+    setInterval(keep, 200);
   }
   installPose(kind, world, result.placed);
   report(result);

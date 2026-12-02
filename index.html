@@ -2,7 +2,7 @@
 <html lang="en">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <title>GRINDWORKS</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -11,15 +11,17 @@
   </head>
   <body>
     <div id="app"></div>
+    <div id="fps-readout" class="hidden" aria-hidden="true"></div>
 
     <div id="hud" class="hidden mode-skate">
-      <!-- ============ TOP-LEFT: brand + mode, coach, contracts, bag ============ -->
+      <!-- ============ TOP-LEFT: brand + mode, coach, contracts ============ -->
       <div id="hud-tl" class="hud-col">
         <div id="hud-head">
           <div class="brand" aria-label="GRINDWORKS"><span class="brand-mark"></span><span class="brand-txt">GRIND<em>WORKS</em></span></div>
           <div id="mode-badge"></div>
           <button type="button" id="rush-widget" class="empty" title="Freight Rush"></button>
           <button type="button" id="gm-btn" title="Ghost Manager"><span class="pt-ico ico-crew"></span><span class="gm-lbl">GHOSTS</span><span id="gm-count">0</span><kbd data-kb="M" data-pad="RS">M</kbd></button>
+          <span id="cred-row" title="CRED — spend at the Skate Shop"><span class="label">CRED</span><span id="cred">0</span><span id="cred-stamp" class="hidden"></span></span>
         </div>
         <div id="rec" class="hidden"></div>
 
@@ -44,33 +46,10 @@
           <ul id="goal-list" class="sr-only"></ul>
         </div>
 
-        <div id="bag-wrap" class="glass">
-          <div class="panel-title"><span class="pt-ico ico-bag"></span><span class="pt-txt">INVENTORY <small>(BAG)</small></span><span id="bag-count" class="pt-count"></span></div>
-          <div id="bag"></div>
-          <div id="guide-chip" class="hidden"></div>
-        </div>
       </div>
 
-      <!-- ============ TOP-RIGHT: score banner, analytics, crew (build) ============ -->
+      <!-- ============ TOP-RIGHT: minimap (skate, injected by ui/minimap.js) · crew (build) ============ -->
       <div id="hud-tr" class="hud-col">
-        <div id="score-box">
-          <span class="sb-slash" aria-hidden="true"></span>
-          <div class="label">SCORE</div>
-          <div id="score">0</div>
-          <div id="score-sub">
-            <span id="score-combo" class="hidden"></span>
-            <span id="cred-row"><span class="label">CRED</span> <span id="cred">0</span><span id="cred-stamp" class="hidden"></span></span>
-          </div>
-        </div>
-        <div id="analytics" class="glass">
-          <div class="panel-title"><span class="pt-ico ico-fac"></span><span class="pt-txt">PRODUCTION ANALYTICS</span></div>
-          <div id="an-eff"><span>Factory Efficiency</span><b id="an-eff-val">—</b></div>
-          <div id="shipped"></div>
-          <div id="an-chart"><svg id="an-spark" viewBox="0 0 240 46" preserveAspectRatio="none" aria-hidden="true">
-            <defs><linearGradient id="an-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3AE8B0" stop-opacity="0.55"/><stop offset="1" stop-color="#36E2FF" stop-opacity="0"/></linearGradient></defs>
-            <path id="an-area" d="" fill="url(#an-grad)"/><path id="an-line" d="" fill="none"/>
-          </svg><span id="an-rate"></span></div>
-        </div>
         <div id="ghost-panel" class="panel glass">
           <div class="panel-title"><span class="pt-ico ico-crew"></span><span class="pt-txt">CREW</span><button type="button" class="pt-btn" data-gm="open" title="Open Ghost Manager">MANAGE <kbd data-kb="M" data-pad="RS">M</kbd></button></div>
           <div class="panel-tabs" id="crew-tabs">
@@ -84,10 +63,25 @@
         </div>
       </div>
 
-      <!-- ============ BOTTOM-LEFT: trick energy ============ -->
-      <div id="tally" class="glass"></div>
+      <!-- ============ BOTTOM-LEFT: bag inventory above production analytics ============ -->
+      <div id="hud-bl">
+        <div id="bag-wrap" class="glass">
+          <div class="panel-title"><span class="pt-ico ico-bag"></span><span class="pt-txt">INVENTORY <small>(BAG)</small></span><span id="bag-count" class="pt-count"></span></div>
+          <div id="bag"></div>
+          <div id="guide-chip" class="hidden"></div>
+        </div>
+        <div id="analytics" class="glass">
+          <div class="panel-title"><span class="pt-ico ico-fac"></span><span class="pt-txt">PRODUCTION ANALYTICS</span></div>
+          <div id="an-eff"><span>Factory Efficiency</span><b id="an-eff-val">—</b></div>
+          <div id="shipped"></div>
+          <div id="an-chart"><svg id="an-spark" viewBox="0 0 240 46" preserveAspectRatio="none" aria-hidden="true">
+            <defs><linearGradient id="an-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3AE8B0" stop-opacity="0.55"/><stop offset="1" stop-color="#36E2FF" stop-opacity="0"/></linearGradient></defs>
+            <path id="an-area" d="" fill="url(#an-grad)"/><path id="an-line" d="" fill="none"/>
+          </svg><span id="an-rate"></span></div>
+        </div>
+      </div>
 
-      <!-- ============ BOTTOM-CENTER: combo chain + trick meter arc ============ -->
+      <!-- ============ BOTTOM-CENTER: combo chain + trick meter arc + trick energy bar ============ -->
       <div id="hud-bc">
         <div id="combo">
           <div id="combo-names"></div>
@@ -100,6 +94,7 @@
           <span id="special-label">TRICK METER</span>
           <div id="speed"></div>
         </div>
+        <div id="tally"></div>
       </div>
       <div id="balance"><div class="zone a"></div><div class="zone b"></div><div class="mid"></div><div id="balance-needle"></div></div>
 
@@ -107,6 +102,12 @@
       <div id="hints"></div>
 
       <div id="toasts"></div>
+
+      <div id="now-playing" aria-live="polite">
+        <div class="np-tag"><span class="np-eq"><i></i><i></i><i></i></span>NOW PLAYING</div>
+        <div class="np-title"></div>
+        <div class="np-artist"></div>
+      </div>
 
       <div id="unlock-banner" class="hidden">
         <div id="unlock-banner-title">UNLOCKED</div>
@@ -160,64 +161,180 @@
       </div>
     </div>
 
-    <div id="title">
+    <!-- GRIND FM 108.4 · The Automator — broadcast cutscene overlay (driven by src/game/broadcast.js) -->
+    <div id="broadcast" class="hidden" aria-live="polite">
+      <div class="bc-bar-top"></div>
+      <div class="bc-bar-bot"></div>
+      <button type="button" id="bc-skip" title="Skip broadcast"><span class="bc-skip-lbl">SKIP</span><kbd id="bc-skip-key">SPACE / ESC</kbd></button>
+      <div id="bc-card" role="region" aria-label="GRIND FM broadcast">
+        <div class="bc-head">
+          <span class="bc-onair"><i></i>ON AIR</span>
+          <div class="bc-ticker"><div class="bc-ticker-run"><span>GRIND FM 108.4 · LIVE FROM DRYDOCK 7</span><span>GRIND FM 108.4 · LIVE FROM DRYDOCK 7</span></div></div>
+        </div>
+        <div class="bc-body">
+          <div class="bc-emblem" aria-hidden="true">
+            <svg viewBox="0 0 96 96">
+              <defs>
+                <linearGradient id="bc-g-bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1d2c44"/><stop offset="1" stop-color="#0a111c"/></linearGradient>
+                <linearGradient id="bc-g-visor" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#36e2ff"/><stop offset="1" stop-color="#3ae8b0"/></linearGradient>
+              </defs>
+              <rect x="2" y="2" width="92" height="92" rx="16" fill="url(#bc-g-bg)" stroke="#36e2ff" stroke-opacity="0.45" stroke-width="2"/>
+              <!-- antenna -->
+              <path d="M62 10 L56 26" stroke="#f59e2d" stroke-width="3" stroke-linecap="round"/>
+              <circle class="bc-ant" cx="63" cy="9" r="4" fill="#ff7a4d"/>
+              <path d="M70 6 q6 3 6 9 M74 2 q9 5 9 14" fill="none" stroke="#ff7a4d" stroke-width="2" stroke-linecap="round" opacity="0.8"/>
+              <!-- turntable under the chin -->
+              <ellipse cx="48" cy="80" rx="30" ry="8" fill="#0a111c" stroke="#f59e2d" stroke-width="2.5"/>
+              <ellipse cx="48" cy="80" rx="19" ry="4.8" fill="none" stroke="#f59e2d" stroke-opacity="0.5" stroke-width="1.5"/>
+              <circle cx="48" cy="80" r="2.6" fill="#ff7a4d"/>
+              <path d="M72 74 L60 79" stroke="#eaf4fa" stroke-width="2.2" stroke-linecap="round"/>
+              <!-- head -->
+              <path d="M26 54 C24 32 34 22 48 22 C62 22 72 32 70 54 C69 64 60 70 48 70 C36 70 27 64 26 54 Z" fill="#26364f" stroke="#070c14" stroke-width="3"/>
+              <path d="M30 50 C30 34 38 27 48 27" fill="none" stroke="#eaf4fa" stroke-opacity="0.18" stroke-width="3" stroke-linecap="round"/>
+              <!-- glowing visor -->
+              <path d="M28 44 H68 L65 55 H31 Z" fill="url(#bc-g-visor)" stroke="#070c14" stroke-width="2.5" stroke-linejoin="round"/>
+              <path class="bc-visor-scan" d="M33 49.5 H63" stroke="#eaf4fa" stroke-width="2" stroke-linecap="round" opacity="0.85"/>
+              <!-- headphones -->
+              <path d="M22 50 C20 24 34 14 48 14 C62 14 76 24 74 50" fill="none" stroke="#070c14" stroke-width="8" stroke-linecap="round"/>
+              <path d="M22 50 C20 24 34 14 48 14 C62 14 76 24 74 50" fill="none" stroke="#f59e2d" stroke-width="4" stroke-linecap="round"/>
+              <rect x="14" y="42" width="14" height="20" rx="5" fill="#ff7a4d" stroke="#070c14" stroke-width="2.5"/>
+              <rect x="68" y="42" width="14" height="20" rx="5" fill="#ff7a4d" stroke="#070c14" stroke-width="2.5"/>
+              <path d="M18 47 v10 M78 47 v10" stroke="#ffd43b" stroke-width="2" stroke-linecap="round"/>
+              <!-- boom mic -->
+              <path d="M24 60 Q28 70 38 66" fill="none" stroke="#070c14" stroke-width="4" stroke-linecap="round"/>
+              <path d="M24 60 Q28 70 38 66" fill="none" stroke="#36e2ff" stroke-width="2" stroke-linecap="round"/>
+              <circle cx="39" cy="65.5" r="3" fill="#36e2ff" stroke="#070c14" stroke-width="1.5"/>
+            </svg>
+          </div>
+          <div class="bc-main">
+            <div class="bc-name">THE AUTOMATOR</div>
+            <div class="bc-tag" id="bc-tag">DRYDOCK INTRO</div>
+            <div class="bc-eq" id="bc-eq" aria-hidden="true"></div>
+          </div>
+        </div>
+        <div class="bc-sub" id="bc-sub"></div>
+      </div>
+    </div>
+
+    <div id="title" class="booting">
       <div class="title-inner">
         <div class="poster">
           <div class="logo"><span>GRIND</span><span>WORKS</span></div>
         </div>
-        <div class="tag">your best run becomes the machine</div>
-        <p class="premise">Abandoned factory. Trick energy feeds the gates. Finish contracts, unlock the yard, and record a Ghost that keeps the line running after you drop out.</p>
-        <div class="cards">
-          <div class="card c1">
-            <h3>SKATE</h3>
-            <p><b>W</b> push · <b>S</b> brake · <b>A/D</b> steer &amp; spin</p>
-            <p><b>SPACE</b> hold crouch, release ollie · <b>J</b> flip · <b>K</b> grab · <b>L</b> grind · <b>SHIFT</b> tap manual</p>
-            <p>Balance: <b>A/D</b> on rails, <b>W/S</b> in manuals. Hold a direction for trick variants.</p>
-            <p><b>R</b> record Ghost · <b>T</b> respawn / retry · <b>Z</b> rewind (while recording) · <b>F</b> Freight Rush · <b>B</b> recipe book · <b>G</b> skate shop · <b>ESC</b> menu</p>
-          </div>
-          <div class="card c2">
-            <h3>WALLS</h3>
-            <p>Hold <b>L</b> / pad <b>Y</b> while airborne, approaching a wall at an angle to <b>Wallride</b>.</p>
-            <p><b>SPACE</b> / pad <b>A</b> during the ride to <b>Wallie</b> off, or steer away to drop.</p>
-            <p>Approach a wall steeply and press <b>SPACE</b> / pad <b>A</b> for a <b>Wallplant</b>.</p>
-            <p><b>O</b> / pad <b>LT/RT</b> switches stance. Tap it as you land from vert to <b>Revert</b>, then tap <b>Up-Down</b> / <b>Down-Up</b> to link a manual.</p>
-          </div>
-          <div class="card c3">
-            <h3>BUILD</h3>
-            <p><b>TAB</b> skate / build. Contracts in the top-left unlock pieces and zones.</p>
-            <p><b>C</b> skate / factory · <b>1–9</b> pick · <b>V</b> snap (Smart / Grid / Free) · hold <b>ALT</b> freeform.</p>
-            <p><b>R</b> rotate 15° (<b>Shift+Wheel</b> fine) · <b>LMB</b> place (drag freeform rails) · <b>RMB / X</b> delete</p>
-            <p><b>WASD</b> pan · <b>Q/E</b> turn · <b>F</b> filter crate · <b>U / Ctrl+Z</b> undo · <b>B</b> recipes</p>
-          </div>
-          <div class="card c4">
-            <h3>PAD</h3>
-            <p><b>A</b> ollie / wallie / plant · <b>X</b> flip · <b>B</b> grab · <b>Y</b> grind / wallride · <b>LT/RT</b> switch / revert · stick <b>Up-Down</b> manual</p>
-            <p><b>START</b> record · <b>SELECT</b> build</p>
-            <p>Build: stick cursor · <b>A</b> place · <b>B</b> delete · <b>Y</b> rotate · <b>X</b> snap · <b>LB/RB</b> piece · <b>LS</b> category</p>
-          </div>
+        <div id="title-actions" role="group" aria-label="Main menu">
+          <button type="button" id="start-btn" class="tbtn primary" data-title="primary"><span class="tb-lbl">NEW GAME</span><span class="tb-sub hidden"></span></button>
+          <button type="button" id="title-new" class="tbtn" data-title="new"><span class="tb-lbl">NEW GAME</span></button>
+          <button type="button" id="title-load" class="tbtn" data-title="load"><span class="tb-lbl">LOAD GAME</span></button>
+          <button type="button" id="title-settings" class="tbtn" data-title="settings"><span class="tb-lbl">SETTINGS</span></button>
         </div>
-        <div class="loop-explainer">
-          <span class="chip ore">ORE</span> grind the pink seam →
-          <span class="chip heat">HEAT</span> feeds the
-          <span class="chip ingot">SMELTER</span> → ship at the
-          <span class="chip plate">LEDGE</span>. Clear <b>CONTRACTS</b>, hit <b>B</b> for recipes, <b>R</b> for a Ghost that loops forever.
-        </div>
-        <button id="start-btn">DROP IN</button>
-        <div class="small">click, press <b>A</b>, or any pad button · progress autosaves in this browser</div>
       </div>
     </div>
 
     <div id="menu" class="hidden">
       <div class="menu-inner panel glass">
         <div class="panel-title big">PAUSED</div>
-        <button data-act="resume">RESUME</button>
-        <button data-act="shop">SKATE SHOP</button>
-        <button data-act="sfx">SOUND: ON</button>
-        <button data-act="ghostpops">GHOST POPUPS: ON</button>
-        <button data-act="skip-tut">SKIP TUTORIAL</button>
-        <button data-act="replay-tut">REPLAY TUTORIAL</button>
-        <button data-act="controls">CONTROLS</button>
-        <button data-act="reset" class="danger">RESET YARD</button>
+        <button type="button" data-act="resume">RESUME</button>
+        <button type="button" data-act="save">SAVE GAME</button>
+        <button type="button" data-act="load">LOAD GAME</button>
+        <button type="button" data-act="newgame">NEW GAME</button>
+        <button type="button" data-act="shop">SKATE SHOP</button>
+        <div class="menu-touch">
+          <button type="button" data-act="t-rush">FREIGHT RUSH</button>
+          <button type="button" data-act="t-walk">WALK / RIDE</button>
+          <button type="button" data-act="t-bag">SHOW BAG</button>
+        </div>
+        <button type="button" data-act="settings">SETTINGS</button>
+        <button type="button" data-act="skip-tut">SKIP TUTORIAL</button>
+        <button type="button" data-act="replay-tut">REPLAY TUTORIAL</button>
+        <button type="button" data-act="replay-intro">REPLAY INTRO</button>
+        <button type="button" data-act="controls">CONTROLS</button>
+        <button type="button" data-act="mainmenu" class="danger">MAIN MENU</button>
+      </div>
+    </div>
+
+    <div id="save-modal" class="hidden" role="dialog" aria-modal="true" aria-label="Save / Load">
+      <div id="save-card" class="glass">
+        <div class="sv-head">
+          <span class="sv-tag" id="sv-mode">LOAD</span>
+          <span class="sv-title" id="sv-title">LOAD GAME</span>
+          <span id="sv-sub"></span>
+          <button type="button" class="sv-x" data-sv="close" title="Close">CLOSE <kbd data-kb="Esc" data-pad="B">Esc</kbd></button>
+        </div>
+        <div id="sv-list"></div>
+        <div class="sv-foot" id="sv-foot"></div>
+      </div>
+    </div>
+
+    <div id="settings-modal" class="hidden" role="dialog" aria-modal="true" aria-label="Settings">
+      <div id="settings-card" class="glass">
+        <div class="sv-head">
+          <span class="sv-tag">SYSTEM</span>
+          <span class="sv-title">SETTINGS</span>
+          <span class="ctl-fill"></span>
+          <button type="button" class="sv-x" data-st="close" title="Close">CLOSE <kbd data-kb="Esc" data-pad="B">Esc</kbd></button>
+        </div>
+        <div class="st-tabs" role="tablist">
+          <button type="button" data-tab="graphics" class="on">GRAPHICS</button>
+          <button type="button" data-tab="audio">AUDIO</button>
+          <button type="button" data-tab="gameplay">GAMEPLAY</button>
+          <span class="st-tabhint"><kbd data-kb="Q" data-pad="LB">Q</kbd><kbd data-kb="E" data-pad="RB">E</kbd> tabs · <kbd data-kb="←→" data-pad="◀▶">←→</kbd> change</span>
+        </div>
+        <div id="st-body"></div>
+        <div class="st-foot"><div id="st-note"></div><div id="st-status"></div></div>
+      </div>
+    </div>
+
+    <div id="controls-modal" class="hidden" role="dialog" aria-modal="true" aria-label="Controls">
+      <div id="controls-card" class="glass">
+        <div class="sv-head">
+          <span class="sv-tag">HELP</span>
+          <span class="sv-title">CONTROLS</span>
+          <span class="ctl-fill"></span>
+          <button type="button" class="sv-x" data-ctl="close" title="Close">CLOSE <kbd data-kb="Esc" data-pad="B">Esc</kbd></button>
+        </div>
+        <div id="ctl-body">
+          <div class="cards" id="ctl-cards">
+            <div class="card c1">
+              <h3>SKATE</h3>
+              <p><b>W</b> push · <b>S</b> brake · <b>A/D</b> steer &amp; spin</p>
+              <p><b>SPACE</b> hold crouch, release ollie · <b>J</b> flip · <b>K</b> grab · <b>L</b> grind · <b>SHIFT</b> tap manual</p>
+              <p>Balance: <b>A/D</b> on rails, <b>W/S</b> in manuals. Hold a direction for trick variants.</p>
+              <p class="touch-help">Touchscreen (Cruise): hold the left side to roll and steer. Tap the right side to jump, and tap again in the air for flips. Swipe down on the right for a manual (up for a nose manual). Grabs, grinds, balance and specials happen on their own. Switch to Pro in Settings → Gameplay → Control Style.</p>
+              <p><b>R</b> record Ghost · <b>T</b> respawn / retry · <b>Z</b> rewind (while recording) · <b>F</b> Freight Rush · <b>B</b> recipe book · <b>G</b> skate shop · <b>ESC</b> menu</p>
+            </div>
+            <div class="card c2">
+              <h3>WALLS</h3>
+              <p>Hold <b>L</b> / pad <b>Y</b> while airborne, approaching a wall at an angle to <b>Wallride</b>.</p>
+              <p><b>SPACE</b> / pad <b>A</b> during the ride to <b>Wallie</b> off, or steer away to drop.</p>
+              <p>Approach a wall steeply and press <b>SPACE</b> / pad <b>A</b> for a <b>Wallplant</b>.</p>
+              <p><b>O</b> / pad <b>LT/RT</b> switches stance. Tap it as you land from vert to <b>Revert</b>, then tap <b>Up-Down</b> / <b>Down-Up</b> to link a manual.</p>
+            </div>
+            <div class="card c3">
+              <h3>BUILD</h3>
+              <p><b>TAB</b> skate / build. Contracts in the top-left unlock pieces and zones.</p>
+              <p><b>C</b> skate / factory · <b>1–9</b> pick · <b>V</b> snap (Smart / Grid / Free) · hold <b>ALT</b> freeform.</p>
+              <p><b>R</b> rotate 15° (<b>Shift+Wheel</b> fine) · <b>LMB</b> place (drag freeform rails) · <b>RMB / X</b> delete</p>
+              <p><b>WASD</b> pan · <b>Q/E</b> turn · <b>F</b> filter crate · <b>U / Ctrl+Z</b> undo · <b>B</b> recipes</p>
+            </div>
+            <div class="card c4">
+              <h3>PAD</h3>
+              <p><b>A</b> ollie / wallie / plant · <b>X</b> flip · <b>B</b> grab · <b>Y</b> grind / wallride · <b>LT/RT</b> switch / revert · stick <b>Up-Down</b> manual</p>
+              <p><b>START</b> record · <b>SELECT</b> build</p>
+              <p>Build: stick cursor · <b>A</b> place · <b>B</b> delete · <b>Y</b> rotate · <b>X</b> snap · <b>LB/RB</b> piece · <b>LS</b> category</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="confirm-modal" class="hidden" role="alertdialog" aria-modal="true" aria-labelledby="cf-title">
+      <div id="confirm-card" class="glass">
+        <div id="cf-title" class="cf-title"></div>
+        <div id="cf-body" class="cf-body"></div>
+        <div class="cf-acts">
+          <button type="button" class="cf-btn cf-no" data-cf="no">CANCEL</button>
+          <button type="button" class="cf-btn cf-yes" data-cf="yes">CONFIRM</button>
+        </div>
       </div>
     </div>
 

@@ -5,7 +5,8 @@ import { SCRAP_SITES } from '../world/map.js';
 /** Junk Cartographer payout: ~5 bounties' worth, most of a Gold deck (see shop.js prices). */
 export const CARTOGRAPHER_CRED = 400;
 
-export const STARTING_PIECES = ['rail', 'kicker', 'quarter', 'smelter', 'ledge'];
+// No 'ledge': the Dispatch Terminals are fixed world statics (MAP.statics), not buildable pieces.
+export const STARTING_PIECES = ['rail', 'kicker', 'quarter', 'smelter'];
 
 /** Display fallback until the world agent registers `stash` on PIECES. */
 export const STASH_META = {
@@ -23,11 +24,11 @@ export function pieceLook(type) {
 }
 
 const ZONE_LABELS = {
-  dock: 'Dock',
-  smelt_hall: 'Smelt Hall',
-  east_bay: 'East Bay',
-  scrapyard: 'Scrapyard',
-  rail_spur: 'Rail Spur',
+  dock: 'Harbor Plaza',
+  smelt_hall: 'Upper Foundry',
+  east_bay: 'Sunken Bowl Yard',
+  scrapyard: 'Scrap Terraces',
+  rail_spur: 'Overpass Deck',
 };
 
 function reqsMet(reqs, stats, haveFn) {
@@ -51,39 +52,53 @@ function contract(id, tier, title, text, reqs, pieces, zones = [], extra = {}) {
   return { id, tier, title, text, reqs, pieces, zones, ...extra };
 }
 
+// Five districts, one raw resource each:
+//   T1 Harbor Plaza (ore) → T2 Sunken Bowl Yard (copper) → T3 Upper Foundry (carbon)
+//   → T4 Scrap Terraces (resin) → T5 Overpass Deck (truck finale).
 export const CONTRACTS = [
+  // ---- Tier 1 · Harbor Plaza · iron ore ----
   contract('fire', 1, 'Fire It Up', 'Smelt 3 ingots at the Smelter Gate.', [
     { stat: 'crafted', item: 'ingot', n: 3, verb: 'smelt', label: 'Smelt 3 ingots' },
   ], ['press', 'railCurve']),
   contract('crew', 1, 'First Crew', 'Record a working Ghost: press R, skate a loop through a machine, then R again at the ring. Any recorded loop counts.', [
     { stat: 'ghostsRecorded', n: 1, verb: 'record', label: 'Record 1 ghost' },
   ], ['railDown', 'bank', 'stash']),
+  contract('sheet', 1, 'Sheet Metal', 'Ship 12 plates off Dispatch. Opens the Drawbridge to the Sunken Bowl Yard.', [
+    { stat: 'shipped', item: 'plate', n: 12, verb: 'ship', label: 'Ship 12 plates' },
+  ], ['mill', 'drawer', 'funbox'], ['east_bay']),
 
-  contract('sheet', 2, 'Sheet Metal', 'Ship 14 plates off the ledge.', [
-    { stat: 'shipped', item: 'plate', n: 14, verb: 'ship', label: 'Ship 14 plates' },
-  ], ['mill', 'funbox'], ['smelt_hall']),
+  // ---- Tier 2 · Sunken Bowl Yard · copper ----
+  contract('cogs', 2, 'Cogs & Copper', 'Ship 16 gears and mine 8 copper: vert-grab the conduits bolted high on the Bowl Yard cliffs.', [
+    { stat: 'shipped', item: 'gear', n: 16, verb: 'ship', label: 'Ship 16 gears' },
+    { stat: 'minedItems', item: 'copper', n: 8, verb: 'mine', label: 'Mine 8 copper' },
+  ], ['winder', 'wallride']),
   contract('scavenger', 2, 'Scavenger', 'Find 3 scrap piles in Harbor Plaza. Heaps and derelict boilers count; grind one to find it.', [
     { stat: 'scrapFound', item: 'dock', n: 3, verb: 'find', label: 'Find 3 scrap piles', lifetime: true },
-  ], ['foundry', 'manualPad']),
-
-  contract('cogs', 3, 'Cogs', 'Ship 24 gears.', [
-    { stat: 'shipped', item: 'gear', n: 24, verb: 'ship', label: 'Ship 24 gears' },
-  ], ['drawer', 'wallride'], ['east_bay']),
-  contract('steel', 3, 'Steel City', 'Ship 18 steel from the Foundry line.', [
-    { stat: 'shipped', item: 'steel', n: 18, verb: 'ship', label: 'Ship 18 steel' },
-  ], ['lathe', 'hubba', 'kinkRail'], ['scrapyard']),
-
-  contract('spun', 4, 'Spun Up', 'Ship 24 wire and 15 bearings.', [
-    { stat: 'shipped', item: 'wire', n: 24, verb: 'ship', label: 'Ship 24 wire' },
-    { stat: 'shipped', item: 'bearing', n: 15, verb: 'ship', label: 'Ship 15 bearings' },
-  ], ['winder', 'assembler', 'spine', 'rainbowRail', 'railBooster']),
-  contract('legend-combo', 4, 'Legend', 'Land a 10× combo.', [
-    { stat: 'bestMult', n: 10, verb: 'combo', label: 'Land a 10× combo', fresh: true },
-  ], [], ['rail_spur']),
-
-  contract('trucks', 5, 'Truck Day', 'Ship 20 skateboard trucks and 10 motors — the flagship line.', [
-    { stat: 'shipped', item: 'truck', n: 20, verb: 'ship', label: 'Ship 20 trucks' },
+  ], ['manualPad']),
+  contract('motors', 2, 'Spin Up', 'Ship 10 motors (wire + gear at the Winder). Opens the Long Climb to the Upper Foundry.', [
     { stat: 'shipped', item: 'motor', n: 10, verb: 'ship', label: 'Ship 10 motors' },
+  ], ['foundry'], ['smelt_hall']),
+
+  // ---- Tier 3 · Upper Foundry · carbon ----
+  contract('carbon-run', 3, 'Carbon Run', 'Harvest 12 carbon: manual across the steaming blast grates on the Upper Foundry.', [
+    { stat: 'minedItems', item: 'carbon', n: 12, verb: 'harvest', label: 'Harvest 12 carbon' },
+  ], ['hubba', 'kinkRail']),
+  contract('steel', 3, 'Steel City', 'Ship 18 steel from the Foundry (ingot + carbon). Opens the Scrap Gate.', [
+    { stat: 'shipped', item: 'steel', n: 18, verb: 'ship', label: 'Ship 18 steel' },
+  ], ['lathe', 'spine'], ['scrapyard']),
+
+  // ---- Tier 4 · Scrap Terraces · resin ----
+  contract('resin-gap', 4, 'Gap Resin', 'Harvest 12 resin: flip or spin through the pods hanging over the Scrap Terraces gaps.', [
+    { stat: 'minedItems', item: 'resin', n: 12, verb: 'harvest', label: 'Harvest 12 resin' },
+  ], ['rainbowRail', 'railBooster']),
+  contract('bearings', 4, 'Bearing Down', 'Ship 15 bearings (steel + resin at the Lathe) and land a 10× combo. Opens the Overpass Deck.', [
+    { stat: 'shipped', item: 'bearing', n: 15, verb: 'ship', label: 'Ship 15 bearings' },
+    { stat: 'bestMult', n: 10, verb: 'combo', label: 'Land a 10× combo', fresh: true },
+  ], ['assembler'], ['rail_spur']),
+
+  // ---- Tier 5 · Overpass Deck · finale ----
+  contract('trucks', 5, 'Truck Day', 'Ship 20 skateboard trucks (motor + bearing at the Assembler): the flagship line.', [
+    { stat: 'shipped', item: 'truck', n: 20, verb: 'ship', label: 'Ship 20 trucks' },
   ], [], [], { legend: true, flavor: 'GRINDWORKS LEGEND' }),
   // Side contract: never gates a tier, stays open after Legend (sandbox) until finished.
   contract('cartographer', 5, 'Junk Cartographer', `Find every scrap pile hidden across the whole map. Pays ${CARTOGRAPHER_CRED} CRED.`, [
@@ -92,6 +107,9 @@ export const CONTRACTS = [
 ];
 
 const TIER_MAX = 5;
+/** Bump when contract ids / tiers are reshuffled so load() can migrate older saves. */
+export const PROGRESSION_VERSION = 2;
+const CONTRACT_IDS = new Set(CONTRACTS.map((c) => c.id));
 
 function pieceName(type) {
   return pieceLook(type)?.name ?? type;
@@ -139,7 +157,7 @@ export class Progression {
   onUnlock(cb) { this._cbs.push(cb); return () => { this._cbs = this._cbs.filter((f) => f !== cb); }; }
 
   isPieceUnlocked(type) {
-    if (this.sandbox) return true;
+    if (this.sandbox || PIECES[type]?.fixed) return true;   // fixed world machines (Dispatch Terminals) are always live
     return this.unlockedPieces.has(type);
   }
 
@@ -204,7 +222,7 @@ export class Progression {
       this.sandbox = true;
       this.tier = TIER_MAX + 1;
       for (const t of Object.keys(PIECES || {})) {
-        if (PIECES[t]?.static) continue;
+        if (PIECES[t]?.static || PIECES[t]?.fixed) continue;
         if (!this.unlockedPieces.has(t)) { this.unlockedPieces.add(t); if (!gainedP.includes(t)) gainedP.push(t); }
       }
     }
@@ -240,6 +258,7 @@ export class Progression {
 
   serialize() {
     return {
+      v: PROGRESSION_VERSION,
       tier: this.tier,
       done: [...this.done],
       pieces: [...this.unlockedPieces],
@@ -253,21 +272,26 @@ export class Progression {
 
   load(d) {
     if (!d) return this;
-    this.tier = d.tier || 1;
-    this.done = new Set(d.done || []);
-    this.unlockedPieces = new Set([...(d.pieces || STARTING_PIECES)]);
+    // Saves from an older contract layout (no `v`): keep what was earned (pieces, zones, matching contract
+    // ids), drop retired ids, re-derive the tier from the done set and re-snapshot baselines from live stats.
+    const legacy = d.v !== PROGRESSION_VERSION;
+    this.done = new Set((Array.isArray(d.done) ? d.done : []).filter((id) => CONTRACT_IDS.has(id)));
+    this.tier = legacy ? 1 : Math.max(1, Math.min(TIER_MAX + 1, Number(d.tier) || 1));
+    // older saves listed 'ledge' as a starting piece: fixed world pieces never sit in the build crate
+    this.unlockedPieces = new Set([...(Array.isArray(d.pieces) ? d.pieces : STARTING_PIECES)].filter((t) => !PIECES[t]?.fixed));
     for (const t of STARTING_PIECES) this.unlockedPieces.add(t);
-    this.unlockedZones = new Set([...(d.zones || ['dock'])]);
+    this.unlockedZones = new Set([...(Array.isArray(d.zones) ? d.zones : ['dock'])]);
     this.unlockedZones.add('dock');
     this.sandbox = !!d.sandbox;
     this.legend = !!d.legend;
-    this.baselines = d.baselines || {};
-    this.comboBest = d.comboBest || 0;
+    this.baselines = legacy || !d.baselines || typeof d.baselines !== 'object' ? {} : d.baselines;
+    this.comboBest = Number(d.comboBest) || 0;
     // rebuild full rewards (pieces, zones, legend/sandbox) from completed contracts
     for (const c of CONTRACTS) {
       if (!this.done.has(c.id)) continue;
       this.applyRewards(c);
     }
+    if (!this.sandbox && this.tier > TIER_MAX) this.tier = TIER_MAX;
     while (this.tier < TIER_MAX && this.contractsInTier().every((c) => c.optional || this.done.has(c.id))) {
       this.tier++;
     }
@@ -293,15 +317,21 @@ export class Progression {
 export function attachProgression(game, existing) {
   const p = existing instanceof Progression ? existing : (game.progression instanceof Progression ? game.progression : new Progression());
   game.progression = p;
-  p.onUnlock(({ contract, pieces, zones }) => {
-    for (const id of zones) game.world?.unlockZone?.(id);
-    game.hud?.celebrateUnlock?.({ contract, pieces, zones });
-    const title = contract.legend ? (contract.flavor || 'GRINDWORKS LEGEND') : `CONTRACT ✓ ${contract.title}`;
-    game.hud?.toast?.(title);
-    if (contract.cred > 0) game.hud?.toast?.(`+${contract.cred} CRED`, 'info');
-    game.build?.refreshHotbar?.();
-    game.build?.refreshPalette?.();
-  });
+  // Idempotent: New Game / Load install fresh Progression instances, but re-attaching the same
+  // instance must never stack a second unlock listener (double toasts / double zone unlocks).
+  if (p._gameHooked !== game) {
+    p._gameHooked = game;
+    p.onUnlock(({ contract, pieces, zones }) => {
+      for (const id of zones) game.world?.unlockZone?.(id);
+      game.hud?.celebrateUnlock?.({ contract, pieces, zones });
+      const title = contract.legend ? (contract.flavor || 'GRINDWORKS LEGEND') : `CONTRACT ✓ ${contract.title}`;
+      game.hud?.toast?.(title);
+      if (contract.cred > 0) game.hud?.toast?.(`+${contract.cred} CRED`, 'info');
+      game.build?.refreshHotbar?.();
+      game.build?.refreshPalette?.();
+      if (zones.length) game.queueDistrictBroadcast?.(zones); // GRIND FM stinger after the gate-drop beat
+    });
+  }
   game.hud?.bindProgression?.(p);
   for (const id of p.unlockedZones) {
     if (id !== 'dock') game.world?.unlockZone?.(id);

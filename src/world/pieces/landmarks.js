@@ -20,6 +20,23 @@ const CARS = [
   { u0: 0.45, v0: 13.1, u1: 3.2, v1: 16.2, h: 1.15 },
 ];
 const BOOM = { u0: 4.2, v0: 1.2, y0: 0.22, u1: CRUSH_W - 0.6, v1: CRUSH_D - 0.8, y1: 2.5 };
+// Skyline Spine Transfer: 10 × 12 m mega-spine, 2.8 m crest. Each face is a circular transition whose slope at
+// the crest is SKY_CREST_SLOPE (steep "near-vert" but < the skater's 1.6 vert-launch threshold), so a crest pop
+// carries you forward over the spine into a transfer instead of turning you around.
+const SKY_W = 5 * CELL, SKY_D = 6 * CELL, SKY_CREST = 2.8, SKY_CREST_SLOPE = 1.4;
+const SKY_R = SKY_CREST / (1 - 1 / Math.hypot(1, SKY_CREST_SLOPE));
+const SKY_RUN = SKY_CREST_SLOPE * SKY_R / Math.hypot(1, SKY_CREST_SLOPE);
+const SKY_U0 = 0.75, SKY_U1 = SKY_W - 0.75, SKY_V = SKY_D / 2;
+const SKY_PILLARS = [{ u: 0.36, v: SKY_V }, { u: SKY_W - 0.36, v: SKY_V }];
+/** Geometry the skater's transfer detection reads (piece.def.skyline). Ring = the hanging Transfer Ring. */
+export const SKYLINE = { width: SKY_W, depth: SKY_D, crestV: SKY_V, crestH: SKY_CREST, u0: SKY_U0, u1: SKY_U1, ring: { u: SKY_W / 2, y: 4.4, r: 0.9 }, archY: SKY_CREST + 2.4 };
+export function skylineSpineH(u, v) {
+  for (const p of SKY_PILLARS) if (Math.abs(u - p.u) <= 0.3 && Math.abs(v - p.v) <= 0.3) return 6.0;
+  if (u < SKY_U0 || u > SKY_U1) return 0;
+  const x = SKY_RUN - Math.abs(v - SKY_V);
+  if (x <= 0) return 0;
+  return Math.min(SKY_CREST, SKY_R - Math.sqrt(Math.max(0, SKY_R * SKY_R - x * x)));
+}
 
 // ---------- Direction G (Vertical Skyway Drydock) architectural palette ----------
 // Warm-cream concrete, matte architectural white, charcoal-navy structure, slate-blue shade,
@@ -90,6 +107,7 @@ function diagStripes(g, S, stripes) {
 // ---------- Signage ----------
 let signMat;
 const SIGN_LABELS = ['DOCK LEDGE', 'THE LADLE', 'COOLING POND', 'CRUSHER ROW', 'THE SPUR'];
+const SKY_LABEL = 'SKYLINE SPINE';
 const SIGN_ACCENTS = [P.yellow, P.coral, P.turq, P.tang, P.cyan];
 function drawSigns(ctx, W) {
   const H = 256;
@@ -126,10 +144,35 @@ function signMaterial() {
   return signMat;
 }
 
+const SIGN_W = 8.6, SIGN_H = 2.55, SIGN_POST = 0.42;
+/**
+ * Collision for a `signBoard(g, i, x, y, z)` (ry = 0) on a landmark with footprint fw × fd cells, as solid boxes in
+ * footprint (u, v) metres for world.heightAt. Default: one wall from the deck to the board top across the whole
+ * sign width (thick enough that a fast skater can't tunnel it). `overhead`: only the two posts are full-height and
+ * the board is a raised slab (rails / track run underneath it).
+ */
+function signSolids(fw, fd, x, y, z, overhead = false) {
+  const u = x + fw * CELL / 2, v = z + fd * CELL / 2, top = y + SIGN_H / 2, t = 0.32;
+  const wall = { u0: u - SIGN_W / 2, u1: u + SIGN_W / 2, v0: v - t, v1: v + t, top };
+  if (!overhead) return [wall];
+  const px = SIGN_W * SIGN_POST, pt = 0.24;
+  return [
+    { u0: u - px - pt, u1: u - px + pt, v0: v - pt, v1: v + pt, top },
+    { u0: u + px - pt, u1: u + px + pt, v0: v - pt, v1: v + pt, top },
+    { ...wall, bottom: y - SIGN_H / 2 },
+  ];
+}
+// Sign placements, shared by build() and the collision volumes so art and solids never drift apart.
+const STARTER_SIGN = [0, 2.15, 3 * CELL / 2 + 0.6];
+const LADLE_SIGN = [0, 3.6, LADLE_D / 2 + 2.6];
+const POND_SIGN = [0, 2.4, -POND_D / 2 - 1.6];
+const CRUSH_SIGN = [-CRUSH_W / 2 + 3.2, 2.8, -CRUSH_D / 2 - 0.4];
+const SPUR_SIGN = [-1.4, 4.2, 1.2];
+
 function signBoard(g, index, x, y, z, ry = 0, both = false) {
-  const h = 2.55, w = 8.6;
-  add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.navy, x - w * 0.42, (y + h / 2) / 2, z, 0, ry, 0);
-  add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.navy, x + w * 0.42, (y + h / 2) / 2, z, 0, ry, 0);
+  const h = SIGN_H, w = SIGN_W;
+  add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.navy, x - w * SIGN_POST, (y + h / 2) / 2, z, 0, ry, 0);
+  add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.navy, x + w * SIGN_POST, (y + h / 2) / 2, z, 0, ry, 0);
   add(g, new THREE.BoxGeometry(w, h, 0.16), M.ink, x, y, z, 0, ry, 0);
   const geo = new THREE.PlaneGeometry(w - 0.28, h - 0.32);
   const uv = geo.attributes.uv;
@@ -335,7 +378,7 @@ function buildLadle(def) {
   }
   for (const x of [-1.15, 1.15]) K.add(new THREE.CylinderGeometry(.2, .2, .1, 12).rotateX(Math.PI / 2), { color: P.coral, at: [x, .55, -hd - .5] });
   kitDone(g, K);
-  signBoard(g, 1, 0, 3.6, hd + 2.6, 0, true);
+  signBoard(g, 1, ...LADLE_SIGN, 0, true);
   return g;
 }
 
@@ -617,11 +660,118 @@ function liveryMaterial(main, accent) {
   return toon(0xffffff, { map: tex, grime: 0.04 });
 }
 
+// ---------- Skyline Spine Transfer: white-and-coral mega-spine under a holographic transfer arch ----------
+function skylineDeckTex() {
+  return canvasTex('skyline-deck', 256, 1024, (g, W, H) => {
+    // v runs 0..SKY_D down the canvas; white panels, slate seams, coral toe bands + an amber crest band.
+    g.fillStyle = P.white; g.fillRect(0, 0, W, H);
+    const r = rng(31);
+    for (let y = 0; y < H; y += 32) { g.fillStyle = shade(P.white, (r() - 0.5) * 0.035); g.fillRect(0, y, W, 32); }
+    g.fillStyle = P.slate; for (let y = 0; y < H; y += 64) g.fillRect(0, y, W, 2);
+    for (let x = 0; x < W; x += 64) g.fillRect(x, 0, 2, H);
+    const vy = (v) => v / SKY_D * H;
+    for (const v of [SKY_V - SKY_RUN, SKY_V + SKY_RUN]) { g.fillStyle = P.coral; g.fillRect(0, vy(v) - 10, W, 20); g.fillStyle = P.navy; g.fillRect(0, vy(v) - 13, W, 3); }
+    for (const dv of [-1.2, 1.2]) { g.fillStyle = P.coral; g.fillRect(0, vy(SKY_V + dv) - 5, W, 10); }
+    g.fillStyle = P.yellow; g.fillRect(0, vy(SKY_V) - 14, W, 28);
+    g.fillStyle = P.ink; g.fillRect(0, vy(SKY_V) - 2, W, 4);
+  }, { wrap: false });
+}
+function skylineTitleTex() {
+  return canvasTex('skyline-title', 1024, 192, (g, W, H) => {
+    g.clearRect(0, 0, W, H);
+    g.fillStyle = 'rgba(14,20,36,0.82)'; g.fillRect(0, 24, W, H - 48);
+    g.fillStyle = P.cyan; g.fillRect(0, 24, W, 8); g.fillRect(0, H - 32, W, 8);
+    g.font = `700 112px ${DISPLAY}`; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillStyle = P.coral; g.fillText(SKY_LABEL, W / 2 + 6, H / 2 + 6, W - 60);
+    g.fillStyle = '#ffffff'; g.fillText(SKY_LABEL, W / 2, H / 2, W - 60);
+  }, { wrap: false });
+}
+function buildSkylineSpine(def) {
+  const g = new THREE.Group(), K = new Kit();
+  const wU = SKY_U1 - SKY_U0;
+  // Riding surface: analytic profile sampled densely toward the crest, panel texture mapped by (u, v).
+  const deckMat = toon(0xffffff, { map: skylineDeckTex(), grime: 0.05, noCache: true });
+  const deck = heightField(wU, SKY_D, (u, v) => skylineSpineH(u + SKY_U0, v), 8, 120, deckMat);
+  const uv = deck.geometry.attributes.uv, pos = deck.geometry.attributes.position;
+  for (let i = 0; i < uv.count; i++) uv.setXY(i, (pos.getX(i) + wU / 2) / wU, 1 - (pos.getZ(i) + SKY_D / 2) / SKY_D);
+  deck.position.set((SKY_U0 + SKY_U1) / 2 - SKY_W / 2, 0, 0); g.add(deck);
+  grindTubes(g, def, M.chrome, 0.085);
+  // Solid slate side walls under both open flanks (outward-facing, so the spine never reads as a hollow shell).
+  for (const [su, out] of [[SKY_U0, -1], [SKY_U1, 1]]) {
+    const shape = new THREE.Shape(), n = 96, sx = (v) => out > 0 ? -(v - SKY_D / 2) : v - SKY_D / 2;
+    shape.moveTo(sx(SKY_V - SKY_RUN), 0);
+    for (let k = 0; k <= n; k++) { const v = SKY_V - SKY_RUN + 2 * SKY_RUN * k / n; shape.lineTo(sx(v), skylineSpineH(SKY_W / 2, v)); }
+    shape.lineTo(sx(SKY_V + SKY_RUN), 0);
+    const wall = new THREE.ShapeGeometry(shape); wall.rotateY(out * Math.PI / 2); wall.translate(su - SKY_W / 2 + out * 0.005, 0, 0);
+    K.add(wall, { color: P.slate });
+  }
+  // Side girders: slate fascia following the profile + coral truss diagonals on both open flanks.
+  const L = (u, v, y) => [u - SKY_W / 2, y, v - SKY_D / 2];
+  for (const su of [SKY_U0 - 0.06, SKY_U1 + 0.06]) {
+    const id = nextInkId();
+    for (let k = 0; k < 24; k++) {
+      const va = SKY_V - SKY_RUN + (2 * SKY_RUN) * k / 24, vb = SKY_V - SKY_RUN + (2 * SKY_RUN) * (k + 1) / 24;
+      const ha = skylineSpineH(SKY_W / 2, va), hb = skylineSpineH(SKY_W / 2, vb), len = Math.hypot(vb - va, hb - ha);
+      K.add(new THREE.BoxGeometry(0.12, 0.22, len + 0.02), { color: P.slateD, ink: id, at: L(su, (va + vb) / 2, (ha + hb) / 2 - 0.1), rot: [-Math.atan2(hb - ha, vb - va), 0, 0] });
+    }
+    for (let k = 1; k < 8; k++) {
+      const v = SKY_V - SKY_RUN + 2 * SKY_RUN * k / 8, h = skylineSpineH(SKY_W / 2, v);
+      if (h < 0.5) continue;
+      K.add(new THREE.BoxGeometry(0.09, h - 0.25, 0.09), { color: P.white, ink: id, at: L(su, v, (h - 0.25) / 2) });
+      const len = Math.hypot(h - 0.3, 2 * SKY_RUN / 8);
+      K.add(new THREE.BoxGeometry(0.06, len, 0.06), { color: P.coral, ink: id, at: L(su, v + (v < SKY_V ? 1 : -1) * SKY_RUN / 8, (h - 0.3) / 2), rot: [(v < SKY_V ? 1 : -1) * Math.atan2(2 * SKY_RUN / 8, h - 0.3), 0, 0] });
+    }
+  }
+  // Toe plates + run-up chevrons on both approaches.
+  for (const v of [SKY_V - SKY_RUN, SKY_V + SKY_RUN]) K.add(new THREE.BoxGeometry(wU, 0.03, 0.22), { color: P.navy, at: L(SKY_W / 2, v, 0.015) });
+  for (const [v, dir] of [[0.3, 1], [SKY_D - 0.3, -1]]) for (const du of [-2.2, 0, 2.2]) {
+    for (const s of [-1, 1]) {
+      const m = addGlow(g, new THREE.BoxGeometry(0.62, 0.02, 0.13), P.coral, du + s * 0.22, 0.012, v - SKY_D / 2, 0, s * dir * 0.62, 0, 1.4);
+      m.receiveShadow = false;
+    }
+  }
+  // Twin pillars (solid in the height field) carrying the holographic Transfer Arch 2.4 m over the crest.
+  const archR = (SKY_PILLARS[1].u - SKY_PILLARS[0].u) / 2, archY0 = SKYLINE.archY - archR;
+  for (const p of SKY_PILLARS) {
+    const id = nextInkId(), [x, , z] = L(p.u, p.v, 0);
+    K.add(chamferBox(0.6, archY0 + 0.4, 0.6, 0.08), { color: P.white, ink: id, at: [x, (archY0 + 0.4) / 2, z] });
+    for (const y of [0.5, 2.0, 3.5]) K.add(new THREE.BoxGeometry(0.64, 0.14, 0.64), { color: P.coral, ink: id, at: [x, y, z] });
+    K.add(new THREE.BoxGeometry(0.7, 0.18, 0.7), { color: P.navy, ink: id, at: [x, 0.09, z] });
+    for (const y of [1.25, 2.75]) addGlow(g, new THREE.BoxGeometry(0.62, 0.05, 0.62), P.cyan, x, y, z, 0, 0, 0, 1.5);
+  }
+  if (archY0 > 0.05) for (const p of SKY_PILLARS) { const [x, , z] = L(p.u, p.v, 0); K.add(new THREE.CylinderGeometry(0.16, 0.2, archY0, 10), { color: P.slate, at: [x, archY0 / 2, z] }); }
+  K.add(new THREE.TorusGeometry(archR + 0.16, 0.09, 8, 48, Math.PI), { color: P.white, at: [0, archY0, 0] });
+  addGlow(g, new THREE.TorusGeometry(archR, 0.07, 8, 56, Math.PI), P.cyan, 0, archY0, 0, 0, 0, 0, 2.0);
+  addGlow(g, new THREE.TorusGeometry(archR - 0.22, 0.035, 6, 56, Math.PI), P.yellow, 0, archY0, 0, 0, 0, 0, 1.6);
+  // Hanging Transfer Ring: fly through it over the crest.
+  const ring = SKYLINE.ring, [rx, , rz] = L(ring.u, SKY_V, 0);
+  addGlow(g, new THREE.TorusGeometry(ring.r, 0.07, 8, 40), P.yellow, rx, ring.y, rz, 0, 0, 0, 2.1);
+  addGlow(g, new THREE.TorusGeometry(ring.r - 0.16, 0.03, 6, 40), P.cyan, rx, ring.y, rz, 0, 0, 0, 1.8);
+  K.add(new THREE.TorusGeometry(ring.r + 0.1, 0.045, 6, 40), { color: P.white, at: [rx, ring.y, rz] });
+  for (const du of [-0.55, 0.55]) K.add(new THREE.CylinderGeometry(0.02, 0.02, SKYLINE.archY - ring.y - ring.r * 0.8, 6), { color: P.slateD, at: [rx + du, (SKYLINE.archY + ring.y + ring.r * 0.8) / 2, rz] });
+  // Title plate riding on top of the arch (both faces).
+  const title = new THREE.MeshBasicMaterial({ map: skylineTitleTex(), transparent: true, toneMapped: false, side: THREE.DoubleSide });
+  const plate = add(g, new THREE.PlaneGeometry(4.4, 0.82), title, 0, SKYLINE.archY + 0.75, 0);
+  plate.castShadow = false; plate.receiveShadow = false; plate.userData.noOutline = true;
+  kitDone(g, K);
+  return g;
+}
+
 export const LANDMARK_PIECES = {
+  skylineSpine: {
+    name: 'Skyline Spine', fw: 5, fd: 6, category: 'skate', static: true, vert: true,
+    blurb: 'Mega-spine under a holographic transfer arch. Pop the crest and land the far side for a Skyline Spine Transfer.',
+    height: (u, v) => skylineSpineH(u, v),
+    skyline: SKYLINE,
+    grind: [path([[SKY_U0 + 0.1, SKY_V, SKY_CREST], [SKY_U1 - 0.1, SKY_V, SKY_CREST]], 'coping')],
+    build() { return buildSkylineSpine(this); },
+  },
   starterSpot: {
     name: 'Dock Manual', fw: 2, fd: 3, category: 'skate', static: true,
     blurb: 'Low pad and a tiny ledge — the first line off spawn.',
     height: (u, v) => u >= 2 * CELL - 0.55 ? 0.55 : 0.32,
+    // DOCK LEDGE billboard stands just behind the pad's south nose (clear of the bollards + perimeter grind).
+    solids: signSolids(2, 3, ...STARTER_SIGN),
     grind: [
       path([[0.08, 0.08, 0.32], [2 * CELL - 0.62, 0.08, 0.32], [2 * CELL - 0.62, 3 * CELL - 0.08, 0.32], [0.08, 3 * CELL - 0.08, 0.32], [0.08, 0.08, 0.32]]),
       path([[2 * CELL - 0.08, 0.08, 0.55], [2 * CELL - 0.08, 3 * CELL - 0.08, 0.55]]),
@@ -641,7 +791,7 @@ export const LANDMARK_PIECES = {
         K.add(new THREE.BoxGeometry(.27, .08, .27), { color: P.ink, at: [CELL - .27, .62, z] });
       }
       kitDone(g, K);
-      signBoard(g, 0, 0, 2.15, -3.4);
+      signBoard(g, 0, ...STARTER_SIGN, 0, true);
       return g;
     },
   },
@@ -649,6 +799,7 @@ export const LANDMARK_PIECES = {
     name: 'The Ladle', fw: 6, fd: 10, category: 'skate', static: true, vert: true, wallride: true,
     blurb: 'Cracked steel half-pipe. Vert walls, coping on both lips.',
     height: (u, v) => ladleH(u, v),
+    solids: signSolids(6, 10, ...LADLE_SIGN),
     grind: [
       path([[0.1, 0.2, LADLE_LIP], [0.1, LADLE_D - 0.2, LADLE_LIP]], 'coping'),
       path([[LADLE_W - 0.1, 0.2, LADLE_LIP], [LADLE_W - 0.1, LADLE_D - 0.2, LADLE_LIP]], 'coping'),
@@ -659,6 +810,7 @@ export const LANDMARK_PIECES = {
     name: 'Cooling Pond', fw: 10, fd: 8, category: 'skate', static: true, vert: true,
     blurb: 'Drained kidney bowl. Shallow to deep, coping all around, a pipe over the deep end.',
     height: (u, v) => pondH(u, v),
+    solids: signSolids(10, 8, ...POND_SIGN),
     grind: [
       path(pondRim(), 'coping'),
       path([[POND_W * 0.22, POND_D * 0.72, 2.15], [POND_W * 0.5, POND_D * 0.72, 3.45], [POND_W * 0.78, POND_D * 0.72, 2.15]], 'pipe'),
@@ -673,7 +825,7 @@ export const LANDMARK_PIECES = {
       for (const m of [ring, dot]) { m.castShadow = false; m.userData.noOutline = true; }
       grindTubes(g, { ...def, grind: [def.grind[0]] }, M.yellow, 0.08);
       grindTubes(g, { ...def, grind: [def.grind[1]] }, M.coral, 0.09);
-      signBoard(g, 2, 0, 2.4, -POND_D / 2 - 1.6);
+      signBoard(g, 2, ...POND_SIGN);
       add(g, new THREE.BoxGeometry(1.1, 0.18, 0.4), M.white, POND_W / 2 - 1.2, 0.1, -POND_D / 2 + 0.6);
       add(g, new THREE.BoxGeometry(1.12, 0.05, 0.42), M.cobalt, POND_W / 2 - 1.2, 0.03, -POND_D / 2 + 0.6);
       // Corner planters with puffy cel shrubs, a pump-house kiosk with roof HVAC, and lamp masts.
@@ -705,6 +857,7 @@ export const LANDMARK_PIECES = {
     name: 'Crusher Row', fw: 8, fd: 10, category: 'skate', static: true, yields: 'scrap',
     blurb: 'Cubed cars for manuals, a fallen crane boom for a long slope grind.',
     height: (u, v) => crushH(u, v),
+    solids: signSolids(8, 10, ...CRUSH_SIGN),
     grind: [path([[BOOM.u0, BOOM.v0, BOOM.y0], [BOOM.u1, BOOM.v1, BOOM.y1]], 'rail')],
     build() {
       const g = new THREE.Group(), def = LANDMARK_PIECES.crusherRow, K = new Kit();
@@ -747,7 +900,7 @@ export const LANDMARK_PIECES = {
       K.add(new THREE.BoxGeometry(1.56, .16, 1.76), { color: P.ink, at: [C.x, .08, C.z], rot: [0, yaw, 0] });
       K.add(new THREE.BoxGeometry(1.6, .14, 1.8), { color: P.yellow, at: [C.x, 1.84, C.z], rot: [0, yaw, 0] });
       kitDone(g, K);
-      signBoard(g, 3, -CRUSH_W / 2 + 3.2, 2.8, -CRUSH_D / 2 - 0.4);
+      signBoard(g, 3, ...CRUSH_SIGN);
       return g;
     },
   },
@@ -755,6 +908,7 @@ export const LANDMARK_PIECES = {
     name: 'The Spur', fw: 6, fd: 18, category: 'skate', static: true,
     blurb: 'Derailed boxcars, double tracks, and a bumper kicker at the stop.',
     height: (u, v) => spurH(u, v),
+    solids: signSolids(6, 18, ...SPUR_SIGN, true), // the board spans the tracks: posts solid, board a raised slab
     grind: [
       path(trackPts(1.35), 'rail'), path(trackPts(3.55), 'rail'),
       ...roofEdges(8.4, 11.2, 2.3, 8.2, 0.28, CAR_Y),
@@ -798,7 +952,7 @@ export const LANDMARK_PIECES = {
       const kick = heightField(5, kickLen, (u, v) => 1.35 * Math.pow(Math.min(1, v / kickLen), 1.7), 4, 8, M.coral);
       kick.position.set(-SPUR_W / 2 + 2.7, 0, SPUR_D / 2 - kickLen / 2); g.add(kick);
       grindTubes(g, { ...def, grind: def.grind.slice(2) }, M.chrome, 0.06);
-      signBoard(g, 4, -1.4, 4.2, 1.2);
+      signBoard(g, 4, ...SPUR_SIGN);
       for (const x of [-SPUR_W / 2 + 0.4, -SPUR_W / 2 + 5]) {
         add(g, new THREE.BoxGeometry(0.35, 1.6, 0.35), M.yellow, x, 0.8, SPUR_D / 2 - 0.3);
         addGlow(g, new THREE.BoxGeometry(0.36, 0.12, 0.36), P.coral, x, 1.66, SPUR_D / 2 - 0.3);

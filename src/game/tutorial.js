@@ -1,5 +1,5 @@
 // First-session coach: walks a new yard through the core loop one step at a time —
-// lay a rail over ore, mine it, build + feed a Smelter, ship off a Dispatch Ledge, then record a Ghost
+// lay a rail over ore, mine it, build + feed a Smelter, ship at the Harbor Pier Dispatch Terminal, then record a Ghost
 // to run that line on its own. Advances on real events / world state; only the closing tip uses a timer.
 // The contracts panel stays hidden until the tutorial ends (see HUD.renderCoach).
 import * as THREE from 'three';
@@ -8,60 +8,65 @@ import { GRID_W } from '../config.js';
 
 const _p = new THREE.Vector3();
 
-// Each step: `kb`/`pad` = what to do, `why` = how it fits the loop. `target` drives the world marker.
+// Each step: `kb`/`pad` = what to do (`touch` = the Cruise touchscreen wording, when it differs), `why` = how it fits the loop. `target` drives the world marker.
 // `dwell` (s) = read-only tip that auto-advances. `hint` (+ `hintAfter` s) = fallback copy if the player stalls.
 export const STEPS = [
   { id: 'push', title: 'Push out',
+    touch: 'Touch and hold the <b>left side</b> to roll · slide your thumb to steer',
     kb: 'Hold <b>W</b> · steer with <b>A/D</b>', pad: 'Hold <b>LS</b> up to push · steer left/right',
     why: 'This yard is your factory. You run it by skating.' },
   { id: 'ollie', title: 'Ollie',
+    touch: '<b>Tap</b> the right side to jump · tap again in the air for a flip',
     kb: 'Hold <b>SPACE</b> to crouch, release to pop', pad: 'Hold <b>A</b> to crouch, release to pop' },
   { id: 'rail', title: 'Lay a rail over the ore',
+    touch: 'Tap <b>BUILD</b>, pick <b>Rail</b>, then drag a rail across the pink crystals',
     kb: '<b>TAB</b> into build, pick <b>Rail</b>, then <b>LMB</b>-drag a rail across the pink crystals',
     pad: '<b>SELECT</b> into build, pick <b>Rail</b>, then hold <b>A</b> and drag across the pink crystals',
     why: 'Ore seams are mined by grinding — but only along a rail laid over them.',
     target: 'ore' },
   { id: 'mine', title: 'Grind for ore',
+    touch: 'Tap <b>SKATE</b> · jump onto your rail and you\u2019ll lock on and grind the seam',
     kb: '<b>TAB</b> back to skate · ollie onto your rail and hold <b>L</b> to grind the seam',
     pad: '<b>SELECT</b> back to skate · ollie onto your rail and hold <b>Y</b> to grind the seam',
     why: 'Every crystal you grind over drops 1 ORE into your bag. Grab 3.',
     target: 'ore', count: 3 },
   { id: 'smelter', title: 'Build a Smelter',
+    touch: 'Tap <b>BUILD</b> · open <b>Factory</b> · place a <b>Smelter</b> near your rail',
     kb: '<b>TAB</b> into build · <b>C</b> for Factory · place a <b>Smelter</b> near your rail',
     pad: '<b>SELECT</b> into build · <b>LS</b> click for Factory · place a <b>Smelter</b> near your rail',
     why: 'Machines turn raw goods into products. The Smelter turns ORE into INGOTS.',
     target: 'ore' },
   { id: 'smelt', title: 'Feed the Smelter',
-    kb: 'Grind to build <b>HEAT</b>, then roll through the Smelter gate with ore in your bag',
-    pad: 'Grind to build <b>HEAT</b>, then roll through the Smelter gate with ore in your bag',
-    why: 'Machines run on trick energy. Grinds make HEAT; the Smelter takes it with your ore.',
-    hint: 'No ingot yet? Grind a rail first so your combo carries HEAT, then hit the gate again.', hintAfter: 25,
+    touch: 'With ore in your bag, jump onto the Smelter\u2019s glowing <b>center rail</b> to grind through',
+    kb: 'With ore in your bag, ollie onto the Smelter\u2019s glowing <b>center rail</b> and hold <b>L</b> to grind through',
+    pad: 'With ore in your bag, ollie onto the Smelter\u2019s glowing <b>center rail</b> and hold <b>Y</b> to grind through',
+    why: 'The Smelter only takes ore while you GRIND its center rail. Grinds also make the HEAT it burns.',
+    hint: 'No ingot yet? You have to GRIND the center rail inside the Smelter \u2014 rolling through won\u2019t drop the ore.', hintAfter: 20,
     target: 'smelter' },
   { id: 'ingot', title: 'Grab the ingot',
-    kb: 'Roll through the Smelter again to pick up the <b>INGOT</b>', pad: 'Roll through the Smelter again to pick up the <b>INGOT</b>',
+    kb: 'Roll or grind through the Smelter again to pick up the <b>INGOT</b>', pad: 'Roll or grind through the Smelter again to pick up the <b>INGOT</b>',
     why: 'Finished goods wait inside the machine until someone skates through to collect them.',
     target: 'smelter' },
-  { id: 'ledge', title: 'Build a Dispatch Ledge',
-    kb: '<b>TAB</b> into build · <b>C</b> for Factory · place a <b>Dispatch Ledge</b>',
-    pad: '<b>SELECT</b> into build · <b>LS</b> click for Factory · place a <b>Dispatch Ledge</b>',
-    why: 'The ledge is where goods leave the yard. Shipping pays CRED and fills contracts.',
-    target: 'smelter' },
   { id: 'ship', title: 'Ship it',
-    kb: 'Grind or roll across the <b>Dispatch Ledge</b> with the ingot in your bag',
-    pad: 'Grind or roll across the <b>Dispatch Ledge</b> with the ingot in your bag',
-    why: 'Rail → Smelter → Ledge. That’s a full production line.',
-    target: 'ledge' },
+    touch: 'Skate south onto the <b>Harbor Pier</b> and jump onto the <b>Dispatch Terminal</b>\u2019s glowing <b>center rail</b> with the ingot in your bag',
+    kb: 'Skate south onto the <b>Harbor Pier</b> · ollie onto the <b>Dispatch Terminal</b>\u2019s glowing <b>center rail</b> and hold <b>L</b> to grind it with the ingot in your bag',
+    pad: 'Skate south onto the <b>Harbor Pier</b> · ollie onto the <b>Dispatch Terminal</b>\u2019s glowing <b>center rail</b> and hold <b>Y</b> to grind it with the ingot in your bag',
+    why: 'Cargo only ships while you GRIND a Dispatch Terminal\u2019s center rail. Rail → Smelter → Dispatch: a full production line. Ride the quarter pipe past it to turn back.',
+    hint: 'Not shipping? Rolling past won\u2019t do it \u2014 GRIND the Dispatch Terminal\u2019s center rail out on the pier.', hintAfter: 20,
+    target: 'dispatch' },
   { id: 'ghost', title: 'Record a Ghost',
-    kb: 'Press <b>R</b>, skate one lap: <b>rail → Smelter → Ledge</b>, then <b>R</b> again at the pink ring',
-    pad: 'Press <b>START</b>, skate one lap: <b>rail → Smelter → Ledge</b>, then <b>START</b> at the pink ring',
+    touch: 'Tap <b>REC</b>, skate one lap: <b>grind seam → grind Smelter rail → grind Dispatch rail</b>, then roll back through the pink ring',
+    kb: 'Press <b>R</b>, skate one lap: <b>grind seam → grind Smelter rail → grind Dispatch rail</b>, then <b>R</b> again at the pink ring',
+    pad: 'Press <b>START</b>, skate one lap: <b>grind seam → grind Smelter rail → grind Dispatch rail</b>, then <b>START</b> at the pink ring',
     why: 'A Ghost replays your lap on loop and works the machines just like you do.',
     target: 'ring' },
   { id: 'crew', title: 'Your crew at work',
     kb: 'Watch your Ghost run the line — it’ll ship on its own', pad: 'Watch your Ghost run the line — it’ll ship on its own',
     why: 'Each Ghost is a worker. Stack more laps and machines to grow the factory.',
-    hint: 'Not shipping? Re-record a lap that grinds the seam, hits the Smelter twice and crosses the Ledge.', hintAfter: 30,
-    target: 'ledge' },
+    hint: 'Not shipping? Re-record a lap that grinds the seam, grinds the Smelter center rail and grinds the Dispatch Terminal rail.', hintAfter: 30,
+    target: 'dispatch' },
   { id: 'shop', title: 'CRED & the shop',
+    touch: 'Shipping earns CRED. Pause → <b>SKATE SHOP</b>',
     kb: 'Shipping earns CRED. Press <b>G</b> for the Skate Shop', pad: 'Shipping earns CRED. Open pause → <b>SKATE SHOP</b>',
     why: 'Spend it on board upgrades and decks. Next up: contracts.',
     hud: 'cred', dwell: 14 },
@@ -70,7 +75,20 @@ export const STEPS = [
 const IDX = Object.fromEntries(STEPS.map((s, i) => [s.id, i]));
 // Pre-rework save indices → the closest step in the current list.
 const LEGACY_IDS = ['push', 'ollie', 'rail', 'smelt', 'ingot', 'ship', 'ghost', 'shop', 'shop', 'shop', null, null];
-const RENAMED = { contract: 'shop' };
+// 'ledge' (Build a Dispatch Ledge) is gone: the Pier Dispatch Terminal is already built, so it resumes at 'ship'.
+const RENAMED = { contract: 'shop', ledge: 'ship' };
+
+/** Nearest Dispatch Terminal (live 'ship' machine) in an unlocked district, to (x, z). */
+export function nearestDispatch(world, x = 0, z = 0) {
+  let best = null, bd = Infinity;
+  for (const p of world?.machinePieces ?? []) {
+    if (p.machine?.kind !== 'ship') continue;
+    if (world.isZoneUnlockedAt && !world.isZoneUnlockedAt(p.cx, p.cz)) continue;
+    const d = Math.hypot(p.cx - x, p.cz - z);
+    if (d < bd) { bd = d; best = p; }
+  }
+  return best;
+}
 
 function findPiece(world, type) {
   if (!world?.pieces) return null;
@@ -231,7 +249,8 @@ export class Tutorial {
       const c = (step.id !== 'rail' && railedOre(w)) || seamCenter(w);
       return c ? { x: c.x, y: w.heightAt?.(c.x, c.z) + 1.4 || 1.4, z: c.z } : null;
     }
-    const p = findPiece(w, step.target);
+    const sk = game.skater?.pos;
+    const p = step.target === 'dispatch' ? nearestDispatch(w, sk?.x, sk?.z) : findPiece(w, step.target);
     if (p) return { x: p.cx, y: (p.y0 ?? 0) + (p.def?.labelY ?? 2.4), z: p.cz };
     return null;
   }
@@ -280,7 +299,6 @@ export class Tutorial {
     // Build steps are state checks, so replaying on a built-up yard (or an old save) skips straight past them.
     if (id === 'rail' && railedOre(w)) return this._advance();
     if (id === 'smelter' && findPiece(w, 'smelter')) return this._advance();
-    if (id === 'ledge' && findPiece(w, 'ledge')) return this._advance();
     if (id === 'ingot' && game.actor?.bag?.includes('ingot')) return this._advance();
 
     if (id === 'ghost') {

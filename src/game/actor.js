@@ -1,8 +1,23 @@
 // An Actor is anything that skates through the factory and interacts with it: the player, or a Ghost.
 // Both share the exact same interaction rules, which is what makes "your run becomes the machine" work.
 import { BAG_CAP, CELL, ITEMS, ECONOMY } from '../config.js';
-import { machineTouch, ENERGY_CAP, stokeFactor, isFinishedGood, shipItems, takeMasterwork } from './machines.js';
+import { machineTouch, touchTrick, ENERGY_CAP, stokeFactor, isFinishedGood, shipItems, takeMasterwork } from './machines.js';
 import { scrapSiteKey } from '../world/map.js';
+
+/** Trick-gated resource tuning (MAP.resources). */
+export const RESOURCE_RULES = {
+  copper: { per: 2, cooldown: 1.1, hint: 'HOLD GRAB FOR COPPER!', hintColor: '#3d8a7a', hintCd: 1.5 },
+  carbon: { tickDist: 3.0, entryCd: 1.0, hint: 'MANUAL ACROSS FOR CARBON!', hintColor: '#e88a28', hintCd: 2.5 },
+  resin: { per: 2, cooldown: 1.1, hint: 'FLIP OR SPIN FOR RESIN!', hintColor: '#b6df3b', hintCd: 1.5 },
+};
+
+/**
+ * Normalise whatever the caller passed as the trick argument of Actor#interact into the unified
+ * trickState shared by the Skater and Ghosts. A bare boolean (legacy) means `grinding`.
+ * @returns {{ grinding:boolean, manual:boolean, flipping:boolean, grabbing:boolean, airborne:boolean,
+ *   spinDeg:number, comboMult:number, comboPoints:number, comboKinds:number }}
+ */
+export function normalizeTrickState(t) { return touchTrick(t); }
 
 export class Actor {
   constructor(name, isGhost = false) {
@@ -31,6 +46,13 @@ export class Actor {
     this.lastActivityKind = null;
     this.interactions = 0;
     this._stats = null;
+    this.trick = normalizeTrickState(false); // last normalised trickState seen by interact()
+    this._resCd = new Map();     // resource id -> { until, air } harvest cooldown / once-per-jump
+    this._hintAt = {};           // resource type -> time the last teaching popup may repeat
+    this._airSerial = 0;         // increments on each take-off (once-per-jump gating)
+    this._wasAir = false;
+    this._carbonRun = null;      // { id, dist, x, z } while manualing a blast grate
+    this._carbonEntryAt = new Map();
   }
 
   resetTally() {
@@ -115,8 +137,15 @@ export class Actor {
     return true;
   }
 
-  /** Per-frame world interaction. `fx` gets popups for feedback. */
-  interact(world, x, y, z, grinding, stats, fx) {
+  /**
+   * Per-frame world interaction. `fx` gets popups for feedback.
+   * `trickState` is the unified { grinding, manual, flipping, grabbing, airborne, spinDeg, comboMult,
+   * comboPoints, comboKinds } object (a bare boolean is still accepted and means `grinding`).
+   */
+  interact(world, x, y, z, trickState, stats, fx) {
+    const trick = normalizeTrickState(trickState);
+    const grinding = trick.grinding;
+    this.trick = trick;
     this._stats = stats;
     if (!this.masterwork) this.masterwork = {};
     if (!this.comboMachines) this.comboMachines = new Set();
@@ -152,22 +181,29 @@ export class Actor {
         this._lastGrindCell = cell;
         stats.grindOn?.(ptype, edge?.kind);
       }
-      while (this._scavDist >= CELL) {
-        this._scavDist -= CELL;
-        const remaining = piece?.scrapRemaining ?? Infinity;
-        if (yields && remaining > 0 && this.addItem(yields)) {
-          let n = 1;
-          // Crusher Row grinds out double scrap; the Rust deck sometimes digs up one more.
-          if (ptype === 'crusherRow' && yields === 'scrap' && n < remaining && this.addItem(yields)) n++;
-          if (n < remaining && this._rustBonus() && this.addItem(yields)) n++;
-          stats.scavenge?.(yields, n, this);
-          const col = ITEMS[yields]?.css ?? '#a85a32';
-          fx?.pop(x, y + 1.6, z, `+${n > 1 ? n + ' ' : ''}${yields.toUpperCase()}`, col, this.isGhost);
+      if (yields === 'scrap') {
+        // Scrap piles are pure collectibles for the contract board — never placed in the player's bag.
+        if (finite && !this.isGhost && (piece?.scrapRemaining ?? 0) > 0) {
+          const found = stats.findScrapSite?.(scrapSiteKey(piece));
+          stats.scavenge?.('scrap', 1, this);
           this.noteActivity('scavenge');
-          // First scrap out of a map site marks it found (player only; refills never re-count).
-          const found = finite && !this.isGhost ? stats.findScrapSite?.(scrapSiteKey(piece)) : null;
-          if (found) fx?.pop(x, y + 2.4, z, `SCRAP PILE FOUND ${found.found}/${found.total}`, '#ffd624', false);
-          if (finite) world.takeScrap(piece, n);
+          if (found) fx?.pop(x, y + 2.2, z, `SCRAP PILE ${found.found}/${found.total}`, '#ffd624', false);
+          else fx?.pop(x, y + 1.8, z, 'SCRAP COLLECTED', '#a85a32', false);
+          world.takeScrap(piece, piece.scrapRemaining);
+        }
+        this._scavDist = 0;
+      } else {
+        while (this._scavDist >= CELL) {
+          this._scavDist -= CELL;
+          const remaining = piece?.scrapRemaining ?? Infinity;
+          if (yields && remaining > 0 && this.addItem(yields)) {
+            let n = 1;
+            if (n < remaining && this._rustBonus() && this.addItem(yields)) n++;
+            stats.scavenge?.(yields, n, this);
+            const col = ITEMS[yields]?.css ?? '#a85a32';
+            fx?.pop(x, y + 1.6, z, `+${n > 1 ? n + ' ' : ''}${yields.toUpperCase()}`, col, this.isGhost);
+            this.noteActivity('scavenge');
+          }
         }
       }
       // The Spur Express: grinding the Spur ships finished goods straight down the line.
@@ -185,6 +221,8 @@ export class Actor {
 
     const hits = world.machinesAt(x, y, z);
     const nowInside = new Set();
+    const now = stats?.now ?? world?.time ?? 0;
+    if (!this._enterAt) this._enterAt = new Map();
     for (const p of hits) {
       if (p.machine.kind === 'stash') {
         const zone = grinding ? p.def.depositZone : p.def.pickupZone;
@@ -195,10 +233,12 @@ export class Actor {
         }
       }
       nowInside.add(p.id);
-      const pops = machineTouch(p.machine, this, stats, grinding, { pieceId: p.id });
+      const entered = !this.inside.has(p.id);
+      if (entered || !this._enterAt.has(p.id)) this._enterAt.set(p.id, now);
+      const pops = machineTouch(p.machine, this, stats, trick, { pieceId: p.id, entered, insideFor: now - this._enterAt.get(p.id) });
       if (pops.length) {
         const kind = p.type || p.def?.machine || p.machine?.kind;
-        const fed = pops.some((pp) => pp.flavor || (typeof pp.text === 'string' && pp.text.includes(' IN')));
+        const fed = pops.some((pp) => !pp.hint && (pp.flavor || (typeof pp.text === 'string' && pp.text.includes(' IN'))));
         if (fed) {
           this.lastFed = kind;
           stats.lastDepositor = this;
@@ -206,17 +246,104 @@ export class Actor {
         }
         let k = 0;
         for (const pp of pops) {
-          fx?.pop(x, y + 1.8 + k * 0.55, z, pp.text, pp.color ?? null, this.isGhost, pp.item, pp.flavor);
+          fx?.pop(x, y + (pp.hint ? 2.0 : 1.8) + k * 0.55, z, pp.text, pp.color ?? null, this.isGhost, pp.item, pp.flavor);
           k++;
         }
-        fx?.machineFlash(p);
+        if (pops.some((pp) => pp.burst)) {
+          // Assembly Bowl finale: celebratory burst over the bowl.
+          fx?.sparks?.(x, y + 1.4, z, 0x18d8ff, 22, 8);
+          fx?.sparks?.(x, y + 1.4, z, 0xffd624, 18, 7);
+          if (!this.isGhost) stats?.onEvent?.('bowlCharged', kind, this);
+        }
+        if (pops.some((pp) => !pp.hint)) fx?.machineFlash(p);
       }
     }
+    for (const id of this._enterAt.keys()) if (!nowInside.has(id)) this._enterAt.delete(id);
     this.inside = nowInside;
+    this._resourceInteract(world, x, y, z, trick, stats, fx);
     if (nowInside.size && this.mult >= 6 && !this._gateCombo) {
       this._gateCombo = true;
       stats.gateCombo?.(this.mult);
     }
     if (this.mult < 6) this._gateCombo = false;
+  }
+
+  // ---------------- trick-gated resource nodes ----------------
+  _resourceInteract(world, x, y, z, trick, stats, fx) {
+    const now = stats?.now ?? world?.time ?? 0;
+    if (trick.airborne && !this._wasAir) this._airSerial++;
+    this._wasAir = trick.airborne;
+    const nodes = world?.resourceNodesAt?.(x, y, z) ?? [];
+    let carbonNode = null;
+    for (const r of nodes) {
+      if (r.type === 'copper') this._airHarvest(world, r, trick.airborne && trick.grabbing, trick.airborne, now, x, y, z, stats, fx);
+      else if (r.type === 'resin') this._airHarvest(world, r, trick.airborne && trick.flipping, trick.airborne, now, x, y, z, stats, fx);
+      else if (r.type === 'carbon' && !carbonNode) carbonNode = r;
+    }
+    this._carbonTick(world, carbonNode, trick, now, x, y, z, stats, fx);
+  }
+
+  /** Copper (airborne Grab) and Resin (airborne Flip / 180°+ Spin): once per jump, 1.1 s cooldown. */
+  _airHarvest(world, r, ok, airborne, now, x, y, z, stats, fx) {
+    const rule = RESOURCE_RULES[r.type];
+    const cd = this._resCd.get(r.id);
+    const spent = cd && (now < cd.until || cd.air === this._airSerial);
+    if (ok) {
+      if (spent) return;
+      this._resCd.set(r.id, { until: now + rule.cooldown, air: this._airSerial });
+      this._harvest(world, r, rule.per, x, y, z, stats, fx, now);
+    } else if (airborne && !spent) this._hint(r.type, now, x, y, z, fx);
+  }
+
+  /** Carbon: +1 on the first manual onto a grate, then +1 per 3 m manualled across it. */
+  _carbonTick(world, r, trick, now, x, y, z, stats, fx) {
+    const rule = RESOURCE_RULES.carbon;
+    if (!r || !trick.manual || trick.airborne || trick.grinding) {
+      // Just fell / stepped out of a grate manual (bail, balance loss): they know the trick — no nag.
+      if (this._carbonRun) this._hintAt.carbon = Math.max(this._hintAt.carbon ?? -Infinity, now + rule.hintCd);
+      this._carbonRun = null;
+      if (r && !trick.airborne && !trick.grinding && !trick.manual) this._hint('carbon', now, x, y, z, fx);
+      return;
+    }
+    let run = this._carbonRun;
+    if (!run || run.id !== r.id) {
+      run = this._carbonRun = { id: r.id, dist: 0, x, z };
+      const last = this._carbonEntryAt.get(r.id) ?? -Infinity;
+      this._carbonEntryAt.set(r.id, now);
+      if (now - last >= rule.entryCd) this._harvest(world, r, 1, x, y, z, stats, fx, now);
+      return;
+    }
+    run.dist += Math.hypot(x - run.x, z - run.z);
+    run.x = x; run.z = z;
+    while (run.dist >= rule.tickDist) {
+      run.dist -= rule.tickDist;
+      this._harvest(world, r, 1, x, y, z, stats, fx, now);
+    }
+  }
+
+  _harvest(world, r, want, x, y, z, stats, fx, now) {
+    const item = r.type;
+    let n = 0;
+    for (let k = 0; k < want; k++) if (this.addItem(item)) { stats?.mine?.(item, this); n++; } else break;
+    if (n > 0 && this._rustBonus() && this.addItem(item)) { stats?.mine?.(item, this); n++; }
+    if (n > 0) {
+      const col = ITEMS[item]?.css ?? '#ffffff';
+      fx?.pop(x, y + 1.6, z, `+${n > 1 ? n + ' ' : ''}${item.toUpperCase()}`, col, this.isGhost);
+      this.noteActivity('mine');
+      world?.flashResource?.(r.id, 1);
+    } else if (!this.isGhost && now >= (this._hintAt.full ?? -Infinity)) {
+      this._hintAt.full = now + 1.5;
+      fx?.pop(x, y + 1.6, z, 'BAG FULL', '#9aa3b2', false);
+      world?.flashResource?.(r.id, 0.35);
+    }
+    return n;
+  }
+
+  _hint(type, now, x, y, z, fx) {
+    if (this.isGhost) return;
+    const rule = RESOURCE_RULES[type];
+    if (now < (this._hintAt[type] ?? -Infinity)) return;
+    this._hintAt[type] = now + rule.hintCd;
+    fx?.pop(x, y + 2.0, z, rule.hint, rule.hintColor, false);
   }
 }

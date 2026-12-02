@@ -15,6 +15,7 @@ export class Sfx {
   constructor() {
     this.ctx = null;
     this._enabled = true;
+    this.volume = 1; // settings: master x effects volume (0..1)
     this._bgm = null;
     this._grindKind = 'rail';
     this._wallOn = false;
@@ -47,7 +48,7 @@ export class Sfx {
     this._resume();
     const c = this.ctx;
     this.master = c.createGain();
-    this.master.gain.value = 0.5;
+    this.master.gain.value = this._enabled ? 0.5 * this.volume : 0;
     this.master.connect(c.destination);
 
     this.boardBus = c.createGain();
@@ -88,7 +89,12 @@ export class Sfx {
   _applyMaster() {
     if (!this.ctx || !this.master) return;
     const t = nowSafe(this.ctx);
-    this.master.gain.setTargetAtTime(this._enabled ? 0.5 : 0, t, 0.04);
+    this.master.gain.setTargetAtTime(this._enabled ? 0.5 * this.volume : 0, t, 0.04);
+  }
+
+  setVolume(v) {
+    this.volume = Math.max(0, Math.min(1, v));
+    this._applyMaster();
   }
 
   _buf(len, fn) {

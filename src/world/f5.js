@@ -1,12 +1,16 @@
 // Headless checks and cameras for F5 landmarks.
 import * as THREE from 'three';
-import { CELL, GRID_W } from '../config.js';
+import { CELL, GRID_W, HALF_W, HALF_H } from '../config.js';
 import { MAP } from './map.js';
 import { PIECES } from './pieces.js';
-import { ladleH, pondH, crushH, spurH } from './pieces/landmarks.js';
+import { gridAlignIssues } from './gridAlign.js';
+import { dispatchChecks, hubPiece } from './dispatchHubs.js';
+import { DISPATCH_HUBS } from './map.js';
+import { ladleH, pondH, crushH, spurH, skylineSpineH, SKYLINE } from './pieces/landmarks.js';
 
-const MARKS = ['starterSpot', 'ladle', 'coolingPond', 'crusherRow', 'theSpur'];
+const MARKS = ['starterSpot', 'ladle', 'coolingPond', 'crusherRow', 'theSpur', 'skylineSpine'];
 const LADLE_D = 10 * CELL;
+const HUB_SHOTS = { dispatchPier: { k: 0 }, dispatchBay: { k: 1 }, dispatchScrap: { k: 2 } };
 const idle = {
   stick: () => ({ x: 0, y: 0 }), held: () => false, pressed: () => false, dirName: () => 'n',
   manualTap: () => null, manualDir: () => null, manualBuffered: () => null, consumeManualTap: () => {},
@@ -32,6 +36,18 @@ function installPose(shot, world) {
   THREE.PerspectiveCamera.prototype.updateMatrixWorld = function (force) {
     if (this.fov > 28 && this.fov < 110) {
       const high = /Hi$/i.test(shot), type = shot.replace(/Hi$/i, '');
+      const hub = HUB_SHOTS[type];
+      if (hub) {
+        // Dispatch hubs: from behind the rider's approach, over the terminal toward the backstop quarter
+        const p = hubPiece(world, DISPATCH_HUBS[hub.k]);
+        if (p) {
+          const y0 = p.y0 ?? 0, a = world.toWorld(p, 5, 12 + (high ? 2 : 16)), b = world.toWorld(p, 5, -4);
+          const side = world.toWorld(p, high ? 5 : 13, 12 + (high ? 2 : 16));
+          this.position.set(side.x, y0 + (high ? 26 : 7), side.z);
+          this.lookAt((a.x + b.x) / 2 * 0.3 + b.x * 0.7, y0 + 1.5, (a.z + b.z) / 2 * 0.3 + b.z * 0.7);
+        }
+        return orig.call(this, force);
+      }
       const p = find(world, MARKS.includes(type) ? type : 'ladle');
       if (p) {
         if (high) lookAt(this, p.cx, 1.2, p.cz, 6, 28);
@@ -39,6 +55,12 @@ function installPose(shot, world) {
         else if (type === 'crusherRow') lookAt(this, p.cx, 1.1, p.cz, 14, 6);
         else if (type === 'coolingPond') lookAt(this, p.cx, 1.3, p.cz, 14, 6.5);
         else if (type === 'ladle') lookAt(this, p.cx, 1.8, p.cz, 16, 8.5);
+        else if (type === 'skylineSpine') {
+          // side-on to the transfer line (along the crest) so both faces + the arch read in profile
+          const along = p.rot % 2 ? [0, 1] : [1, 0], y0 = p.y0 ?? 0;
+          this.position.set(p.cx + along[0] * 15 + along[1] * 5, y0 + 4.8, p.cz + along[1] * 15 + along[0] * 5);
+          this.lookAt(p.cx, y0 + 2.4, p.cz);
+        }
         else lookAt(this, p.cx, 0.7, p.cz, 9, 3.8);
       }
     }
@@ -67,9 +89,10 @@ function occupancy(world) {
   for (const t of MARKS) if (!find(world, t)) fails.push(`missing ${t}`);
   const pond = find(world, 'coolingPond');
   if (pond) {
-    for (const [ci, type] of world.ore) if (type === 'copper') {
-      const i = ci % GRID_W, j = Math.floor(ci / GRID_W);
-      if (world.occ.get(ci) === pond.id) fails.push(`pond covers copper ${i},${j}`);
+    // copper is a wall-conduit resource node now (MAP.resources): its runway cell must stay clear of the pond
+    for (const r of MAP.resources) if (r.type === 'copper') {
+      const i = Math.floor((r.x + (r.nx || 0) * 2 + HALF_W) / CELL), j = Math.floor((r.z + (r.nz || 0) * 2 + HALF_H) / CELL);
+      if (world.occ.get(i + j * GRID_W) === pond.id) fails.push(`pond covers copper ${r.id}`);
     }
   }
   return fails;
@@ -83,6 +106,11 @@ function mathChecks() {
   if (pondH(10, 8) > 0.2) fails.push('pond floor should be flat');
   if (crushH(1.5, 8) < 1) fails.push('car stack height');
   if (Math.abs(spurH(8.4, 11.2) - 3.2) > 0.05) fails.push('boxcar roof height');
+  if (Math.abs(skylineSpineH(SKYLINE.width / 2, SKYLINE.crestV) - SKYLINE.crestH) > 0.02) fails.push('skyline crest height');
+  const crestSlope = (skylineSpineH(5, SKYLINE.crestV) - skylineSpineH(5, SKYLINE.crestV - 0.25)) / 0.25;
+  if (crestSlope >= 1.6 || crestSlope < 1.0) fails.push(`skyline crest slope ${crestSlope.toFixed(2)} must stay a transfer (< 1.6)`);
+  if (skylineSpineH(5, 0.2) > 0.01 || skylineSpineH(5, SKYLINE.depth - 0.2) > 0.01) fails.push('skyline toes must meet the deck');
+  for (const it of gridAlignIssues(PIECES)) if (!it.static) fails.push(`grid align: ${it.type} ${it.msg}`);
   return fails;
 }
 
@@ -111,6 +139,14 @@ function physics(world, game) {
     sk.mode = 'air'; sk.speed = 12; sk.vy = 0; sk.heading = 0;
     const snapped = sk.tryGrind(idle, false);
     if (!snapped || sk.mode !== 'grind') fails.push('coping did not snap');
+  }
+  const sky = find(world, 'skylineSpine');
+  if (sky && game?.skater) {
+    const sk = game.skater, c = world.toWorld(sky, SKYLINE.width / 2, SKYLINE.crestV);
+    sk.pos.set(c.x, SKYLINE.crestH + 0.05 + (sky.y0 ?? 0), c.z);
+    sk.mode = 'air'; sk.speed = 10; sk.vy = 0; sk.heading = sky.rot % 2 ? 0 : Math.PI / 2; sk.noGrindT = 0;
+    if (!sk.tryGrind(idle, false) || sk.mode !== 'grind') fails.push('skyline coping did not snap');
+    sk.mode = 'ground';
   }
   const spur = find(world, 'theSpur');
   if (spur) {
@@ -156,7 +192,9 @@ export function runF5(world, shot) {
   const kind = shot && shot !== '1' ? shot : 'test';
   if (kind === 'test') {
     const fails = [...mathChecks(), ...occupancy(world), ...physics(world, game)];
-    report({ ok: !fails.length, fails });
+    const dispatch = dispatchChecks(world, game);
+    fails.push(...dispatch.fails);
+    report({ ok: !fails.length, fails, dispatch });
     return;
   }
   for (const z of world.zones) if (!z.unlocked) world.unlockZone(z.id);

@@ -5,21 +5,79 @@ import { BAG_CAP, ECONOMY, ITEMS } from '../config.js';
 export const IN_CAP = 12, OUT_CAP = 12, ENERGY_CAP = 60;
 export const STASH_CAP = 24;
 
-/** Multi-input recipes. `input` is the first input id (compat for world.drawLabel). */
+/**
+ * Multi-input recipes (max 2 inputs). `input` is the first input id (compat for world.drawLabel).
+ * Raw → finale: ore → ingot → plate → gear; copper → wire; wire + gear → motor; ingot + carbon → steel;
+ * steel + resin → bearing; motor + bearing → truck.
+ * `depositTrick` (grind | manual | flip | grab | combo) gates depositing inputs (and shipping at Dispatch): see
+ * machineTouch. Picking up finished output is never gated.
+ */
 export const RECIPES = {
-  smelter: { name: 'Smelter', inputs: { ore: 1 }, input: 'ore', output: 'ingot', energy: { heat: 4 }, time: 1.4 },
-  press: { name: 'Press', inputs: { ingot: 1 }, input: 'ingot', output: 'plate', energy: { pressure: 3 }, time: 1.4 },
-  mill: { name: 'Mill', inputs: { plate: 1 }, input: 'plate', output: 'gear', energy: { spin: 3, lift: 2 }, time: 2.0 },
-  foundry: { name: 'Foundry', inputs: { ingot: 1, scrap: 1 }, input: 'ingot', output: 'steel', energy: { heat: 6 }, time: 1.8 },
-  drawer: { name: 'Drawer', inputs: { copper: 1 }, input: 'copper', output: 'wire', energy: { pressure: 2, heat: 2 }, time: 1.3 },
-  lathe: { name: 'Lathe', inputs: { steel: 1, gear: 1 }, input: 'steel', output: 'bearing', energy: { spin: 5 }, time: 2.2 },
-  winder: { name: 'Winder', inputs: { wire: 1, gear: 1 }, input: 'wire', output: 'motor', energy: { lift: 4 }, time: 1.8 },
-  assembler: { name: 'Assembler', inputs: { steel: 1, bearing: 1 }, input: 'steel', output: 'truck', energy: { heat: 2, spin: 2, lift: 2, pressure: 2 }, time: 2.8 },
+  smelter: { name: 'Smelter', inputs: { ore: 1 }, input: 'ore', output: 'ingot', energy: { heat: 4 }, time: 1.4, depositTrick: 'grind' },
+  press: { name: 'Press', inputs: { ingot: 1 }, input: 'ingot', output: 'plate', energy: { pressure: 3 }, time: 1.4, depositTrick: 'manual' },
+  mill: { name: 'Mill', inputs: { plate: 1 }, input: 'plate', output: 'gear', energy: { spin: 3, lift: 2 }, time: 2.0, depositTrick: 'flip' },
+  drawer: { name: 'Drawer', inputs: { copper: 1 }, input: 'copper', output: 'wire', energy: { pressure: 2, heat: 2 }, time: 1.3, depositTrick: 'manual' },
+  winder: { name: 'Winder', inputs: { wire: 1, gear: 1 }, input: 'wire', output: 'motor', energy: { lift: 4 }, time: 1.8, depositTrick: 'grab' },
+  foundry: { name: 'Foundry', inputs: { ingot: 1, carbon: 1 }, input: 'ingot', output: 'steel', energy: { heat: 6 }, time: 1.8, depositTrick: 'grind' },
+  lathe: { name: 'Lathe', inputs: { steel: 1, resin: 1 }, input: 'steel', output: 'bearing', energy: { spin: 5 }, time: 2.2, depositTrick: 'flip' },
+  assembler: { name: 'Assembler', inputs: { motor: 1, bearing: 1 }, input: 'motor', output: 'truck', energy: { heat: 2, spin: 2, lift: 2, pressure: 2 }, time: 2.8, depositTrick: 'combo' },
 };
 
 export function stokeFactor(mult, cap = 4) {
   const c = Number.isFinite(cap) && cap > 0 ? cap : 4;
   return Math.min(c, 1 + (ECONOMY.stokeBonus ?? 0.25) * Math.max(0, (Number(mult) || 1) - 1));
+}
+
+/** Player-facing teaching cue per deposit trick (never shown for Ghosts). */
+export const TRICK_HINTS = {
+  grind: 'GRIND RAIL TO DEPOSIT!',
+  manual: 'MANUAL RUNWAY TO DEPOSIT!',
+  flip: 'FLIP / SPIN GAP TO DEPOSIT!',
+  grab: 'VERT GRAB TO DEPOSIT!',
+  combo: 'COMBO ×3 (2+ TRICKS) TO ASSEMBLE!',
+};
+export const SHIP_HINT = 'GRIND RAIL TO SHIP!';
+const HINT_COLOR = { grind: '#ff9f2e', manual: '#ffd624', flip: '#b6df3b', grab: '#3affd0', combo: '#18d8ff' };
+export const HINT_COOLDOWN = 1.8;
+export const HINT_GRACE = 0.6; // s inside a machine zone before a teaching cue may show
+/** Assembly Bowl: idle seconds before bowlCharge starts to decay, decay rate (per s), charge per combo step. */
+export const BOWL = { idleDecayAfter: 6, decay: 0.12, perStep: 0.2, perKind: 0.1, comboMult: 3, comboKinds: 2 };
+
+/**
+ * Normalise the trick argument of machineTouch: the unified trickState object, or a legacy boolean (= grinding).
+ * @returns {{ grinding:boolean, manual:boolean, flipping:boolean, grabbing:boolean, airborne:boolean,
+ *   spinDeg:number, comboMult:number, comboPoints:number, comboKinds:number }}
+ */
+export function touchTrick(t) {
+  if (t == null || typeof t !== 'object') {
+    return { grinding: !!t, manual: false, flipping: false, grabbing: false, airborne: false, spinDeg: 0, comboMult: 1, comboPoints: 0, comboKinds: 0 };
+  }
+  const kinds = t.comboKinds;
+  return {
+    grinding: !!t.grinding, manual: !!t.manual, flipping: !!t.flipping, grabbing: !!t.grabbing, airborne: !!t.airborne,
+    spinDeg: Number.isFinite(t.spinDeg) ? t.spinDeg : 0,
+    comboMult: Number.isFinite(t.comboMult) ? Math.max(1, t.comboMult) : 1,
+    comboPoints: Number.isFinite(t.comboPoints) ? t.comboPoints : 0,
+    comboKinds: typeof kinds === 'number' ? kinds : kinds?.size ?? (Array.isArray(kinds) ? kinds.length : 0),
+  };
+}
+/** A multi-trick combo big enough to assemble a Truck on its own (×3 with 2+ trick kinds). */
+export const comboReady = (t) => (t?.comboMult ?? 1) >= BOWL.comboMult && (t?.comboKinds ?? 0) >= BOWL.comboKinds;
+/** Does trick state `t` satisfy deposit trick `kind`? (combo also accepts a fully charged bowl, see machineTouch.) */
+export function trickMeets(kind, t) {
+  switch (kind) {
+    case 'grind': return !!t.grinding;
+    case 'manual': return !!t.manual;
+    case 'flip': return !!t.flipping;
+    case 'grab': return !!t.grabbing;
+    case 'combo': return comboReady(t);
+    default: return true;
+  }
+}
+/** The deposit trick a machine kind requires ('ship' ships on grind). */
+export function depositTrickOf(kind) {
+  if (kind === 'ship' || kind === 'stash') return 'grind';
+  return RECIPES[kind]?.depositTrick ?? null;
 }
 
 /** Overclock tiers: 0 = normal, 1 = OVERDRIVE, 2 = REDLINE. */
@@ -94,6 +152,8 @@ export function normalizeMachine(m) {
   for (const f of ['heat', 'spin', 'lift', 'pressure']) if (m.energy[f] == null) m.energy[f] = 0;
   if (!m.inBufs) m.inBufs = {};
   if (rec?.inputs) {
+    // Saves from older recipe sets (e.g. Foundry ingot + scrap) carry buffers for inputs this machine no longer takes.
+    for (const it of Object.keys(m.inBufs)) if (!(it in rec.inputs)) delete m.inBufs[it];
     for (const it of Object.keys(rec.inputs)) {
       if (m.inBufs[it] == null) m.inBufs[it] = 0;
     }
@@ -112,6 +172,11 @@ export function normalizeMachine(m) {
   m.masterworkOut = Math.max(0, Math.min(m.masterworkOut, m.outBuf || 0));
   if (typeof m.masterworkPending !== 'boolean') m.masterworkPending = false;
   if (m.filter === undefined) m.filter = null;
+  if (rec?.depositTrick === 'combo') {
+    m.bowlCharge = Number.isFinite(m.bowlCharge) ? Math.max(0, Math.min(1, m.bowlCharge)) : 0;
+    if (!Number.isFinite(m.bowlIdle)) m.bowlIdle = 0;
+    if (!Number.isFinite(m.bowlBurst)) m.bowlBurst = 0;
+  }
   return m;
 }
 
@@ -127,6 +192,7 @@ export function createMachineState(kind) {
     busy: false, progress: 0, made: 0, pulse: 0, starve: null,
     overclock: 0, overclockTier: 0, circuitBonus: 0, circuitTimer: 0,
     masterworkOut: 0, masterworkPending: false, filter: null,
+    ...(recipe?.depositTrick === 'combo' ? { bowlCharge: 0, bowlIdle: 0, bowlBurst: 0 } : {}),
   };
 }
 
@@ -208,15 +274,58 @@ export function shipItems(items, actor, stats, opts = {}, pops = []) {
   return counts;
 }
 
+function nowOf(stats) {
+  return stats?.now ?? (typeof performance !== 'undefined' ? performance.now() / 1000 : 0);
+}
+
+/** Player-only teaching popup, rate-limited per machine (HINT_COOLDOWN s). */
+function teach(m, actor, stats, ctx, text, color, pops, cd = HINT_COOLDOWN) {
+  if (!actor || actor.isGhost) return;
+  // Give the skater a beat to line up the trick after entering the hall before nagging.
+  if (Number.isFinite(ctx?.insideFor) && ctx.insideFor < HINT_GRACE) return;
+  const now = nowOf(stats), key = ctx?.pieceId ?? m;
+  const at = actor._machineHintAt ??= new Map();
+  if (now < (at.get(key) ?? -Infinity)) return;
+  at.set(key, now + cd);
+  pops.push({ text, color, hint: true });
+}
+
 /**
- * Called every frame an actor is inside a machine zone. Returns a list of {text, color} popups.
- * Optional `ctx` = { pieceId } identifies the machine for Hot Circuit tracking (falls back to the machine object).
+ * Assembly Bowl charge: every new combo step / trick kind landed inside the bowl adds charge; a ×3 combo with
+ * 2+ trick kinds fills it outright. Returns the charge gained this touch.
  */
-export function machineTouch(m, actor, stats, grinding = false, ctx = null) {
+function chargeBowl(m, actor, trick, ctx) {
+  const st = actor._bowl ??= { key: null, mult: 1, kinds: 0 };
+  const key = ctx?.pieceId ?? m;
+  if (st.key !== key || ctx?.entered || trick.comboMult < st.mult || trick.comboKinds < st.kinds) {
+    // fresh visit (or the combo ended): baseline on what the actor carried in
+    st.key = key; st.mult = trick.comboMult; st.kinds = trick.comboKinds;
+  }
+  const before = m.bowlCharge || 0;
+  let gain = BOWL.perStep * Math.max(0, trick.comboMult - st.mult) + BOWL.perKind * Math.max(0, trick.comboKinds - st.kinds);
+  st.mult = trick.comboMult; st.kinds = trick.comboKinds;
+  if (comboReady(trick)) gain = Math.max(gain, 1 - before);
+  if (gain > 0) m.bowlCharge = Math.min(1, before + gain);
+  if (gain > 0 || trick.grinding || trick.manual || trick.flipping || trick.grabbing || trick.airborne) m.bowlIdle = 0;
+  return (m.bowlCharge || 0) - before;
+}
+
+/**
+ * Called every frame an actor is inside a machine zone. Returns a list of {text, color} popups
+ * (teaching cues carry `hint: true`).
+ * `trick` is the unified trickState ({ grinding, manual, flipping, grabbing, airborne, spinDeg, comboMult,
+ * comboPoints, comboKinds }); a bare boolean is still accepted and means `grinding`.
+ * Depositing inputs (and shipping at Dispatch) needs the recipe's `depositTrick`; picking up finished
+ * output never does. Optional `ctx` = { pieceId, entered } identifies the machine for Hot Circuit tracking,
+ * teaching-cue cooldowns and Assembly Bowl visits (falls back to the machine object).
+ */
+export function machineTouch(m, actor, stats, trickArg = false, ctx = null) {
   const pops = [];
-  if (m.kind === 'stash') return stashTouch(m, actor, grinding, pops);
+  const trick = touchTrick(trickArg);
+  if (m.kind === 'stash') return stashTouch(m, actor, trick.grinding, pops);
   if (m.kind === 'ship') {
     if (actor.bag.length === 0) return pops;
+    if (!trick.grinding) { teach(m, actor, stats, ctx, SHIP_HINT, HINT_COLOR.grind, pops); return pops; }
     const items = actor.bag.slice();
     const masterwork = {};
     for (const it of new Set(items)) { const k = takeMasterwork(actor, items, it, Infinity); if (k) masterwork[it] = k; }
@@ -230,17 +339,41 @@ export function machineTouch(m, actor, stats, grinding = false, ctx = null) {
   normalizeMachine(m);
   const r = m.recipe;
   if (!r) return pops;
+  const need = r.depositTrick ?? null;
+  const combo = need === 'combo';
+  let chargeCue = false;
+  if (combo) {
+    const gained = chargeBowl(m, actor, trick, ctx);
+    if (gained > 1e-6 && m.bowlCharge < 1 && actor.bag.some((it) => r.inputs?.[it])) {
+      const n = pops.length;
+      teach(m, actor, stats, { pieceId: `${ctx?.pieceId ?? 'm'}:charge` }, `BOWL CHARGE ${Math.round(m.bowlCharge * 100)}%`, HINT_COLOR.combo, pops, 0.35);
+      chargeCue = pops.length > n;
+    }
+  }
+  const allow = combo ? (m.bowlCharge >= 1 - 1e-6 || comboReady(trick)) : (!need || trickMeets(need, trick));
   let dep = 0;
   const deposited = {};
+  let wanted = false;
   for (let i = actor.bag.length - 1; i >= 0; i--) {
     const it = actor.bag[i];
-    const need = r.inputs?.[it];
-    if (!need) continue;
+    const want = r.inputs?.[it];
+    if (!want) continue;
     if ((m.inBufs[it] || 0) >= IN_CAP) continue;
+    wanted = true;
+    if (!allow) continue;
     actor.bag.splice(i, 1);
     m.inBufs[it] = (m.inBufs[it] || 0) + 1;
     deposited[it] = (deposited[it] || 0) + 1;
     dep++;
+  }
+  if (wanted && !allow && !chargeCue) {
+    const partial = combo && m.bowlCharge > 0.005;
+    teach(m, actor, stats, ctx, partial ? `BOWL CHARGE ${Math.round(m.bowlCharge * 100)}%` : TRICK_HINTS[need], HINT_COLOR[need], pops);
+  }
+  if (combo && dep) {
+    pops.push({ text: 'BOWL CHARGED! TRUCK ASSEMBLING!', color: '#18d8ff', burst: true });
+    m.bowlCharge = 0; m.bowlIdle = 0; m.bowlBurst = 1;
+    if (actor._bowl) { actor._bowl.mult = trick.comboMult; actor._bowl.kinds = trick.comboKinds; }
   }
   // Masterwork inputs are consumed as raw material: drop marks the bag can no longer back up.
   for (const it of Object.keys(deposited)) masterworkCount(actor, actor.bag, it);
@@ -330,6 +463,12 @@ export function machineUpdate(m, dt, stats) {
   if (m.kind === 'ship' || m.kind === 'stash') return false;
   normalizeMachine(m);
   m.pulse = Math.max(0, m.pulse - dt * 2);
+  if (m.bowlCharge != null) {
+    // Assembly Bowl: charge holds while someone is skating it, then bleeds off gently after 6 s idle.
+    m.bowlIdle = (m.bowlIdle || 0) + dt;
+    if (m.bowlIdle > BOWL.idleDecayAfter && m.bowlCharge > 0) m.bowlCharge = Math.max(0, m.bowlCharge - BOWL.decay * dt);
+    m.bowlBurst = Math.max(0, (m.bowlBurst || 0) - dt * 1.5);
+  }
   if (m.overclock > 0) { m.overclock = Math.max(0, m.overclock - dt); if (m.overclock <= 0) m.overclockTier = 0; }
   else if (m.overclockTier) m.overclockTier = 0;
   if (m.circuitTimer > 0) { m.circuitTimer = Math.max(0, m.circuitTimer - dt); if (m.circuitTimer <= 0) m.circuitBonus = 0; }
@@ -389,7 +528,7 @@ function trackStarve(m, dt) {
 /** Why isn't it running? Used by the build-mode tooltip. */
 export function machineStatus(m) {
   if (!m) return 'Idle';
-  if (m.kind === 'ship') return 'Grind to ship cargo';
+  if (m.kind === 'ship') return 'Grind the rail to ship cargo';
   if (m.kind === 'stash') {
     normalizeMachine(m);
     return m.filter ? `Filter: ${m.filter.toUpperCase()} · grind to stash · roll through to grab` : 'Grind to stash · roll through to grab';
@@ -404,7 +543,11 @@ export function machineStatus(m) {
   }
   if (m.outBuf >= OUT_CAP) return 'Output full — come pick it up';
   const missIn = missingInputs(m);
-  if (missIn.length) return `Needs ${missIn.map((it) => it.toUpperCase()).join(' + ')}`;
+  if (missIn.length) {
+    const how = { grind: 'grind', manual: 'manual', flip: 'flip/spin', grab: 'grab', combo: 'combo ×3' }[m.recipe?.depositTrick];
+    const charge = m.bowlCharge > 0.005 ? ` · bowl ${Math.round(m.bowlCharge * 100)}%` : '';
+    return `Needs ${missIn.map((it) => it.toUpperCase()).join(' + ')}${how ? ` (${how} in)` : ''}${charge}`;
+  }
   const missE = missingEnergy(m);
   if (missE.length) return `Needs ${missE.map((f) => f.toUpperCase()).join(' + ')} energy`;
   return 'Idle';

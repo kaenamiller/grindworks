@@ -5,11 +5,11 @@ import { CELL, GRID_W, GRID_H, HALF_W, HALF_H, RAIL_Y, FLAVORS, ITEMS } from '..
 import { PIECES, buildPieceMesh } from './pieces.js';
 import { mergeStaticMeshes } from './batching.js';
 import { railMaterial, railPostMaterial, railSegmentGeometry } from './pieces/skate.js';
-import { buildOreVisuals as buildOreVisualsFor } from './pieces/ore.js';
+import { buildOreVisuals as buildOreVisualsFor, buildResourceVisuals, pointInPit, pitDistance } from './pieces/ore.js';
 import { MAP, scrapSiteKey } from './map.js';
 import { buildZones, zoneMaterials, activeGates, gateOpenEffect } from './zones.js';
 import { grindOverlay, scrapCollapse } from './effects.js';
-import { getTerrain } from './terrain.js';
+import { getTerrain, OVERHANG_REACH, OVERHANG_BODY } from './terrain.js';
 import { LabelSprite, roundRect } from '../render/labels.js';
 import { createMachineState, normalizeMachine, machineUpdate, machineLabelInfo } from '../game/machines.js';
 import { material, concrete, chainLink, stencil, plywood, hazardStripes } from '../render/textures.js';
@@ -49,6 +49,21 @@ function animateConveyor(part, motion, running, dt) {
   map.offset.y = (map.offset.y - dt * motion.speed / motion.tile) % 1;
   part.material.color.setScalar(motion.glow);
 }
+/**
+ * Truck Assembly Combo Charge Ring: dim cyan when empty, brightening and pulsing faster as `bowlCharge`
+ * climbs, shifting to hot amber-white at full charge, with a white flash on the deposit burst.
+ */
+const RING_EMPTY = new THREE.Color('#1e7fb0'), RING_MID = new THREE.Color('#28d8ff'), RING_FULL = new THREE.Color('#ffd23a'), _ringCol = new THREE.Color();
+function animateChargeRing(part, motion, m, dt, gh) {
+  const ch = Math.max(0, Math.min(1, m.bowlCharge || 0)), burst = m.bowlBurst || 0;
+  motion.phase = ((motion.phase || 0) + dt * (1.6 + 10 * ch)) % (Math.PI * 2);
+  motion.shown = (motion.shown ?? ch) + (ch - (motion.shown ?? ch)) * Math.min(1, dt * 6);
+  const c = motion.shown;
+  if (c < .5) _ringCol.copy(RING_EMPTY).lerp(RING_MID, c * 2); else _ringCol.copy(RING_MID).lerp(RING_FULL, (c - .5) * 2);
+  const k = .55 + 1.35 * c + (.12 + .5 * c) * Math.sin(motion.phase) + 2.4 * burst + (gh?.boost > 0 ? gh.boost * .5 : 0);
+  part.material.color.copy(_ringCol).lerp(_ringWhite, Math.min(1, burst)).multiplyScalar(Math.max(.2, k));
+}
+const _ringWhite = new THREE.Color('#ffffff');
 let fenceBoard = null;
 function fenceBoardTexture() {
   if (fenceBoard) return fenceBoard;
@@ -83,6 +98,12 @@ export class World {
     this.root.add(this.railGroup);
     this.oreGroup = new THREE.Group();
     this.root.add(this.oreGroup);
+    // Trick-gated resource nodes (MAP.resources): decorative + trigger only, never collision.
+    this.resources = MAP.resources.map((r) => ({ ...r }));
+    this.resourceGroup = new THREE.Group();
+    this.resourceGroup.name = 'Resource nodes';
+    this.root.add(this.resourceGroup);
+    this._resourceFx = null;
     this.zoneMaterials = zoneMaterials();
     this.zoneGroup = new THREE.Group();
     this.root.add(this.zoneGroup);
@@ -142,6 +163,17 @@ export class World {
   /** Plain road grades (ramps between tiers) and stair sets — not launch surfaces. */
   isSlopeAt(x, z) { return !!this.terrain?.isSlopeAt?.(x, z); }
   isWaterAt(x, z) { return !!this.terrain?.isWaterAt?.(x, z); }
+  /**
+   * The ore excavation whose dug-out opening contains (x, z) — `{ x0, x1, z0, z1, y, poly }` — or null.
+   * `margin` (m) also matches points within that distance of the jagged lip (safe-spot clearance).
+   */
+  isOrePitAt(x, z, margin = 0) {
+    for (const pit of this.orePits ?? []) {
+      if (x < pit.x0 - margin || x > pit.x1 + margin || z < pit.z0 - margin || z > pit.z1 + margin) continue;
+      if (margin > 0 ? pitDistance(pit, x, z) <= margin : pointInPit(pit, x, z)) return pit;
+    }
+    return null;
+  }
   get waterY() { return this.terrain?.waterY ?? -Infinity; }
   inBounds(x, z) {
     return x >= -HALF_W && x < HALF_W && z >= -HALF_H && z < HALF_H;
@@ -259,7 +291,7 @@ export class World {
       p._aabb = polylineAABB(p.pts, 0.55);
     } else {
       p._obb = makeOBB(p.type, p.cx, p.cz, pieceYaw(p));
-      p._aabb = obbAABB(p._obb, 0.05);
+      p._aabb = obbAABB(p._obb, 0.05 + solidReach(p.def ?? PIECES[p.type]));
     }
     const { minX, maxX, minZ, maxZ } = p._aabb;
     for (let bx = Math.floor(minX / PIECE_BUCKET); bx <= Math.floor(maxX / PIECE_BUCKET); bx++) {
@@ -340,7 +372,7 @@ export class World {
       if (!opts.ignoreZones && this.isWaterAt(pt.x, pt.z)) {
         return { ok: false, reason: 'water', y0: 0, minH: 0, maxH: 0, range: 0, needsPlinth: false, obb };
       }
-      if (!opts.ignoreZones && this.terrain?.solidAt?.(pt.x, pt.z)) {
+      if (!opts.ignoreZones && (this.terrain?.solidAt?.(pt.x, pt.z) || this.pieceSolidTopAt(pt.x, pt.z) > -Infinity)) {
         return { ok: false, reason: 'overlap', y0: 0, minH: 0, maxH: 0, range: 0, needsPlinth: false, obb };
       }
       const h = this.baseHeightAt(pt.x, pt.z);
@@ -417,7 +449,8 @@ export class World {
     p.animations = [];
     p.mesh.traverse(o => { if (o.userData.machineMotion) p.animations.push(o); });
     // Collectibles need their own meshes so they can disappear without rebaking the yard.
-    const baked = p.static && !def.scrapCapacity;
+    // Fixed machines (the Dispatch Terminals) keep live meshes: they animate and flash on use.
+    const baked = p.static && !def.scrapCapacity && !def.machine;
     (baked ? this.staticGroup : this.root).add(p.mesh);
     if (baked) this._dirtyStatics = true;
     if (def.machine) {
@@ -434,7 +467,9 @@ export class World {
 
   place(type, i, j, rot = 0, opts = {}) {
     const def = PIECES[type];
-    const ignoreZones = !!def?.static && !!opts.static;
+    // `fixed` defs (the Dispatch Terminal) are world-owned when placed from MAP.statics; legacy saves may still hold
+    // player-placed copies, which load as ordinary (deletable) pieces.
+    const ignoreZones = (!!def?.static || !!def?.fixed) && !!opts.static;
     if (!def || (def.static && !opts.static) || !this._canPlace(type, i, j, rot, ignoreZones)) return null;
     const id = opts.id ?? this.nextId++;
     if (this.pieces.has(id)) return null;
@@ -444,7 +479,7 @@ export class World {
     const ev = this.evaluatePlacement(type, cx, cz, yaw, { ignoreZones, ignoreSlope: ignoreZones, y0: opts.y0 });
     const p = {
       id, type, i, j, rot, cx, cz, yaw, y0: ev.y0, minH: ev.minH, needsPlinth: ev.needsPlinth,
-      free: false, def, static: !!def.static, links: new Set(), axis: opts.axis ?? (rot % 2 === 0 ? 'z' : 'x'),
+      free: false, def, static: !!def.static || ignoreZones, links: new Set(), axis: opts.axis ?? (rot % 2 === 0 ? 'z' : 'x'),
     };
     if (def.scrapCapacity) p.scrapRemaining = opts.scrapRemaining ?? def.scrapCapacity;
     for (const c of this.footprint(type, i, j, rot)) this.occ.set(this.idx(c.i, c.j), id);
@@ -521,7 +556,7 @@ export class World {
   }
 
   placeStatic(type, i, j, rot = 0, scrapRemaining) {
-    if (!PIECES[type]?.static) return null;
+    if (!PIECES[type]?.static && !PIECES[type]?.fixed) return null;
     const p = this.place(type, i, j, rot, { id: this.nextStaticId, static: true, silent: true, scrapRemaining });
     if (p) { this.nextStaticId--; this.emitChange(); }
     return p;
@@ -575,7 +610,7 @@ export class World {
   bakeStatics() {
     if (!this._dirtyStatics) return;
     mergeStaticMeshes(this.staticGroup);
-    for (const p of this.pieces.values()) if (p.static && !p.def.scrapCapacity && p.mesh) {
+    for (const p of this.pieces.values()) if (p.static && !p.def.scrapCapacity && !p.def.machine && p.mesh) {
       p.mesh.removeFromParent(); p.mesh = null;
     }
     this._dirtyStatics = false;
@@ -727,6 +762,9 @@ export class World {
     // solid scenery (kiosk piers, canopy columns, planter bodies, lamp masts, ring pylons, rails, rack legs...)
     const sh = this.terrain?.solidTopAt?.(x, z);
     if (sh > h) h = sh;
+    for (const b of this.oreBarriers ?? []) {
+      if (x >= b.x0 && x <= b.x1 && z >= b.z0 && z <= b.z1 && b.top > h) h = b.top;
+    }
     if (y !== undefined) {
       const oh = this.terrain?.overhangTopAt?.(x, z, y);
       if (oh > h) h = oh;
@@ -734,16 +772,31 @@ export class World {
     const bx = Math.floor(x / PIECE_BUCKET), bz = Math.floor(z / PIECE_BUCKET);
     const set = this._pieceBuckets.get(`${bx},${bz}`);
     if (set) {
+      let solid = -Infinity;
       for (const p of set) {
         if (p.type === 'rail') continue;
         const { u, v } = this.toLocal(p, x, z);
+        if (p.def.solids) solid = Math.max(solid, solidTop(p.def.solids, u, v, y === undefined ? undefined : y - (p.y0 ?? 0)) + (p.y0 ?? 0));
         if (u < 0 || u > p.def.fw * CELL || v < 0 || v > p.def.fd * CELL) continue;
         const ph = (p.y0 ?? 0) + p.def.height(u, v);
         if (p.def.carve) h = ph;
         else if (ph > h) h = ph;
       }
+      if (solid > h) h = solid;
     }
     return h;
+  }
+
+  /** Top of any piece-owned solid volume (landmark sign posts / boards) covering (x, z), or -Infinity. */
+  pieceSolidTopAt(x, z) {
+    const set = this._pieceBuckets.get(`${Math.floor(x / PIECE_BUCKET)},${Math.floor(z / PIECE_BUCKET)}`);
+    let top = -Infinity;
+    if (set) for (const p of set) {
+      if (!p.def?.solids) continue;
+      const { u, v } = this.toLocal(p, x, z);
+      top = Math.max(top, solidTop(p.def.solids, u, v, null) + (p.y0 ?? 0));
+    }
+    return top;
   }
 
   /** Height with an extra hypothetical piece (supports both grid and freeform candidates). */
@@ -771,7 +824,8 @@ export class World {
     const cand = p && p.machine ? [p] : [];
     for (const m of this.machinePieces) {
       if (m === p) continue;
-      if (Math.abs(m.cx - x) < 9 && Math.abs(m.cz - z) < 9) cand.push(m);
+      // 11 m reach: the 14×12 m Truck Assembly bowl's zone must trigger from anywhere inside it.
+      if (Math.abs(m.cx - x) < 11 && Math.abs(m.cz - z) < 11) cand.push(m);
     }
     for (const m of cand) {
       const zn = m.def.zone;
@@ -842,9 +896,21 @@ export class World {
         }
       }
     }
-    // Plaza scenery edges (terrace / plinth / planter rims, kiosk awnings, canopy fascias, hip decks, quarter
+    // Plaza scenery edges (terrace / plinth / planter rims, kiosk awnings, canopy fascias, quarter + west-wall vert
     // coping, stair handrails): fixed world-space paths owned by terrain.js, available once their zone is unlocked.
     for (const path of this.terrain?.grinds ?? []) {
+      if (!this.isZoneUnlockedAt(path.pts[0][0], path.pts[0][2])) continue;
+      const owner = `scenery:${path.id}`, piece = this._sceneryPiece(path);
+      let prev;
+      path.pts.forEach(([x, y, z], k) => {
+        const n = addNode(x, y, z, this.cellIndexAt(x, z), owner, k === 0 || k === path.pts.length - 1);
+        if (prev !== undefined) addEdge(prev, n, path.kind, piece);
+        prev = n;
+      });
+    }
+    // Ore pit containment rims: four straight steel coping lines per excavation (ore.js). Built-in scenery, so
+    // they never count as a player rail over ore (railAtCell / mining / tutorial stay player-rail only).
+    for (const path of this.oreRimGrinds ?? []) {
       if (!this.isZoneUnlockedAt(path.pts[0][0], path.pts[0][2])) continue;
       const owner = `scenery:${path.id}`, piece = this._sceneryPiece(path);
       let prev;
@@ -901,7 +967,7 @@ export class World {
     this._sceneryPieces ??= new Map();
     let p = this._sceneryPieces.get(path.id);
     if (!p) {
-      p = { id: `scenery:${path.id}`, type: 'scenery', static: true, scenery: true, links: new Set(), def: { name: 'Plaza Edge', category: 'skate', vert: false } };
+      p = { id: `scenery:${path.id}`, type: 'scenery', static: true, scenery: true, links: new Set(), def: { name: path.name ?? 'Plaza Edge', category: 'skate', vert: !!path.vert } };
       this._sceneryPieces.set(path.id, p);
     }
     return p;
@@ -1003,13 +1069,68 @@ export class World {
     if (grp.children.length) this.railGroup.add(grp);
   }
 
+  // ---------- trick-gated resource nodes ----------
+  /** A node is harvestable once its owning zone is unlocked. */
+  isResourceOpen(r) {
+    const zone = r.zone ? this.zones.find((z) => z.id === r.zone) : null;
+    if (zone) return !!zone.unlocked;
+    const c = r.x0 != null ? { x: (r.x0 + r.x1) / 2, z: (r.z0 + r.z1) / 2 } : r;
+    return this.isZoneUnlockedAt(c.x, c.z);
+  }
+
+  /** Is (x, y, z) inside node r's trigger volume? Pure maths — no collision side effects. */
+  inResourceVolume(r, x, y, z) {
+    if (r.type === 'copper') {
+      const dx = x - r.x, dz = z - r.z;
+      const out = dx * r.nx + dz * r.nz, lat = -dx * r.nz + dz * r.nx;
+      return out >= -0.6 && out <= 2.6 && Math.abs(lat) <= r.w / 2 + 1.2 && y >= r.y - 1.4 && y <= r.y + 1.6;
+    }
+    if (r.type === 'carbon') {
+      return x >= r.x0 - 0.5 && x <= r.x1 + 0.5 && z >= r.z0 - 0.5 && z <= r.z1 + 0.5 && Math.abs(y - r.y) <= 0.8;
+    }
+    if (r.type === 'resin') {
+      const dx = x - r.x, dz = z - r.z;
+      const along = r.axis === 'z' ? dz : dx, cross = r.axis === 'z' ? dx : dz;
+      return Math.abs(along) <= r.span / 2 + 1.2 && Math.abs(cross) <= r.radius + 1.4 && y >= r.y - 1.5 && y <= r.y + 1.8;
+    }
+    return false;
+  }
+
+  /** Unlocked resource nodes whose trigger volume contains (x, y, z). */
+  resourceNodesAt(x, y, z, includeLocked = false) {
+    const out = [];
+    for (const r of this.resources) {
+      if (!this.inResourceVolume(r, x, y, z)) continue;
+      if (!includeLocked && !this.isResourceOpen(r)) continue;
+      out.push(r);
+    }
+    return out;
+  }
+
+  /** Visual harvest burst on a node (no-op headless / before visuals exist). */
+  flashResource(id, k = 1) { this._resourceFx?.flash(id, k); }
+
   buildOreVisuals() {
-    buildOreVisualsFor(this.ore, (x, z) => this.baseHeightAt(x, z), (i, j) => this.cellCenter(i, j), this.oreGroup);
+    // The excavation art keeps clear of statics, solid scenery and terrain steps (zone locks ignored:
+    // the far seams are built while their districts are still gated).
+    const blocked = (x, z) => {
+      if (!this.inBounds(x, z)) return true;
+      const c = this.cellIndexAt(x, z);
+      if (c >= 0 && this.occ.has(c) && !this.ore.has(c)) return true;
+      return this.terrain?.solidTopAt?.(x, z) > this.baseHeightAt(x, z) + 0.05;
+    };
+    const built = buildOreVisualsFor(this.ore, (x, z) => this.baseHeightAt(x, z), (i, j) => this.cellCenter(i, j), this.oreGroup, { blocked });
+    this.orePits = built.orePits ?? [];
+    this.oreRimGrinds = built.oreRimGrinds ?? [];
+    this.oreBarriers = built.oreBarriers ?? [];
+    this._dirtyRails = true;
+    this._resourceFx = buildResourceVisuals(this.resources, (x, z) => this.baseHeightAt(x, z), this.resourceGroup);
   }
 
   update(dt, stats, fx) {
     this.time += dt;
     this.oreGroup.userData.oreGlow?.update(this.time, this);
+    this._resourceFx?.update(this.time, dt, (r) => this.isResourceOpen(r));
     for (const [key, refill] of this.scrapRefills) {
       if (this.time < refill.readyAt) continue;
       const { type, i, j, rot } = refill.site;
@@ -1045,6 +1166,7 @@ export class World {
           } else if (part.userData._baseEmissive) mat.emissive.copy(part.userData._baseEmissive);
         }
         if (motion.kind === 'conveyor') animateConveyor(part, motion, running, dt);
+        if (motion.kind === 'chargeRing') animateChargeRing(part, motion, m, dt, p.guideHighlight);
         if (motion.kind === 'rollers' && running) {
           motion.angle += dt * motion.speed; rollerRotation.makeRotationX(motion.angle);
           motion.positions.forEach((pos, k) => part.setMatrixAt(k, rollerMatrix.makeTranslation(...pos).multiply(rollerRotation)));
@@ -1221,6 +1343,7 @@ export class World {
     if (data.ore && !legacy) this.ore = new Map(data.ore.map(c => Array.isArray(c) ? c : [c, 'ore']));
     this.buildOreVisuals();
     const pieces = legacy ? (data.pieces ?? []).map(migrateLegacyPiece) : (data.pieces ?? []);
+    const dropped = [], retry = [];
     for (const s of pieces) {
       let machine;
       if (s.machine) {
@@ -1234,13 +1357,31 @@ export class World {
         continue;
       }
       if (s.free && Number.isFinite(s.cx) && Number.isFinite(s.cz)) {
-        this.placeFree(s.type, s.cx, s.cz, s.yaw ?? 0, { id: s.id, y0: s.y0, machine, silent: true });
+        if (!this.placeFree(s.type, s.cx, s.cz, s.yaw ?? 0, { id: s.id, y0: s.y0, machine, silent: true })) retry.push({ s, machine });
         continue;
       }
       const p = this.place(s.type, s.i, s.j, s.rot, { id: s.id, axis: s.axis, y0: s.y0, machine, silent: true });
       if (p) p._links = s.links;
+      else retry.push({ s, machine });
     }
     for (const p of MAP.scrapPiles) this._restoreScrapSite(p, savedScrap);
+    // Second pass, after every piece that still fits and the scrap sites are down: a piece whose footprint grew since
+    // the save (e.g. a resized hall) tries the nearest spots within 4 cells, on a freshly computed foundation, so it
+    // can't bump a neighbour that loads later. Grid rail tiles aren't moved.
+    for (const { s, machine } of retry) {
+      let p = null;
+      if (s.type !== 'rail' && PIECES[s.type]) {
+        for (const [di, dj] of NUDGES) {
+          p = s.free
+            ? this.placeFree(s.type, s.cx + di * CELL, s.cz + dj * CELL, s.yaw ?? 0, { id: s.id, machine, silent: true })
+            : this.place(s.type, s.i + di, s.j + dj, s.rot, { id: s.id, axis: s.axis, machine, silent: true });
+          if (p) break;
+        }
+      }
+      if (!p) dropped.push(s.type);
+    }
+    if (dropped.length) console.warn('[GW load] pieces that no longer fit were dropped:', dropped);
+    this.loadDropped = dropped;
     for (const p of this.pieces.values()) {
       if (p._links) { for (const l of p._links) { const q = this.pieces.get(l); if (p.type === 'rail' && q?.type === 'rail') this.linkRails(p, q); } delete p._links; }
     }
@@ -1250,6 +1391,38 @@ export class World {
 }
 
 const MAP_VERSION = 2;
+/** Load-time fallback offsets (cells) for saved pieces that no longer fit, nearest first. */
+const NUDGES = [];
+for (let r = 1; r <= 4; r++) for (let di = -r; di <= r; di++) for (let dj = -r; dj <= r; dj++) if (Math.max(Math.abs(di), Math.abs(dj)) === r) NUDGES.push([di, dj]);
+NUDGES.sort((a, b) => Math.hypot(...a) - Math.hypot(...b));
+
+/**
+ * Top of a piece's solid boxes at footprint coords (u, v), or -Infinity. Boxes with `bottom` are raised slabs
+ * (sign boards over a track): with a feet height `y` they act like terrain overhangs (floor when the feet are near
+ * the top, wall when the body would be inside the slab, ignored underneath); `y === undefined` (plain ground probe)
+ * ignores them, `y === null` (build check) counts them.
+ */
+function solidTop(solids, u, v, y) {
+  let top = -Infinity;
+  for (const b of solids) {
+    if (u < b.u0 || u > b.u1 || v < b.v0 || v > b.v1 || b.top <= top) continue;
+    if (b.bottom > 0 && y !== null && (y === undefined || !(y >= b.top - OVERHANG_REACH || y + OVERHANG_BODY > b.bottom))) continue;
+    top = b.top;
+  }
+  return top;
+}
+const _solidReach = new WeakMap();
+/** How far (m) a piece's solid boxes stick out past its footprint (pads its spatial-hash AABB). */
+function solidReach(def) {
+  if (!def?.solids) return 0;
+  let r = _solidReach.get(def);
+  if (r === undefined) {
+    const W = def.fw * CELL, D = def.fd * CELL;
+    r = Math.max(0, ...def.solids.flatMap(b => [-b.u0, b.u1 - W, -b.v0, b.v1 - D]));
+    _solidReach.set(def, r);
+  }
+  return r;
+}
 const LEGACY_DI = 50, LEGACY_DJ = 87;  // old dock (i0 20, j0 24) → harbor starter (70, 111)
 function migrateLegacyPiece(s) {
   const dx = LEGACY_DI * CELL, dz = LEGACY_DJ * CELL;

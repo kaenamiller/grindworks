@@ -3,10 +3,14 @@ import { CELL, GRID_W, GRID_H, HALF_W, HALF_H } from '../config.js';
 import { MAP } from '../world/map.js';
 
 const SIZE = 224;
+// Viewport is wider than tall so the whole panel (title + map + coords + legend) reads roughly square.
+const MAP_H = 140;
 const SCALE = SIZE / (GRID_W * CELL);
-const COMPASS_W = 320, COMPASS_H = 42;
+// Compass strip lives inside the minimap panel, between the title and the map.
+const COMPASS_W = SIZE, COMPASS_H = 22, COMPASS_PX_PER_DEG = 1.5;
 const CARDINALS = ['N', 'E', 'S', 'W'];
-const COLORS = { ore: '#f887bd', scrap: '#ffbb67', gate: '#ff736d', build: '#a6d9ff', machine: '#36e2ff' };
+// Scrap piles are deliberately absent — players hunt for them on foot.
+const COLORS = { ore: '#f887bd', gate: '#ff736d', build: '#a6d9ff', machine: '#36e2ff', dispatch: '#ffc23a' };
 const xOnMap = (x) => (x + HALF_W) * SCALE;
 const zOnMap = (z) => (z + HALF_H) * SCALE;
 const wrapDegrees = (deg) => (deg % 360 + 360) % 360;
@@ -32,13 +36,14 @@ export class Minimap {
     this.dirty = true;
     this.direction = new Vector3();
     this.layer = canvas(SIZE, GRID_H * CELL * SCALE);
-    this.map = canvas(SIZE, SIZE, 'North-up yard map centered on the skater');
+    this.map = canvas(SIZE, MAP_H, 'North-up yard map centered on the skater');
     this.tape = canvas(COMPASS_W, COMPASS_H, 'Camera compass');
 
     this.panel = document.createElement('figure');
     this.panel.className = 'minimap';
     this.panel.innerHTML = `
       <figcaption class="minimap-title"><span class="minimap-zone">Yard</span><span><b>N</b> ↑ <kbd title="Toggle navigation HUD">P</kbd></span></figcaption>
+      <div class="minimap-compass"></div>
       <div class="minimap-map">
         <div class="minimap-cross" hidden></div>
         <div class="minimap-tip" hidden></div>
@@ -47,8 +52,8 @@ export class Minimap {
       <div class="minimap-legend">
         <span><i style="--marker: ${COLORS.gate}"></i>Gate</span>
         <span><i style="--marker: ${COLORS.ore}"></i>Ore</span>
-        <span><i style="--marker: ${COLORS.scrap}"></i>Scrap</span>
         <span><i style="--marker: ${COLORS.build}"></i>Build</span>
+        <span><i style="--marker: ${COLORS.dispatch}"></i>Dispatch</span>
       </div>`;
     this.zoneLabel = this.panel.querySelector('.minimap-zone');
     this.mapWrap = this.panel.querySelector('.minimap-map');
@@ -57,7 +62,8 @@ export class Minimap {
     this.coordEl = this.panel.querySelector('.minimap-coords');
     this.mapWrap.prepend(this.map.el);
     this.tape.el.className = 'compass';
-    this.panel.hidden = this.tape.el.hidden = true;
+    this.panel.querySelector('.minimap-compass').append(this.tape.el);
+    this.panel.hidden = true;
     this.lastX = 0;
     this.lastZ = 0;
     this._rx = NaN;
@@ -66,7 +72,7 @@ export class Minimap {
     this._hoverNy = 0;
     this._hoverText = '';
     this._copyTimer = 0;
-    document.getElementById('hud').prepend(this.tape.el, this.panel);
+    document.getElementById('hud').prepend(this.panel);
     this._bindPointer();
 
     world.onChange(() => { this.dirty = true; this._hoverKey = ''; });
@@ -131,8 +137,7 @@ export class Minimap {
     if (gate) bits.push(gate.name);
     const piece = this.world.pieceAtCell(i, j) || this.world.pieceAt(x, z);
     if (piece) {
-      if (piece.def.yields === 'scrap' || piece.def.scrapCapacity) bits.push('scrap pile');
-      else bits.push(piece.def.name || (piece.static ? 'landmark' : 'placed piece'));
+      if (!(piece.def.yields === 'scrap' || piece.def.scrapCapacity)) bits.push(piece.def.name || (piece.static ? 'landmark' : 'placed piece'));
     }
     const ore = this.world.inGrid(i, j) ? this.world.oreAt(this.world.idx(i, j)) : null;
     if (ore) bits.push(ore === 'ore' ? 'ore field' : `${ore} field`);
@@ -143,7 +148,7 @@ export class Minimap {
   _syncHover(moveCross) {
     if (!this._hover) return;
     const x = this.lastX + (this._hoverNx - 0.5) * SIZE / SCALE;
-    const z = this.lastZ + (this._hoverNy - 0.5) * SIZE / SCALE;
+    const z = this.lastZ + (this._hoverNy - 0.5) * MAP_H / SCALE;
     if (moveCross) {
       this.crossEl.hidden = false;
       this.crossEl.style.left = `${this._hoverNx * 100}%`;
@@ -172,7 +177,7 @@ export class Minimap {
     this.active = active;
     const hidden = !active || !this.enabled;
     if (hidden !== this.panel.hidden) {
-      this.panel.hidden = this.tape.el.hidden = hidden;
+      this.panel.hidden = hidden;
       if (hidden) {
         this._hover = false;
         this._hoverKey = '';
@@ -231,10 +236,8 @@ export class Minimap {
 
     for (const p of this.world.pieces.values()) {
       const x = xOnMap(p.cx), z = zOnMap(p.cz);
-      if (p.def.yields === 'scrap') {
-        ctx.fillStyle = COLORS.scrap;
-        ctx.fillRect(x - 1.5, z - 1.5, 3, 3);
-      } else if (!p.static) {
+      if (p.def.yields === 'scrap' || p.def.scrapCapacity) continue;
+      if (!p.static) {
         if (p.pts) {
           ctx.strokeStyle = COLORS.build;
           ctx.lineWidth = 1.5;
@@ -265,6 +268,27 @@ export class Minimap {
     }
     ctx.setLineDash([]);
 
+    // Fixed Dispatch Terminals (3-Hub Triangle): a bold gold footprint + rail stripe, dimmed behind a locked gate.
+    for (const p of this.world.machinePieces) {
+      if (!p.static || p.machine?.kind !== 'ship') continue;
+      const open = this.world.isZoneUnlockedAt(p.cx, p.cz);
+      const w = p.def.fw * CELL * SCALE, d = p.def.fd * CELL * SCALE;
+      ctx.save();
+      ctx.translate(xOnMap(p.cx), zOnMap(p.cz));
+      ctx.rotate(-(p.yaw ?? 0));
+      ctx.globalAlpha = open ? 1 : 0.45;
+      ctx.lineWidth = 2;
+      ctx.strokeStyle = '#102332';
+      ctx.fillStyle = COLORS.dispatch;
+      ctx.beginPath();
+      ctx.rect(-w / 2 - 1, -d / 2 - 1, w + 2, d + 2);
+      ctx.stroke();
+      ctx.fill();
+      ctx.fillStyle = '#102332';
+      ctx.fillRect(-0.75, -d / 2, 1.5, d);   // the centre grind rail, along the terminal
+      ctx.restore();
+    }
+
     ctx.font = '600 11px system-ui, sans-serif';
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
@@ -289,12 +313,12 @@ export class Minimap {
 
   drawMap(pos, heading) {
     const { ctx } = this.map;
-    const half = SIZE / 2;
+    const halfW = SIZE / 2, halfH = MAP_H / 2;
     ctx.fillStyle = '#0b1520';
-    ctx.fillRect(0, 0, SIZE, SIZE);
-    ctx.drawImage(this.layer.el, half - xOnMap(pos.x), half - zOnMap(pos.z), SIZE, GRID_H * CELL * SCALE);
+    ctx.fillRect(0, 0, SIZE, MAP_H);
+    ctx.drawImage(this.layer.el, halfW - xOnMap(pos.x), halfH - zOnMap(pos.z), SIZE, GRID_H * CELL * SCALE);
     ctx.save();
-    ctx.translate(half, half);
+    ctx.translate(halfW, halfH);
     ctx.rotate(bearing(Math.sin(heading), Math.cos(heading)));
     ctx.beginPath();
     ctx.moveTo(0, -9);
@@ -319,27 +343,31 @@ export class Minimap {
   drawCompass(deg) {
     const { ctx } = this.tape;
     const middle = COMPASS_W / 2;
+    const span = middle / COMPASS_PX_PER_DEG + 15;
     ctx.clearRect(0, 0, COMPASS_W, COMPASS_H);
     ctx.textAlign = 'center';
     ctx.textBaseline = 'middle';
-    for (let tick = Math.ceil((deg - 72) / 15) * 15; tick <= deg + 72; tick += 15) {
-      const x = middle + (tick - deg) * 2.2;
+    for (let tick = Math.ceil((deg - span) / 15) * 15; tick <= deg + span; tick += 15) {
+      const x = Math.round(middle + (tick - deg) * COMPASS_PX_PER_DEG);
       const angle = wrapDegrees(tick);
       const cardinal = CARDINALS[angle / 90];
       const major = angle % 30 === 0;
+      // fade toward the strip's ends so it reads as a rolling tape
+      ctx.globalAlpha = Math.max(0.15, 1 - Math.abs(x - middle) / middle);
       ctx.fillStyle = cardinal ? '#eaf4fa' : '#8da9bc';
-      const length = major ? 7 : 4;
-      ctx.fillRect(x, 37 - length, 1, length);
+      const length = major ? 5 : 3;
+      ctx.fillRect(x, COMPASS_H - 1 - length, 1, length);
       if (major) {
-        ctx.font = cardinal ? '700 18px system-ui, sans-serif' : '600 12px system-ui, sans-serif';
-        ctx.fillText(cardinal ?? `${angle}°`, x, 22);
+        ctx.font = cardinal ? '700 12px system-ui, sans-serif' : '600 9px system-ui, sans-serif';
+        ctx.fillText(cardinal ?? `${angle}°`, x, 9);
       }
     }
+    ctx.globalAlpha = 1;
     ctx.fillStyle = '#36e2ff';
     ctx.beginPath();
-    ctx.moveTo(middle - 4, 4);
-    ctx.lineTo(middle + 4, 4);
-    ctx.lineTo(middle, 10);
+    ctx.moveTo(middle - 4, COMPASS_H);
+    ctx.lineTo(middle + 4, COMPASS_H);
+    ctx.lineTo(middle, COMPASS_H - 5);
     ctx.fill();
   }
 

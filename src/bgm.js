@@ -9,6 +9,7 @@ export class Bgm {
   constructor(filenames, { volume = 0.42 } = {}) {
     this.tracks = filenames;
     this.volume = volume;
+    this.baseVolume = volume;
     this.playlist = [];
     this.idx = 0;
     this.lastTrack = null;
@@ -16,11 +17,14 @@ export class Bgm {
     this.active = false;
     this.muted = false;
     this.muffled = false;
+    this.duckMult = 1;    // long-form duck (radio broadcasts): multiplies the target volume
     this.ctx = null;
     this.filter = null;
     this.duckGain = null;
     this._src = null;
     this._onEnd = () => this.advance();
+    this.onTrack = null; // (filename) => void, fired whenever a new track starts
+    this.onSongChange = null; // (finishedFilename) => void, fired when a track ends and the next one starts
   }
 
   /** Fisher-Yates shuffle of the track list, optionally not starting on `avoid`. */
@@ -62,7 +66,7 @@ export class Bgm {
       this.filter.frequency.value = this.muffled ? 720 : 18000;
       this.filter.Q.value = 0.7;
       this.duckGain = ctx.createGain();
-      this.duckGain.gain.value = this.muted ? 0 : this.volume;
+      this.duckGain.gain.value = this._targetVol();
       this._src = ctx.createMediaElementSource(audio);
       this._src.connect(this.filter);
       this.filter.connect(this.duckGain);
@@ -75,7 +79,24 @@ export class Bgm {
   }
 
   _targetVol() {
-    return this.muted ? 0 : this.volume;
+    return this.muted ? 0 : this.volume * this.duckMult;
+  }
+
+  /**
+   * Smoothly hold the music at `mult` x its volume (e.g. 0.22 while The Automator is on air) until
+   * called again with 1. `tau` is the WebAudio time constant (~3 tau to settle).
+   */
+  setDuck(mult = 1, tau = 0.18) {
+    this.duckMult = Math.max(0, Math.min(1, Number.isFinite(mult) ? mult : 1));
+    if (this.duckGain && this.ctx) {
+      const g = this.duckGain.gain;
+      const t = this.ctx.currentTime;
+      g.cancelScheduledValues(t);
+      g.setValueAtTime(g.value, t);
+      g.setTargetAtTime(this._targetVol(), t, tau);
+    } else if (this.audio) {
+      this.audio.volume = this._targetVol();
+    }
   }
 
   start() {
@@ -100,6 +121,7 @@ export class Bgm {
       this.idx = 0;
     }
     this.playIndex(this.playlist[this.idx]);
+    try { this.onSongChange?.(this.lastTrack); } catch { /* radio drops must never break playback */ }
   }
 
   playIndex(track) {
@@ -112,6 +134,7 @@ export class Bgm {
     if (!routed) a.volume = this._targetVol();
     else a.volume = 1;
     a.play().catch(() => {});
+    try { this.onTrack?.(track); } catch { /* UI hook must never break playback */ }
   }
 
   detach() {
@@ -123,6 +146,12 @@ export class Bgm {
     try { this.filter?.disconnect(); } catch { /* */ }
     try { this.duckGain?.disconnect(); } catch { /* */ }
     this._src = this.filter = this.duckGain = null;
+  }
+
+  /** Settings: 0..1 scale on the base music level. */
+  setVolume(v) {
+    this.volume = this.baseVolume * Math.max(0, Math.min(1, v));
+    this.setMuted(this.muted);
   }
 
   setMuted(muted) {
@@ -144,7 +173,7 @@ export class Bgm {
   /** Dip volume by `db` (negative), then restore. */
   duck(db = -6, hold = 0.14, release = 0.55) {
     if (this.muted) return;
-    const base = this.volume;
+    const base = this._targetVol();
     const ducked = base * Math.pow(10, db / 20);
     if (this.duckGain && this.ctx) {
       const g = this.duckGain.gain;
@@ -154,7 +183,7 @@ export class Bgm {
       g.setTargetAtTime(base, t + hold, release);
     } else if (this.audio) {
       this.audio.volume = ducked;
-      setTimeout(() => { if (this.audio && !this.muted) this.audio.volume = base; }, (hold + release) * 1000);
+      setTimeout(() => { if (this.audio && !this.muted) this.audio.volume = this._targetVol(); }, (hold + release) * 1000);
     }
   }
 

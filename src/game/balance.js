@@ -31,9 +31,13 @@ export class Balance {
 
   sens() { return Math.min(B.sensMax, 1 + B.sensRamp * this.T); }
 
-  /** axis: stick input along the meter (-1..1), pushes the needle that way. Returns true on bail. */
-  update(dt, axis, difficulty = 1) {
+  /**
+   * axis: stick input along the meter (-1..1), pushes the needle that way. Returns true on bail.
+   * assist (Cruise controls): the stick is ignored, a steady hand holds the needle, and it can't bail.
+   */
+  update(dt, axis, difficulty = 1, assist = false) {
     if (!this.active) return false;
+    if (assist) axis = Math.max(-1, Math.min(1, -(this.value * 2.5 + this.vel * 0.8)));
     const strength = Number.isFinite(difficulty) && difficulty > 0 ? difficulty : 1;
     this.T += dt;
     const s = this.sens();
@@ -62,6 +66,10 @@ export class Balance {
     const acc = strength * B.tip * s * this.value + drift + B.control * (0.6 + 0.4 * s) * axis - B.damping * this.vel;
     this.vel += acc * dt;
     this.value += this.vel * dt;
+    if (assist) {
+      if (Math.abs(this.value) > 0.6) { this.value = Math.sign(this.value) * 0.6; this.vel *= -0.3; }
+      return false;
+    }
     return Math.abs(this.value) >= 1;
   }
 }

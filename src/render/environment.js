@@ -6,7 +6,8 @@ import { CELL, GRID_W, GRID_H, HALF_W, HALF_H } from '../config.js';
 import { toon, celUniforms } from './toon.js';
 import { PostComposer } from './postprocess.js';
 import { getTerrain, buildTerrainMeshes, waterRects, shoreSegments, WATER_Y, SEABED, RIM_Y, PLANTERS, RING_PYLONS, LAYOUT, PADS, WEAR, QUAY_RAILS, QUAY_RAIL_H, QUAY_RAIL_POST_GAP,
-  WALL_BAYS, WALL_RAILS, WALL_RAIL_H, SCENERY, SIGNS, BOARDS, VIADUCT, kioskPoses, stairRailPath } from '../world/terrain.js';
+  WALL_BAYS, WALL_RAILS, WALL_RAIL_H, SCENERY, SIGNS, BOARDS, VIADUCT, kioskPoses, stairRailPath,
+  WALL_QUARTERS, WQ_SKIN_X0, WQ_LIP, WQ_TOE, WQ_TAPER, WQ_RUN, HUB_QUARTERS, hubQuarterWorld, hubCopingSpan, hubCheeks, COLORS, evalSurface } from '../world/terrain.js';
 import { graffitiTag, poster, smokePuff, rippleRing, paintTag, drawNeon } from './textures.js';
 
 const _d = new THREE.Object3D();
@@ -743,6 +744,8 @@ function addGround(scene) {
   const terrain = getTerrain();
   const groundMat = groundMaterial();
   const { ground, walls } = buildTerrainMeshes(terrain, { groundMat, wallMat: groundMat });
+  // Ground draws first so the ore-pit depth mask (renderOrder -8, world/pieces/ore.js) can open holes in it.
+  ground.traverse((o) => { if (o.isMesh) o.renderOrder = -9; });
   scene.add(ground, walls);
 
   // water: open sea south, bay east, canal and the dry-dock seawalls
@@ -861,6 +864,116 @@ function addSkateDressing(scene, terrain) {
   if (artM) { artM.receiveShadow = true; artM.userData.noOutline = true; artM.name = 'skateWallArt'; scene.add(artM); }
   const body = meshOf(steel, vcToonMat());
   if (body) { body.castShadow = true; body.receiveShadow = true; body.name = 'skateDressing'; scene.add(body); }
+}
+
+// ---------- west-wall vert quarter pipes: smooth poured transition skin, steel coping, painted trim ----------
+// The 1 m terrain mesh can't hold a tight 4.8 m radius, so terrain.js sinks its quads 0.4 m under each quarter and
+// this skin (sampled straight from evalSurface, i.e. exactly the physics surface + 1 cm) is what the rider sees.
+function addWallQuarters(scene) {
+  const skin = [], steel = [];
+  const o = {}, lift = 0.01;
+  const S = (x, z) => evalSurface(x, z, o) + lift;
+  const cols = COLORS.map(c => new THREE.Color(c));
+  // x stations: 0.5 m over the berm + deck, 7.5 cm down the transition (dense where the curve is tight)
+  const xs = [];
+  for (let x = WQ_SKIN_X0; x < WQ_LIP - 1e-6; x += 0.5) xs.push(x);
+  for (let x = WQ_LIP; x < WQ_TOE - 1e-6; x += 0.075) xs.push(x);
+  xs.push(WQ_TOE);
+  for (const q of WALL_QUARTERS) {
+    const pos = [], nor = [], col = [], uv = [];
+    const zs = [];
+    for (let z = q.z0; z < q.z1 - 1e-6; z += 0.5) zs.push(z);
+    zs.push(q.z1 - 1e-4);
+    const nrm = (x, z) => {
+      const e = 0.05, xa = Math.max(WQ_SKIN_X0 + 1e-4, x - e), xb = Math.min(WQ_TOE - 1e-4, x + e);
+      const gx = (S(xb, z) - S(xa, z)) / (xb - xa), gz = (S(x, Math.min(q.z1 - 1e-4, z + e)) - S(x, Math.max(q.z0, z - e))) / (2 * e);
+      return new THREE.Vector3(-gx, 1, -gz).normalize();
+    };
+    for (let j = 0; j + 1 < zs.length; j++) for (let i = 0; i + 1 < xs.length; i++) {
+      const x0 = Math.max(xs[i], WQ_SKIN_X0 + 1e-4), x1 = Math.min(xs[i + 1], WQ_TOE - 1e-4), z0 = zs[j], z1 = zs[j + 1];
+      const cx = (x0 + x1) / 2, cz = (z0 + z1) / 2;
+      evalSurface(cx, cz, o);
+      // same palette as the terrain: 25 transition face, 19 lip band, 18/20 hatched deck, 12 berm
+      const c = cols[o.col] ?? cols[25];
+      const v = [[x0, z0], [x1, z0], [x0, z1], [x1, z1]].map(([x, z]) => ({ x, z, y: S(x, z), n: nrm(x, z) }));
+      for (const k of [0, 2, 1, 1, 2, 3]) {
+        const p = v[k];
+        pos.push(p.x, p.y, p.z); nor.push(p.n.x, p.n.y, p.n.z); col.push(c.r, c.g, c.b); uv.push(p.x / 8, p.z / 8);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.computeBoundingSphere();
+    skin.push(g);
+    // steel coping pipe over the full-height lip (the grind line in terrain.js), charcoal end caps
+    const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+    const za = q.z0 + WQ_TAPER, zb = q.z1 - WQ_TAPER, n = Math.ceil((zb - za) / 1);
+    for (let k = 0; k < n; k++) {
+      const z0 = za + (zb - za) * k / n, z1 = za + (zb - za) * (k + 1) / n;
+      steel.push(vc(rodGeo(V3(WQ_LIP + 0.02, S(WQ_LIP, z0) - 0.03, z0), V3(WQ_LIP + 0.02, S(WQ_LIP, z1) - 0.03, z1), 0.065, 10), '#aeb6c6'));
+    }
+    for (const z of [za, zb]) steel.push(vBox(0.2, 0.16, 0.08, WQ_LIP + 0.02, S(WQ_LIP, z) - 0.05, z, G.char));
+  }
+  // dispatch-hub backstop quarters: same skin + coping, laid out in each quarter's own (v along the rise, a lateral) frame
+  for (const q of HUB_QUARTERS) {
+    const pos = [], nor = [], col = [], uv = [];
+    const vs = [];
+    for (let v = 0; v < WQ_RUN - 1e-6; v += 0.075) vs.push(v);
+    for (let v = WQ_RUN; v < q.skin - 1e-6; v += 0.5) vs.push(v);
+    vs.push(q.skin);
+    const as = [];
+    for (let a = q.a0; a < q.a1 - 1e-6; a += 0.5) as.push(a);
+    as.push(q.a1 - 1e-4);
+    const W = (v, a) => hubQuarterWorld(q, Math.min(Math.max(v, 1e-4), q.skin - 1e-4), a);
+    const nrm = (x, z) => {
+      const e = 0.05;
+      const gx = (S(x + e, z) - S(x - e, z)) / (2 * e), gz = (S(x, z + e) - S(x, z - e)) / (2 * e);
+      return new THREE.Vector3(-gx, 1, -gz).normalize();
+    };
+    for (let j = 0; j + 1 < as.length; j++) for (let i = 0; i + 1 < vs.length; i++) {
+      const p0 = W(vs[i], as[j]), p1 = W(vs[i + 1], as[j + 1]);
+      const x0 = Math.min(p0.x, p1.x), x1 = Math.max(p0.x, p1.x), z0 = Math.min(p0.z, p1.z), z1 = Math.max(p0.z, p1.z);
+      // pull the normal samples just inside the quarter so the finite difference never reads the floor past the toe
+      const ins = (x, z) => { const c = W((vs[i] + vs[i + 1]) / 2, (as[j] + as[j + 1]) / 2); return { x: x + (c.x - x) * 0.02, z: z + (c.z - z) * 0.02 }; };
+      evalSurface((x0 + x1) / 2, (z0 + z1) / 2, o);
+      const c = cols[o.col] ?? cols[25];
+      const v = [[x0, z0], [x1, z0], [x0, z1], [x1, z1]].map(([x, z]) => { const n = ins(x, z); return { x, z, y: S(x, z), n: nrm(n.x, n.z) }; });
+      for (const k of [0, 2, 1, 1, 2, 3]) {
+        const p = v[k];
+        pos.push(p.x, p.y, p.z); nor.push(p.n.x, p.n.y, p.n.z); col.push(c.r, c.g, c.b); uv.push(p.x / 8, p.z / 8);
+      }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.computeBoundingSphere();
+    skin.push(g);
+    const V3 = (x, y, z) => new THREE.Vector3(x, y, z);
+    // coping pipe hugs the lip, 2 cm in toward the toe (as the west-wall quarters)
+    const L = (a) => { const w = hubQuarterWorld(q, WQ_RUN - 0.02, a); return V3(w.x, S(w.x, w.z) - 0.03, w.z); };
+    const [aa, ab] = hubCopingSpan(q), n = Math.ceil((ab - aa) / 1);
+    for (let k = 0; k < n; k++) steel.push(vc(rodGeo(L(aa + (ab - aa) * k / n), L(aa + (ab - aa) * (k + 1) / n), 0.065, 10), '#aeb6c6'));
+    const alongX = q.rise[1] === 'x';
+    if (!q.cheeks) for (const a of [aa, ab]) { const p = L(a); steel.push(vBox(alongX ? 0.08 : 0.2, 0.16, alongX ? 0.2 : 0.08, p.x, p.y - 0.02, p.z, G.char)); }
+    // sealed (water-backed) quarters: poured cheek walls from the floor to 1 m over the deck, coral safety cap + charcoal
+    // base band (terrain.js hubCheeks gives them their collision)
+    for (const c of hubCheeks(q)) {
+      const w = c.x1 - c.x0, d = c.z1 - c.z0, cx = (c.x0 + c.x1) / 2, cz = (c.z0 + c.z1) / 2, h = c.top - c.y0;
+      steel.push(vBox(w, h - 0.12, d, cx, c.y0 + (h - 0.12) / 2, cz, G.conc));
+      steel.push(vBox(w + 0.06, 0.12, d + 0.06, cx, c.top - 0.06, cz, G.coral));
+      steel.push(vBox(w + 0.02, 0.35, d + 0.02, cx, c.y0 + 0.175, cz, G.char));
+    }
+  }
+  const m = new THREE.Mesh(merge(skin), groundMaterial());
+  m.name = 'wallQuarters'; m.receiveShadow = true; m.renderOrder = -9;
+  scene.add(m);
+  const body = meshOf(steel, vcToonMat());
+  if (body) { body.castShadow = true; body.receiveShadow = true; body.name = 'wallQuarterCoping'; scene.add(body); }
 }
 
 // ---------- lived-in ground: multiply-blended grime decals + painted directional chevrons ----------
@@ -2111,6 +2224,7 @@ export function buildEnvironment(scene) {
   const floor = addGround(scene);
   addWallArt(scene);
   addSkateDressing(scene, floor.terrain);
+  addWallQuarters(scene);
   addGroundDecals(scene, floor.terrain);
   addVista(scene);
   const smoke = makePuffs(scene, 'smoke', SMOKE_N);
@@ -2184,9 +2298,12 @@ export function buildEnvironment(scene) {
   const sU = new THREE.Vector3().crossVectors(sL, sR).normalize();
   const sC = new THREE.Vector3();
   let shadowKey = '';
+  let shadowHalf = SHADOW_HALF;
+  let lastShadowX = 0, lastShadowZ = 60;
   function followShadow(x, z) {
+    lastShadowX = x; lastShadowZ = z;
     const gy = floor.terrain.heightAt(x, z);
-    const texel = (SHADOW_HALF * 2) / sun.shadow.mapSize.x;
+    const texel = (shadowHalf * 2) / sun.shadow.mapSize.x;
     sC.set(x, gy, z);
     const u = Math.round(sC.dot(sR) / texel) * texel, v = Math.round(sC.dot(sU) / texel) * texel, w = sC.dot(sL);
     const key = `${u}|${v}|${Math.round(w)}`;
@@ -2197,6 +2314,42 @@ export function buildEnvironment(scene) {
     sun.position.copy(sC).addScaledVector(sL, SHADOW_DIST);
     sun.target.updateMatrixWorld();
     sun.updateMatrixWorld();
+  }
+
+  // Graphics settings: shadow map resolution + coverage ('off' | 'low' | 'medium' | 'high' | 'ultra').
+  // 'low' also throttles map updates, which the renderer side handles (shadowMap.autoUpdate).
+  const SHADOW_Q = { low: [1024, 60], medium: [1024, SHADOW_HALF], high: [2048, SHADOW_HALF], ultra: [4096, 105] };
+  function setShadowQuality(q) {
+    const cfg = SHADOW_Q[q];
+    sun.castShadow = !!cfg;
+    if (!cfg) return;
+    const [size, half] = cfg;
+    if (sun.shadow.mapSize.x !== size) {
+      sun.shadow.mapSize.set(size, size);
+      sun.shadow.map?.dispose();
+      sun.shadow.map = null;
+    }
+    if (half !== shadowHalf) {
+      shadowHalf = half;
+      const sc = sun.shadow.camera;
+      sc.left = -half; sc.right = half; sc.top = half; sc.bottom = -half;
+      sc.updateProjectionMatrix();
+    }
+    shadowKey = '';
+    followShadow(lastShadowX, lastShadowZ);
+  }
+
+  // Effect density ('minimal' | 'reduced' | 'full'): fewer rain streaks / smoke puffs / ripples (transparent overdraw).
+  const fxFull = { rain: rain.mesh.geometry.attributes.position.count, smoke: smoke.mesh.geometry.attributes.position.count, steam: steam.mesh.geometry.attributes.position.count };
+  let rippleN = RIPPLE_N;
+  function setEffects(level) {
+    const k = level === 'minimal' ? 0.25 : level === 'reduced' ? 0.5 : 1;
+    const quads = (n) => Math.max(6, Math.floor((n / 6) * k) * 6);
+    rain.mesh.geometry.setDrawRange(0, quads(fxFull.rain));
+    smoke.mesh.geometry.setDrawRange(0, quads(fxFull.smoke));
+    steam.mesh.geometry.setDrawRange(0, quads(fxFull.steam));
+    rippleN = Math.max(2, Math.round(RIPPLE_N * k));
+    ripples.mesh.count = rippleN;
   }
 
   function setListener(pos) {
@@ -2274,7 +2427,7 @@ export function buildEnvironment(scene) {
     if (hemi) hemi.intensity = ENV.hemiI - w * 0.35;
     sun.intensity = ENV.sunI - w * 0.8;
     const spots = ripples.spots;
-    for (let i = 0; i < RIPPLE_N; i++) {
+    for (let i = 0; i < rippleN; i++) {
       const sp = spots[i % spots.length];
       const u = (t * 0.35 + ripples.phases[i]) % 1;
       const s = (0.4 + u * 2.4) * (sp.rad * 1.6);
@@ -2409,7 +2562,7 @@ export function buildEnvironment(scene) {
 
   return {
     sun, ground: floor.ground, setBuildView, update,
-    setWeather, startle, setListener, bindSfx,
+    setWeather, startle, setListener, bindSfx, setShadowQuality, setEffects,
     get rain() { return rainAmt; },
     get weather() { return weatherMode; },
   };

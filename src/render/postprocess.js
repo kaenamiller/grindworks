@@ -28,7 +28,9 @@
 import * as THREE from 'three';
 import { FullScreenQuad } from 'three/examples/jsm/postprocessing/Pass.js';
 
-const BLOOM_LEVELS = 4;
+const MAX_BLOOM_LEVELS = 5;
+// Graphics quality → bloom chain: levels deep and how far the first level is downsampled (1 = half res).
+const BLOOM_QUALITY = { low: { levels: 3, start: 2 }, high: { levels: 4, start: 1 }, ultra: { levels: 5, start: 1 } };
 
 const FS_VERT = /* glsl */`
 varying vec2 vUv;
@@ -332,8 +334,10 @@ export class PostComposer {
 
     this.down = [];
     this.up = [];
-    for (let i = 0; i < BLOOM_LEVELS; i++) this.down.push(makeTarget(1, 1));
-    for (let i = 0; i < BLOOM_LEVELS - 1; i++) this.up.push(makeTarget(1, 1));
+    for (let i = 0; i < MAX_BLOOM_LEVELS; i++) this.down.push(makeTarget(1, 1));
+    for (let i = 0; i < MAX_BLOOM_LEVELS - 1; i++) this.up.push(makeTarget(1, 1));
+    this.bloomLevels = BLOOM_QUALITY.high.levels;
+    this.bloomStart = BLOOM_QUALITY.high.start;
 
     const downUniforms = () => ({
       tSrc: { value: null }, uSrcTexel: { value: new THREE.Vector2() },
@@ -452,12 +456,24 @@ export class PostComposer {
     this.compositeMat.uniforms.uTexel.value.set(1 / W, 1 / H);
     // 1px ink at 1080p, proportionally thicker on taller (hi-dpi / 4K) framebuffers
     this.inkMat.uniforms.uThickness.value = Math.max(1, Math.round(H / 1080));
-    let bw = W, bh = H;
-    for (let i = 0; i < BLOOM_LEVELS; i++) {
+    let bw = Math.max(1, W >> (this.bloomStart - 1)), bh = Math.max(1, H >> (this.bloomStart - 1));
+    for (let i = 0; i < MAX_BLOOM_LEVELS; i++) {
+      // unused deeper levels shrink to 1x1 so they hold no GPU memory
+      const on = i < this.bloomLevels;
       bw = Math.max(1, bw >> 1); bh = Math.max(1, bh >> 1);
-      this.down[i].setSize(bw, bh);
-      if (i < BLOOM_LEVELS - 1) this.up[i].setSize(bw, bh);
+      this.down[i].setSize(on ? bw : 1, on ? bh : 1);
+      if (i < MAX_BLOOM_LEVELS - 1) this.up[i].setSize(on ? bw : 1, on ? bh : 1);
     }
+  }
+
+  /** 'off' | 'low' (3 levels from 1/4 res) | 'high' (4 levels from 1/2) | 'ultra' (5 levels: wider, smoother glow). */
+  setBloomQuality(q) {
+    this.bloom.enabled = q !== 'off';
+    const cfg = BLOOM_QUALITY[q];
+    if (!cfg || (cfg.levels === this.bloomLevels && cfg.start === this.bloomStart)) return;
+    this.bloomLevels = cfg.levels;
+    this.bloomStart = cfg.start;
+    this.setSize(this.width, this.height);
   }
 
   setPixelRatio() { this.setSize(this.width, this.height); }
@@ -503,7 +519,8 @@ export class PostComposer {
     pf.uKnee.value = Math.max(1e-3, b.knee * Math.max(b.threshold, 0.05));
     this._blit(this.prefilterMat, this.down[0]);
     const du = this.downMat.uniforms;
-    for (let i = 1; i < BLOOM_LEVELS; i++) {
+    const L = this.bloomLevels;
+    for (let i = 1; i < L; i++) {
       const src = this.down[i - 1];
       du.tSrc.value = src.texture;
       du.uSrcTexel.value.set(1 / src.width, 1 / src.height);
@@ -511,8 +528,8 @@ export class PostComposer {
     }
     const uu = this.upMat.uniforms;
     uu.uSpread.value = 1 + b.radius;
-    let low = this.down[BLOOM_LEVELS - 1];
-    for (let i = BLOOM_LEVELS - 2; i >= 0; i--) {
+    let low = this.down[L - 1];
+    for (let i = L - 2; i >= 0; i--) {
       uu.tLow.value = low.texture;
       uu.tCur.value = this.down[i].texture;
       uu.uLowTexel.value.set(1 / low.width, 1 / low.height);
@@ -548,7 +565,7 @@ export class PostComposer {
       const bloomOn = b.enabled !== false && b.strength > 0.0001;
       const cu = this.compositeMat.uniforms;
       cu.tBloom.value = bloomOn ? this._renderBloom() : this._black;
-      cu.uBloom.value = bloomOn ? b.strength / BLOOM_LEVELS : 0;
+      cu.uBloom.value = bloomOn ? b.strength / this.bloomLevels : 0;
 
       // 3. ink mask (skipped entirely when outlines are off)
       const iu = this.inkMat.uniforms;

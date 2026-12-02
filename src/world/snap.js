@@ -1,6 +1,6 @@
 // Hybrid Freeform Building helpers: OBB geometry, smart magnetic snapping, and auto-foundation plinths.
 import * as THREE from 'three';
-import { CELL, RAIL_Y } from '../config.js';
+import { CELL, HALF_H, HALF_W, RAIL_Y } from '../config.js';
 import { PIECES } from './pieces.js';
 import { toon } from '../render/toon.js';
 
@@ -16,6 +16,44 @@ export function wrapAngle(a) {
   a = (a + Math.PI) % TAU;
   if (a < 0) a += TAU;
   return a - Math.PI;
+}
+
+/** ~1° — yaw is treated as a 90° multiple for world-grid quantization. */
+const CARDINAL_ANG = Math.PI / 180;
+
+/** Quarter-turn index 0..3 if yaw is within 1° of a 90° multiple, else null. */
+function cardinalQuarter(yaw) {
+  const k = Math.round(yaw / (Math.PI / 2));
+  if (Math.abs(wrapAngle(yaw - k * (Math.PI / 2))) > CARDINAL_ANG) return null;
+  return ((k % 4) + 4) % 4;
+}
+
+/** Snap a centre so the footprint corner sits on a world grid line. */
+function snapFootprintCenter(def, rawX, rawZ, yaw) {
+  const k = cardinalQuarter(yaw);
+  if (k == null) return { x: rawX, z: rawZ };
+  const odd = k % 2 === 1;
+  const W = odd ? def.fd : def.fw;
+  const D = odd ? def.fw : def.fd;
+  const i = Math.round((rawX + HALF_W) / CELL - W / 2);
+  const j = Math.round((rawZ + HALF_H) / CELL - D / 2);
+  return {
+    x: -HALF_W + (i + W / 2) * CELL,
+    z: -HALF_H + (j + D / 2) * CELL,
+  };
+}
+
+/** Whole-cell offset of a child centre along a neighbour's local axis, relative to the neighbour's corner. */
+function gridStepAlong(qHalf, childHalf, raw) {
+  const origin = -qHalf + childHalf;
+  return origin + Math.round((raw - origin) / CELL) * CELL;
+}
+
+/** Neighbour centreline (parity-adjusted) plus edge-matching rows — not every lattice step. */
+function alignRowTargets(qHalf, childHalf, sameParity, bothCardinal) {
+  const centre = (sameParity || !bothCardinal) ? 0 : gridStepAlong(qHalf, childHalf, 0);
+  if (!bothCardinal) return [centre];
+  return [centre, qHalf - childHalf, -(qHalf - childHalf), qHalf + childHalf, -(qHalf + childHalf)];
 }
 
 export function normalizeAngle(a) {
@@ -128,8 +166,9 @@ function worldToLocalOf(q, x, z) {
 
 /**
  * Smart magnetic snapping for placing non-rail pieces in Hybrid Freeform mode.
- * Snaps flush to nearby placed pieces' edges, corners, and centerlines while preserving
- * full continuous placement anywhere else.
+ * Snaps flush to nearby placed pieces' edges, corners, and centerlines. When the
+ * yaw is a 90° multiple, positions stay on the 2 m world grid (no magnet →
+ * footprint-corner quantize; flush along-edge → whole-cell steps).
  */
 export function findSmartSnap(world, type, rawX, rawZ, rawYaw) {
   const def = PIECES[type];
@@ -137,6 +176,7 @@ export function findSmartSnap(world, type, rawX, rawZ, rawYaw) {
   const chw = def.fw * CELL * 0.5;
   const chd = def.fd * CELL * 0.5;
   const searchR = Math.max(chw, chd) + 8;
+  const rawCardinal = cardinalQuarter(rawYaw) != null;
 
   const candidates = [];
   for (const q of world.pieces.values()) {
@@ -156,17 +196,24 @@ export function findSmartSnap(world, type, rawX, rawZ, rawYaw) {
     const odd = Math.abs(k) % 2 === 1;
     const lhx = odd ? chd : chw;
     const lhz = odd ? chw : chd;
+    const cNx = odd ? def.fd : def.fw;
+    const cNz = odd ? def.fw : def.fd;
     const { lx, lz } = worldToLocalOf(q, rawX, rawZ);
+    const bothCardinal = cardinalQuarter(qYaw) != null && cardinalQuarter(syaw) != null;
+    const sameParityX = (q.def.fw % 2) === (cNx % 2);
+    const sameParityZ = (q.def.fd % 2) === (cNz % 2);
 
     // 1. Flush X edges: left/right of neighbor q
     for (const side of [-1, 1]) {
       const targetX = side * (qhw + lhx);
       const ex = Math.abs(lx - targetX);
       if (ex <= SNAP_EDGE_DIST && Math.abs(lz) <= qhd + lhz + SNAP_EDGE_DIST) {
-        let targetZ = lz;
-        let ez = 0;
+        let targetZ = bothCardinal ? gridStepAlong(qhd, lhz, lz) : lz;
+        let ez = Math.abs(lz - targetZ);
         let zAligned = false;
-        const zTargets = [0, qhd - lhz, -(qhd - lhz), qhd + lhz, -(qhd + lhz)];
+        const zTargets = [qhd - lhz, -(qhd - lhz), qhd + lhz, -(qhd + lhz)];
+        if (sameParityZ || !bothCardinal) zTargets.unshift(0);
+        else zTargets.unshift(gridStepAlong(qhd, lhz, 0));
         let bestZErr = SNAP_ALIGN_DIST;
         for (const zt of zTargets) {
           const err = Math.abs(lz - zt);
@@ -197,10 +244,12 @@ export function findSmartSnap(world, type, rawX, rawZ, rawYaw) {
       const targetZ = side * (qhd + lhz);
       const ez = Math.abs(lz - targetZ);
       if (ez <= SNAP_EDGE_DIST && Math.abs(lx) <= qhw + lhx + SNAP_EDGE_DIST) {
-        let targetX = lx;
-        let ex = 0;
+        let targetX = bothCardinal ? gridStepAlong(qhw, lhx, lx) : lx;
+        let ex = Math.abs(lx - targetX);
         let xAligned = false;
-        const xTargets = [0, qhw - lhx, -(qhw - lhx), qhw + lhx, -(qhw + lhx)];
+        const xTargets = [qhw - lhx, -(qhw - lhx), qhw + lhx, -(qhw + lhx)];
+        if (sameParityX || !bothCardinal) xTargets.unshift(0);
+        else xTargets.unshift(gridStepAlong(qhw, lhx, 0));
         let bestXErr = SNAP_ALIGN_DIST;
         for (const xt of xTargets) {
           const err = Math.abs(lx - xt);
@@ -226,29 +275,43 @@ export function findSmartSnap(world, type, rawX, rawZ, rawYaw) {
       }
     }
 
-    // 3. Row alignment (centerline snap when spaced away from neighbor)
+    // 3. Row alignment (centerline / edge rows when spaced away from neighbor)
     const dist = Math.hypot(lx, lz);
     if (dist > Math.max(qhw + lhx, qhd + lhz) && dist <= 10) {
-      if (Math.abs(lx) <= SNAP_ALIGN_DIST) {
-        const pos = localToWorldOf(q, 0, lz);
+      const xRows = alignRowTargets(qhw, lhx, sameParityX, bothCardinal);
+      const zRows = alignRowTargets(qhd, lhz, sameParityZ, bothCardinal);
+      let ax = null, xErr = SNAP_ALIGN_DIST;
+      for (const xt of xRows) {
+        const err = Math.abs(lx - xt);
+        if (err < xErr) { xErr = err; ax = xt; }
+      }
+      let az = null, zErr = SNAP_ALIGN_DIST;
+      for (const zt of zRows) {
+        const err = Math.abs(lz - zt);
+        if (err < zErr) { zErr = err; az = zt; }
+      }
+      if (ax != null) {
+        const alongZ = bothCardinal ? gridStepAlong(qhd, lhz, lz) : lz;
+        const pos = localToWorldOf(q, ax, alongZ);
         const y = (q.y0 ?? 0) + 0.08;
-        const ga = localToWorldOf(q, 0, Math.min(-qhd, lz - lhz));
-        const gb = localToWorldOf(q, 0, Math.max(qhd, lz + lhz));
+        const ga = localToWorldOf(q, ax, Math.min(-qhd, alongZ - lhz));
+        const gb = localToWorldOf(q, ax, Math.max(qhd, alongZ + lhz));
         candidates.push({
           x: pos.x, z: pos.z, yaw: syaw,
-          score: Math.abs(lx) + 0.55 + angErr * 0.4,
+          score: xErr + 0.55 + angErr * 0.4,
           guides: [{ a: [ga.x, y, ga.z], b: [gb.x, y, gb.z], kind: 'align' }],
           label: 'ALIGN',
         });
       }
-      if (Math.abs(lz) <= SNAP_ALIGN_DIST) {
-        const pos = localToWorldOf(q, lx, 0);
+      if (az != null) {
+        const alongX = bothCardinal ? gridStepAlong(qhw, lhx, lx) : lx;
+        const pos = localToWorldOf(q, alongX, az);
         const y = (q.y0 ?? 0) + 0.08;
-        const ga = localToWorldOf(q, Math.min(-qhw, lx - lhx), 0);
-        const gb = localToWorldOf(q, Math.max(qhw, lx + lhx), 0);
+        const ga = localToWorldOf(q, Math.min(-qhw, alongX - lhx), az);
+        const gb = localToWorldOf(q, Math.max(qhw, alongX + lhx), az);
         candidates.push({
           x: pos.x, z: pos.z, yaw: syaw,
-          score: Math.abs(lz) + 0.55 + angErr * 0.4,
+          score: zErr + 0.55 + angErr * 0.4,
           guides: [{ a: [ga.x, y, ga.z], b: [gb.x, y, gb.z], kind: 'align' }],
           label: 'ALIGN',
         });
@@ -261,6 +324,17 @@ export function findSmartSnap(world, type, rawX, rawZ, rawYaw) {
     if (world.evaluatePlacement(type, cand.x, cand.z, cand.yaw).ok) {
       return { x: cand.x, z: cand.z, yaw: cand.yaw, snapped: true, guides: cand.guides, label: cand.label };
     }
+  }
+  if (rawCardinal) {
+    const kYaw = Math.round(rawYaw / (Math.PI / 2)) * (Math.PI / 2);
+    const free = snapFootprintCenter(def, rawX, rawZ, kYaw);
+    if (world.evaluatePlacement(type, free.x, free.z, kYaw).ok) {
+      return { x: free.x, z: free.z, yaw: kYaw, snapped: false, guides: [] };
+    }
+    if (world.evaluatePlacement(type, rawX, rawZ, rawYaw).ok) {
+      return { x: rawX, z: rawZ, yaw: rawYaw, snapped: false, guides: [] };
+    }
+    return { x: free.x, z: free.z, yaw: kYaw, snapped: false, guides: [] };
   }
   return { x: rawX, z: rawZ, yaw: rawYaw, snapped: false, guides: [] };
 }

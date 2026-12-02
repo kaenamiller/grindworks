@@ -19,6 +19,84 @@ const SYNC = { min: 0.95, max: 2.4, cooldown: 3.5, perLoop: 3 };
 const CREW = { highFive: 1.35, highFiveDy: 1.4, highFiveCd: 4, draft: 3.8, draftDy: 1.8, draftSpeed: 4, draftDot: 0.45 };
 const peakOf = events => events.reduce((m, e) => (e.type === 'mult' && Number.isFinite(e.m) ? Math.max(m, e.m) : m), 1);
 
+const TAU = Math.PI * 2;
+const wrapPi = (a) => ((a + Math.PI) % TAU + TAU) % TAU - Math.PI;
+const AIR_POSES = new Set([POSE.air, POSE.grab, POSE.flip, POSE.specialFlip, POSE.specialGrab]);
+/** Ghost trick-state tuning: mirrors the Skater's resource latches. */
+export const GHOST_TRICK = { grabLatch: 0.35, flipSpin: Math.PI * 0.8, comboRollReset: 0.85, vertSpeed: 1.2, vertDecay: 5 };
+
+/**
+ * Derives the unified trickState (see Skater#trickState) from sampled ghost frames — the 9-float
+ * recording format is untouched. Same generous latches as the live skater: grab +0.35 s, flip or
+ * >= ~145° of real spin latched until landing. Vert airs auto-pivot 180° on screen (yawOffset decay),
+ * so that pivot is subtracted before counting spin.
+ */
+export class GhostTrickTracker {
+  constructor() { this.kinds = new Set(); this.reset(); }
+
+  reset() {
+    this.air = false; this.airT = 0; this.spin = 0; this.dist = 0; this.yaw = 0; this.x = 0; this.z = 0;
+    this.flipped = false; this.grabT = 0; this.spinDeg = 0;
+    this.kinds.clear(); this.chain = 0; this.rollT = 0; this.active = new Set();
+  }
+
+  /** @param {object} s sampled frame { x, y, z, yaw, pose, flags } @param {number} dt @param {number} mult recorded combo mult */
+  step(s, dt, mult = 1) {
+    const pose = s.pose | 0, flags = s.flags | 0;
+    const grinding = !!(flags & FLAG.grinding) || pose === POSE.grind || pose === POSE.specialGrind || pose === POSE.lip;
+    const manual = !grinding && (!!(flags & FLAG.manual) || pose === POSE.manual);
+    const airborne = !grinding && (!!(flags & FLAG.airborne) || AIR_POSES.has(pose));
+    const grabNow = pose === POSE.grab || pose === POSE.specialGrab;
+    const flipNow = pose === POSE.flip || pose === POSE.specialFlip;
+    const wall = !!(flags & FLAG.wall) || pose === POSE.wallride || pose === POSE.plant;
+    if (airborne) {
+      if (!this.air) {
+        this.air = true; this.airT = 0; this.spin = 0; this.dist = 0; this.flipped = false; this.grabT = 0;
+      } else {
+        if (!wall) this.spin += wrapPi(s.yaw - this.yaw);
+        this.airT += dt;
+        if (this.airT > 0.06) this.dist += Math.hypot(s.x - this.x, s.z - this.z);
+      }
+      const vert = this.airT > 0.12 && this.dist / (this.airT - 0.06) < GHOST_TRICK.vertSpeed;
+      const auto = vert ? Math.PI * (1 - Math.exp(-GHOST_TRICK.vertDecay * this.airT)) : 0;
+      const eff = Math.abs(this.spin - auto);
+      this.spinDeg = Math.round(eff * 180 / Math.PI);
+      if (flipNow || eff >= GHOST_TRICK.flipSpin) this.flipped = true;
+      this.grabT = grabNow ? GHOST_TRICK.grabLatch : Math.max(0, this.grabT - dt);
+    } else {
+      this.air = false; this.flipped = false; this.grabT = 0; this.spinDeg = 0; this.spin = 0;
+    }
+    this.yaw = s.yaw; this.x = s.x; this.z = s.z;
+    const grabbing = airborne && (grabNow || this.grabT > 0);
+    const flipping = airborne && (flipNow || this.flipped);
+
+    // Combo chain: kinds landed in an unbroken run; a bail or > 0.85 s of plain rolling ends it.
+    if (pose === POSE.bail) { this.kinds.clear(); this.chain = 0; this.active.clear(); this.rollT = 0; }
+    else {
+      const now = new Set();
+      if (grinding) now.add(flags & FLAG.lip || pose === POSE.lip ? 'lip' : 'grind');
+      if (manual) now.add('manual');
+      if (flipping) now.add('flip');
+      if (grabbing) now.add('grab');
+      if (wall) now.add('wall');
+      for (const k of now) if (!this.active.has(k)) { this.kinds.add(k); this.chain++; }
+      this.active = now;
+      if (!airborne && !grinding && !manual) {
+        this.rollT += dt;
+        if (this.rollT > GHOST_TRICK.comboRollReset) { this.kinds.clear(); this.chain = 0; }
+      } else this.rollT = 0;
+    }
+    const recorded = Number.isFinite(mult) ? mult : 1;
+    return {
+      grinding, manual, flipping, grabbing, airborne,
+      spinDeg: airborne ? this.spinDeg : 0,
+      comboMult: Math.max(1, recorded > 1 ? recorded : this.chain),
+      comboPoints: this.chain * 100,
+      comboKinds: this.kinds.size,
+    };
+  }
+}
+
 function sprayMaterial(color) {
   const mat = new THREE.ShaderMaterial({
     uniforms: { ink: { value: color }, opacity: { value: GHOST_INK.alpha }, phase: { value: 0 }, clock: { value: 0 },
@@ -210,6 +288,8 @@ function crewTrails(scene) {
 }
 
 let ghostSeq = 0;
+/** New Game / Load: restart crew numbering so names/colours follow the loaded save. */
+export function resetGhostSeq() { ghostSeq = 0; }
 
 export class Ghost {
   constructor(scene, data, opts = {}) {
@@ -235,6 +315,7 @@ export class Ghost {
     this.last = null;     // last sampled frame, used for collisions
     this.visible = true;
     this.actor = new Actor(this.name, true);
+    this.trick = new GhostTrickTracker();
     const bag = opts.bag ?? data.bag;
     if (Array.isArray(bag)) this.actor.bag = bag.slice();
     this.peakMult = peakOf(this.events);
@@ -325,6 +406,8 @@ export class Ghost {
     a.resetTally(); a.mult = 1;
     a.inside.clear(); a.lastOreCell = -1;
     a._scavDist = 0; a._scavX = a._scavZ = null; a._lastGrindCell = -1; a._gateCombo = false;
+    a._carbonRun = null; a._wasAir = false;
+    this.trick?.reset();
   }
 
   // A seek advances the cursor only: past gains may already have been donated.
@@ -371,13 +454,14 @@ export class Ghost {
       while (end >= this.duration) {
         while (this.evIdx < this.events.length) this.applyEvent(this.events[this.evIdx++]);
         end -= this.duration; this.t = 0; this.evIdx = 0; this.loops++; this.syncCount = 0; this.clearTrail();
+        this.trick.reset(); this.actor._carbonRun = null; this.actor._wasAir = false; // each loop is a fresh jump
       }
       this.t = end;
       while (this.evIdx < this.events.length && this.events[this.evIdx].t <= this.t) this.applyEvent(this.events[this.evIdx++]);
       if (this.grace > 0) this.grace = Math.max(0, this.grace - dt);
       s = this.sample(this.t);
       if (!this.pacerMode) {
-        this.actor.interact(world, s.x, s.y, s.z, (s.flags & FLAG.grinding) !== 0, stats, fx);
+        this.actor.interact(world, s.x, s.y, s.z, this.trick.step(s, dt, this.actor.mult), stats, fx);
         const hits = this.actor.interactions || 0;
         if (hits > this.prevInteractions) this.lastInteractLoop = this.loops;
         this.prevInteractions = hits;
@@ -401,7 +485,8 @@ export class Ghost {
   // Softer collisions: a glitch restarts the loop but keeps trick energy (tally + mult).
   restart() {
     this.glitch = 0; this.t = this.offset; this.grace = GHOST_HIT.grace;
-    const a = this.actor; a.inside.clear(); a.lastOreCell = -1;
+    const a = this.actor; a.inside.clear(); a.lastOreCell = -1; a._carbonRun = null; a._wasAir = false;
+    this.trick.reset();
     this.clearTrail(); this.seekEvents(false);
   }
 

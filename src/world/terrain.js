@@ -133,7 +133,7 @@ const QUARTERS = [
   QB('rollInQuarterS', -58, 103, -18, 110, 'z1', 2.2, [9, 6]),   // roll-in south flank: sculpted coping bank
 ];
 // Hip funboxes: cosine banks on all four sides rising `h` over `b` m to a flat painted deck (additive,
-// so the two on the roll-in ride its grade).
+// so the two on the roll-in ride its grade). Jump mounds only — no grind edges (see buildSceneryGrinds).
 const HB = (id, x0, z0, x1, z1, h, b = 3) => ({ id, x0, z0, x1, z1, h, b });
 const HIPS = [
   HB('rollInHipN', -50, 48, -34, 59, 1.1),
@@ -143,13 +143,85 @@ const HIPS = [
   HB('overlookHip', -136, 76, -120, 88, 1.2),
   HB('quayHip', 4, 96, 18, 106, 1.0),
 ];
+const smooth01 = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
+// West-wall vert quarter pipes: true circular-arc transitions (radius WQ_R) cut into the foot of the west boundary
+// berm. Each rises toward -x from a flat-bottom toe at WQ_TOE to a near-vertical lip + steel coping at WQ_LIP, backed by
+// a flat painted deck that blends straight into the berm (containment unchanged: the berm still climbs to RIM_Y at the
+// edge). Ends taper over WQ_TAPER m along z so the sides ride as mellow banks instead of cliff walls. Every site was
+// checked clear of lamps, planters, canopies, PADS, MAP.statics / scrapPiles / ore / resources and the gates.
+export const WQ_R = 4.8, WQ_RUN = 4.5, WQ_TAPER = 3;
+export const WQ_BACK = -BERM_START;                  // x = -144: berm foot (the deck ends here, berm takes over)
+export const WQ_TOE = WQ_BACK + 6, WQ_LIP = WQ_TOE - WQ_RUN;   // flat-bottom toe x = -138, coping x = -142.5 (1.5 m deck)
+// the smooth skin (environment.js) also covers the deck's run up the berm, so its tapered corners never facet
+export const WQ_SKIN_X0 = -HALF_W + 1;
+// ~3.13 m lip, ~70 deg (slope ~2.7) at the coping: a 12.3 m/s entry reaches the coping, a full push (15 m/s) airs ~1.7 m
+export const WQ_H = WQ_R - Math.sqrt(WQ_R * WQ_R - WQ_RUN * WQ_RUN);
+export const WALL_QUARTERS = [
+  { id: 'overlookVert', z0: 60, z1: 80, base: 3 },     // Spawn Overlook west wall, between the berm-foot lamps
+  { id: 'scrapHighVert', z0: -88, z1: -68, base: 6 },  // Scrap High west wall, south of Crusher Row
+];
+/** Lip-height factor (0..1) along a wall quarter's z span (eased tapers at both ends). */
+export const wallQuarterTaper = (q, z) => smooth01((z - q.z0) / WQ_TAPER) * smooth01((q.z1 - z) / WQ_TAPER);
+// Dispatch-hub backstop quarters: the same WQ_R circular-arc vert transition (WQ_RUN run, WQ_H lip, steel coping) as the
+// west-wall quarters, but free to face any axis. One stands past the exit of each fixed Dispatch Terminal (MAP.statics) so
+// a rider who grinds the terminal rail carries straight up the wall, turns on the vert launch and rides back the way
+// they came. `rise` = the world direction the face climbs toward ('+z': a rider heading +z rides up it); `toe` = that
+// axis's coordinate of the flat-bottom toe (coping at toe ± WQ_RUN); [a0, a1] = span along the other axis (WQ_TAPER
+// eased ends); `deck` = flat deck behind the coping (Infinity: it carries on under the boundary berm, which blends it
+// to RIM_Y); `skin` = how far past the toe the smooth skin (environment.js) runs / the 1 m terrain quads sink.
+// `taper` = eased lateral ends (m; 0 = full height wall to wall). Water-backed quarters are sealed instead: full height
+// across their span, `cheeks` (concrete side walls, HUB_CHEEK_W thick, HUB_CHEEK_H over the deck) at both ends and a
+// `parapet` guardrail along the back of the deck, so no line — straight, off-centre or angled — rolls or flies into the
+// sea (Skater.launch also treats every launch off a hub-quarter face as vert: see Terrain#backstopAt).
+// Each was checked flat-floored, clear of PADS, MAP.statics / scrapPiles / ore / resources, gates, lamps, solids and
+// quay rails (f5 `dispatchChecks`, src/world/dispatchHubs.js).
+export const HUB_CHEEK_W = 0.4, HUB_CHEEK_H = 1.0;
+export const HUB_QUARTERS = [
+  // Harbor Pier tip (deck y 0): toe z 142, coping z 146.5, 1.5 m deck flush with the pier end at z 148, wall to wall
+  // across the 16 m pier (the pier guardrails stop at the toe; the cheeks take over).
+  { id: 'pierEndQuarter', rise: '+z', toe: 142, a0: 6, a1: 22, base: 0, deck: 1.5, skin: 5, taper: 0, cheeks: true, parapet: true },
+  // Bayfront Quay, Sunken Bowl Yard (floor y -3): toe x 142, coping x 146.5, deck x 146.5..148 (y +0.13) meets the
+  // bay seawall (y 0) behind it; sealed like the pier (open water past the seawall).
+  { id: 'bayQuayQuarter', rise: '+x', toe: 142, a0: 21, a1: 45, base: -3, deck: 1.5, skin: 5, taper: 0, cheeks: true, parapet: true },
+  // Scrap High north berm (deck y +6): toe z -138, coping z -142.5, deck runs back under the north berm (no water: the
+  // ends just ease out).
+  { id: 'scrapNorthQuarter', rise: '-z', toe: -138, a0: -118, a1: -92, base: 6, deck: Infinity, skin: 5 },
+];
+/** (x, z) → { v: distance past the toe toward the rise, a: lateral coordinate } for a hub quarter. */
+export function hubQuarterLocal(q, x, z) {
+  const s = q.rise[0] === '-' ? -1 : 1, alongX = q.rise[1] === 'x';
+  return { v: ((alongX ? x : z) - q.toe) * s, a: alongX ? z : x };
+}
+/** Inverse of hubQuarterLocal. */
+export function hubQuarterWorld(q, v, a) {
+  const s = q.rise[0] === '-' ? -1 : 1, along = q.toe + v * s;
+  return q.rise[1] === 'x' ? { x: along, z: a } : { x: a, z: along };
+}
+/** Lip-height factor (0..1) along a hub quarter's lateral span. */
+export const hubQuarterTaper = (q, a) => {
+  const t = q.taper ?? WQ_TAPER;
+  return t > 0 ? smooth01((a - q.a0) / t) * smooth01((q.a1 - a) / t) : 1;
+};
+/** Lateral stretch [lo, hi] of a hub quarter's full-height coping (inside the cheeks, or past the tapers). */
+export function hubCopingSpan(q) {
+  const inset = q.cheeks ? HUB_CHEEK_W : (q.taper ?? WQ_TAPER);
+  return [q.a0 + inset, q.a1 - inset];
+}
+/** World rects { x0, z0, x1, z1, y0, top } of a hub quarter's side cheek walls (toe to the back of the deck). */
+export function hubCheeks(q) {
+  if (!q.cheeks) return [];
+  const v1 = WQ_RUN + Math.min(q.deck, 2);
+  return [[q.a0, q.a0 + HUB_CHEEK_W], [q.a1 - HUB_CHEEK_W, q.a1]].map(([a0, a1]) => {
+    const p = hubQuarterWorld(q, -0.2, a0), r = hubQuarterWorld(q, v1, a1);
+    return { x0: Math.min(p.x, r.x), z0: Math.min(p.z, r.z), x1: Math.max(p.x, r.x), z1: Math.max(p.z, r.z), y0: q.base, top: q.base + WQ_H + HUB_CHEEK_H };
+  });
+}
 /** Direction G induction-ring pylons (kit InductionRingPylon) framing the roll-in; each stands on a solid plinth. */
 export const RING_PYLONS = [
   { x: -55, y: 5.2, z: 67, ry: -Math.PI / 2 }, { x: -55, y: 5.2, z: 95, ry: -Math.PI / 2 },   // on the launch terraces
   { x: -13, y: 0, z: 50, ry: -Math.PI / 2 }, { x: -13, y: 0, z: 101, ry: -Math.PI / 2 },   // runout into the plaza
   { x: -59.6, y: 5.4, z: 11.5, ry: Math.PI },                                               // atop the scrap-low kiosk terrace
 ];
-const smooth01 = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 
 // Raised flat-topped plinths (> CLIFF_SPAN, so their kerbs are true walls): the waterfront quay
 // terraces and the planter-island bases under the harbor kit's PlanterBenchIsland modules.
@@ -158,7 +230,7 @@ const PL = (id, x0, z0, x1, z1, h, col) => ({ id, x0, z0, x1, z1, h, col });
 export const PLANTERS = [
   // spawn overlook (+3): north + south terrace edges and the west berm foot
   { x: -68, y: 4.8, z: 30, ry: Math.PI / 2 },             // scrap low: crowns the two-tier terrace (+1.8)
-  { x: -84, y: 3, z: 47, ry: 0 }, { x: -124, y: 3, z: 47, ry: 0 }, { x: -140, y: 3, z: 70, ry: Math.PI / 2 },
+  { x: -84, y: 3, z: 47, ry: 0 }, { x: -124, y: 3, z: 47, ry: 0 }, { x: -140, y: 3, z: 51, ry: Math.PI / 2 },   // (moved off z 70: overlook vert quarter)
   { x: -140, y: 3, z: 92, ry: Math.PI / 2 }, { x: -96, y: 3, z: 104, ry: Math.PI }, { x: -126, y: 3, z: 104, ry: Math.PI },
   // harbor plaza: flanking the Harbor Steps runout + under the west canopy
   { x: -18, y: 0, z: 22, ry: 0 }, { x: 14, y: 0, z: 22, ry: 0 }, { x: -30, y: 0, z: 30, ry: -Math.PI / 2 },
@@ -201,10 +273,16 @@ export const QUAY_RAILS = [
   QR('harborW', -17.8, 117.9, 1.7, 117.9, 0.8), QR('harborApronW', 2.3, 117.9, 6, 117.9, 0),
   QR('harborApronE', 22, 117.9, 37.7, 117.9, 0), QR('harborE', 38.3, 117.9, 59.7, 117.9, 0.8),
   // pier edges extending out toward the boats
-  QR('pierW', 6.2, 117.9, 6.2, 147.6, 0), QR('pierE', 21.8, 117.9, 21.8, 147.6, 0),
+  // (they stop at the pier-end quarter's toe: its cheek walls carry on to the tip)
+  QR('pierW', 6.2, 117.9, 6.2, 141.8, 0), QR('pierE', 21.8, 117.9, 21.8, 141.8, 0),
   // canal banks
   QR('canalWQuay', 59.7, 88.3, 59.7, 117.9, 0.8), QR('canalWN', 59.7, 20.3, 59.7, 73.6, 0),
   QR('canalEN', 72.3, 20.3, 72.3, 73.6, 0), QR('canalES', 72.3, 86.4, 72.3, 116.3, 0),
+  // dispatch-hub quarter parapets: along the back of each water-backed deck, between the cheek walls
+  ...HUB_QUARTERS.filter(q => q.parapet).map(q => {
+    const v = WQ_RUN + q.deck - 0.1, a = hubQuarterWorld(q, v, q.a0 + HUB_CHEEK_W), b = hubQuarterWorld(q, v, q.a1 - HUB_CHEEK_W);
+    return QR(`hubParapet.${q.id}`, a.x, a.z, b.x, b.z, q.base + WQ_H);
+  }),
 ];
 
 /**
@@ -351,7 +429,7 @@ export const PADS = [
 const APRON_W = 1.2;
 const APRONS = [...TERRACES, ...HIPS, ...STAIRS.slice(2), ...PLINTHS.filter(p => !p.id.startsWith('quay'))];
 
-export const LAYOUT = { PLATEAUS, RAMPS, BANKS, STAIRS, BOWLS, SLAG, PADS, PLINTHS, PAINT, TERRACES, QUARTERS, HIPS };
+export const LAYOUT = { PLATEAUS, RAMPS, BANKS, STAIRS, BOWLS, SLAG, PADS, PLINTHS, PAINT, TERRACES, QUARTERS, HIPS, WALL_QUARTERS, HUB_QUARTERS };
 
 // ---------- helpers ----------
 function ease(t, e = 0.12) {
@@ -458,7 +536,26 @@ export function evalSurface(x, z, out = {}) {
     const d = Math.min(x - hb.x0, hb.x1 - x, z - hb.z0, hb.z1 - z);
     const f = d >= hb.b ? 1 : 0.5 - 0.5 * Math.cos(Math.PI * d / hb.b);
     h += hb.h * f;
-    if (f < 1) { kind = KIND.BANK; col = 25; } else col = d < hb.b + 0.6 ? 8 : 18;   // ochre-edged slate deck
+    if (f < 1) { kind = KIND.BANK; col = 25; } else col = 18;   // plain slate deck: no ochre coping band (not grindable)
+  }
+  // west-wall vert quarters (additive; the deck behind the coping carries on under the berm, which blends it to RIM_Y)
+  for (const q of WALL_QUARTERS) if (x < WQ_TOE + 1 && z >= q.z0 && z < q.z1) {
+    const f = wallQuarterTaper(q, z);
+    if (x >= WQ_TOE) { if (kind === KIND.FLAT) col = (Math.floor(z) & 1) ? 8 : 19; continue; }   // ochre/white hazard toe
+    const v = Math.min(WQ_RUN, WQ_TOE - x), prof = WQ_R - Math.sqrt(WQ_R * WQ_R - v * v), r = prof * f;
+    h += r;
+    if (x >= WQ_LIP) { if (r > 0.01) { kind = KIND.BANK; col = prof > WQ_H - 0.3 ? 19 : 25; } }
+    else { kind = KIND.FLAT; col = ((Math.floor(x * 2) + Math.floor(z * 2)) & 3) === 0 ? 20 : 18; }   // hatched deck
+  }
+  // dispatch-hub backstop quarters (additive, same profile as the west-wall quarters, any facing)
+  for (const q of HUB_QUARTERS) {
+    const { v, a } = hubQuarterLocal(q, x, z);
+    if (v < -1 || v >= WQ_RUN + q.deck || a < q.a0 || a >= q.a1) continue;
+    if (v < 0) { if (kind === KIND.FLAT) col = (Math.floor(a) & 1) ? 8 : 19; continue; }   // ochre/white hazard toe
+    const w = Math.min(WQ_RUN, v), prof = WQ_R - Math.sqrt(WQ_R * WQ_R - w * w), r = prof * hubQuarterTaper(q, a);
+    h += r;
+    if (v <= WQ_RUN) { if (r > 0.01) { kind = KIND.BANK; col = prof > WQ_H - 0.3 ? 19 : 25; } }
+    else { kind = KIND.FLAT; col = ((Math.floor(x * 2) + Math.floor(z * 2)) & 3) === 0 ? 20 : 18; }   // hatched deck
   }
   // Stair sets are one continuous pitched surface (0.5 m drop per 1 m tread, i.e. the nose line the terrain
   // mesh already draws between its 1 m nodes) instead of a 0.5 m sawtooth, so walking, rolling and ollieing
@@ -627,6 +724,14 @@ export class Terrain {
   }
 
   isRampAt(x, z) { return RAMP_KINDS.has(this.kindAt(x, z)); }
+  /** The dispatch-hub quarter whose transition face covers (x, z) (toe .. just past the coping), or null. */
+  backstopAt(x, z) {
+    for (const q of HUB_QUARTERS) {
+      const { v, a } = hubQuarterLocal(q, x, z);
+      if (v >= 0 && v <= WQ_RUN + 0.35 && a >= q.a0 && a < q.a1) return q;
+    }
+    return null;
+  }
   isWaterAt(x, z) { return this.kindAt(x, z) === KIND.WATER; }
   isSlopeAt(x, z) { const k = this.kindAt(x, z); return k === KIND.SLOPE || k === KIND.STAIRS; }
 
@@ -720,7 +825,8 @@ export const SCENERY = {
 /** Procedural sign boards on two posts (environment.js addWallArt draws them from these). World-space. */
 export const SIGNS = [
   // PLAZA neon at the end of the pier
-  { id: 'pierPlaza', x: 14, z: 147.6, w: 7, d: 0.3, y0: 3.7, y1: 5.5, neon: 'plaza', posts: [[10.8, 147.6], [17.2, 147.6]], postW: 0.35, postY0: 0, postY1: 3.8 },
+  // (stands on pilings 1.4 m past the pier-end quarter's deck, board high over its coping, so airs never clip it)
+  { id: 'pierPlaza', x: 14, z: 149.4, w: 7, d: 0.3, y0: 6.6, y1: 8.4, neon: 'plaza', posts: [[10.8, 149.4], [17.2, 149.4]], postW: 0.35, postY0: SEABED, postY1: 6.7 },
   // FLOW over the slag chute start on the upper foundry terrace
   { id: 'slagFlow', x: 133, z: -84.5, w: 6.2, d: 0.3, y0: 12.4, y1: 14.0, neon: 'flow', posts: [[130.2, -84.6], [135.8, -84.6]], postW: 0.35, postY0: 9.5, postY1: 12.9 },
 ];
@@ -896,6 +1002,10 @@ function buildSolids(terrain) {
     }
   };
   for (const r of QUAY_RAILS) barrier(r, QUAY_RAIL_H + 0.25, 0.5, 0);
+  // dispatch-hub quarter cheek walls
+  for (const q of HUB_QUARTERS) for (const c of hubCheeks(q)) {
+    out.push({ cx: (c.x0 + c.x1) / 2, cz: (c.z0 + c.z1) / 2, ux: 1, uz: 0, hu: Math.max(MIN_HALF, (c.x1 - c.x0) / 2), hv: Math.max(MIN_HALF, (c.z1 - c.z0) / 2), top: c.top });
+  }
   // wall rails: 0.8 m thick, from 0.45 m behind the wall face (deck side) out to the coping lip over the drop
   for (const r of WALL_RAILS) barrier(r, WALL_RAIL_H + 0.2, 0.4, 0.07);
   // keep every volume honest: tops below local ground are redundant
@@ -910,7 +1020,7 @@ function buildSceneryGrinds(terrain) {
   const out = [];
   const o = {};
   const H = (x, z) => evalSurface(x, z, o);
-  const add = (id, kind, pts) => { if (pts.length >= 2) out.push({ id, kind, pts }); };
+  const add = (id, kind, pts, extra) => { if (pts.length >= 2) out.push({ id, kind, pts, ...extra }); };
   /** Runs of a rectangle's perimeter that overlook a real drop (>= 0.3 m): terrace rims, plinth kerbs, quay lips. */
   const rimRuns = (id, r, kind = 'ledge', step = 1.5) => {
     const sides = [[r.x0, r.z0, r.x1, r.z0, 0, -1], [r.x1, r.z0, r.x1, r.z1, 1, 0], [r.x1, r.z1, r.x0, r.z1, 0, 1], [r.x0, r.z1, r.x0, r.z0, -1, 0]];
@@ -940,17 +1050,7 @@ function buildSceneryGrinds(terrain) {
   };
   for (const t of TERRACES) rimRuns(`terrace.${t.id}`, t);
   for (const p of PLINTHS) if (!p.id.startsWith('planter') && !p.id.startsWith('ringPylon')) rimRuns(`plinth.${p.id}`, p);
-  // hip funbox decks: grind the deck edge where the cosine bank flattens out (hips ride any slope under them)
-  for (const hb of HIPS) {
-    const x0 = hb.x0 + hb.b, x1 = hb.x1 - hb.b, z0 = hb.z0 + hb.b, z1 = hb.z1 - hb.b, pts = [];
-    const side = (ax, az, bx, bz) => {
-      const n = Math.max(1, Math.ceil(Math.hypot(bx - ax, bz - az) / 1.5));
-      for (let i = 0; i < n; i++) { const x = ax + (bx - ax) * i / n, z = az + (bz - az) * i / n; pts.push([x, H(x, z), z]); }
-    };
-    side(x0, z0, x1, z0); side(x1, z0, x1, z1); side(x1, z1, x0, z1); side(x0, z1, x0, z0);
-    pts.push(pts[0].slice());
-    add(`hip.${hb.id}`, 'ledge', pts);
-  }
+  // Hip funboxes (HIPS) are pure jump mounds: their deck edges are deliberately NOT registered as grinds.
   // quarter-bank coping along the promenade lip
   for (const q of QUARTERS) {
     const alongZ = q.high[0] === 'z', pts = [];
@@ -959,6 +1059,18 @@ function buildSceneryGrinds(terrain) {
     const n = Math.max(1, Math.ceil((hi - lo) / 1.5));
     for (let i = 0; i <= n; i++) { const a = lo + (hi - lo) * i / n, x = alongZ ? a : fix, z = alongZ ? fix : a; pts.push([x, H(x, z), z]); }
     add(`quarter.${q.id}`, 'coping', pts);
+  }
+  // west-wall vert quarters: steel coping along the full-height stretch of each lip
+  for (const q of WALL_QUARTERS) {
+    const pts = [], lo = q.z0 + WQ_TAPER, hi = q.z1 - WQ_TAPER, n = Math.max(1, Math.ceil((hi - lo) / 1.5));
+    for (let i = 0; i <= n; i++) { const z = lo + (hi - lo) * i / n; pts.push([WQ_LIP, H(WQ_LIP, z), z]); }
+    add(`wallQuarter.${q.id}`, 'coping', pts, { name: 'West Wall Vert', vert: true });   // vert: lip stalls buffer like a Quarter Pipe
+  }
+  // dispatch-hub backstop quarters: steel coping along the full-height stretch of each lip
+  for (const q of HUB_QUARTERS) {
+    const pts = [], [lo, hi] = hubCopingSpan(q), n = Math.max(1, Math.ceil((hi - lo) / 1.5));
+    for (let i = 0; i <= n; i++) { const { x, z } = hubQuarterWorld(q, WQ_RUN, lo + (hi - lo) * i / n); pts.push([x, H(x, z), z]); }
+    add(`hubQuarter.${q.id}`, 'coping', pts, { name: 'Dispatch Backstop', vert: true });
   }
   // stair handrails (same geometry environment.js draws): grind the steel
   for (const st of STAIRS) for (const lat of st.rail ?? []) {
@@ -1119,7 +1231,21 @@ export function buildTerrainMeshes(terrain, { groundMat, wallMat, chunk = 80 } =
   const ctr = (ix, iz) => C[(ix * step + 1) + (iz * step + 1) * NXb];
   const o = {};
   // corner heights for quad (qx, qz), coherent with the quad's own surface across cliffs
+  // quads under a west-wall quarter's smooth skin (environment.js) sit 0.4 m low so the 1 m facets never poke through
+  const underSkin = (qx, qz) => {
+    const X = qx - HALF_W, Z = qz - HALF_H;
+    if (X >= WQ_SKIN_X0 && X + 1 <= WQ_TOE && WALL_QUARTERS.some(q => Z >= q.z0 && Z + 1 <= q.z1)) return true;
+    return HUB_QUARTERS.some(q => {
+      const p = hubQuarterLocal(q, X + 0.5, Z + 0.5);
+      return p.v > 0 && p.v < q.skin && p.a > q.a0 && p.a < q.a1;
+    });
+  };
   const quadCorners = (qx, qz, out) => {
+    const r = quadCorners0(qx, qz, out);
+    if (underSkin(qx, qz)) for (let k = 0; k < 4; k++) out[k] -= 0.4;
+    return r;
+  };
+  const quadCorners0 = (qx, qz, out) => {
     const a = node(qx, qz), b = node(qx + 1, qz), c = node(qx, qz + 1), d = node(qx + 1, qz + 1);
     const lo = Math.min(a, b, c, d), hi = Math.max(a, b, c, d);
     if (hi - lo <= CLIFF_SPAN) { out[0] = a; out[1] = b; out[2] = c; out[3] = d; return false; }

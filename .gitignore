@@ -4,3 +4,12 @@ dist
 
 # Uncompressed music masters (the game streams the .m4a copies)
 music/*.wav
+
+# Raw VO takes, local audition previews, concept art scratch, and Python bytecode
+public/audio/audition/
+public/audio/vo/takes/
+public/audio/vo/adlibs/takes/
+vo-audition.html
+adlibs-preview.html
+art/
+scripts/__pycache__/

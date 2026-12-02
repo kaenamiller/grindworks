@@ -47,6 +47,8 @@ const ITEM_CODE = {
   ore: '<svg viewBox="0 0 24 24"><path d="M5 17L3 10l6-5 8 1 4 6-3 6-7 2z"/></svg>',
   scrap: '<svg viewBox="0 0 24 24"><path d="M4 6l8-3 8 5-3 9-9 4-5-6zm5 5v4h6v-4z"/></svg>',
   copper: '<svg viewBox="0 0 24 24"><path d="M6 5h12v3H6zm-1 5h14v3H5zm1 5h12v3H6z"/></svg>',
+  carbon: '<svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 2l8.7 5v10L12 22l-8.7-5V7zm0 5.2L7.6 9.8v4.4L12 16.8l4.4-2.6V9.8z"/></svg>',
+  resin: '<svg viewBox="0 0 24 24"><path fill-rule="evenodd" d="M12 2c4.2 5.6 7 9.4 7 13a7 7 0 0 1-14 0c0-3.6 2.8-7.4 7-13zM8.5 14.5a3.5 3.5 0 0 0 3.5 3.5v-2a1.5 1.5 0 0 1-1.5-1.5z"/></svg>',
   ingot: '<svg viewBox="0 0 24 24"><path d="M6 8h12l3 8H3z"/></svg>',
   plate: '<svg viewBox="0 0 24 24"><path d="M3 7h18v10H3zm3 2v2h2V9zm10 0v2h2V9zM6 13v2h2v-2zm10 0v2h2v-2z"/></svg>',
   gear: '<svg viewBox="0 0 24 24"><path d="M10 2h4l1 3 3 1 2-2 3 3-2 2 1 3 3 1v4l-3 1-1 3 2 2-3 3-2-2-3 1-1 3h-4l-1-3-3-1-2 2-3-3 2-2-1-3-3-1v-4l3-1 1-3-2-2 3-3 2 2 3-1zm2 6a4 4 0 1 0 0 8 4 4 0 0 0 0-8z"/></svg>',
@@ -92,6 +94,13 @@ const PAD_OF = {
   START: 'Start', SELECT: 'Back', BACK: 'Back', '~': 'RS',
 };
 const PAD_TOKENS = new Set(['A', 'B', 'X', 'Y', 'LB', 'RB', 'LT', 'RT', 'LS', 'RS', 'START', 'SELECT', 'BACK', 'D-PAD']);
+const TOUCH_OF = {
+  SPACE: 'OLLIE', J: 'FLIP', K: 'GRAB', L: 'GRIND', SHIFT: 'MANUAL', O: 'STANCE',
+  W: 'STICK', S: 'STICK', A: 'STICK', D: 'STICK', 'A/D': 'STICK', 'W/S': 'STICK', WASD: 'STICK',
+  Q: 'SPIN', E: 'SPIN', Z: 'REW', F: 'RUSH', R: 'REC', T: 'RETRY', TAB: 'MODE', ESC: 'PAUSE',
+  V: 'WALK', U: 'UNDO', G: 'SHOP', X: 'DEL', C: 'CANCEL', H: 'HELP',
+};
+const touchLabel = (kb) => TOUCH_OF[String(kb).trim().toUpperCase()] || kb;
 const padLabel = (t) => ({ START: 'Start', SELECT: 'Back', BACK: 'Back' })[String(t).toUpperCase()] || t;
 function padOf(kb, build) {
   const k = String(kb).trim().toUpperCase();
@@ -102,12 +111,12 @@ function attrEsc(t) { return String(t).replace(/&/g, '&amp;').replace(/"/g, '&qu
 /** Dual glyph. pad === undefined → derived from the keyboard key; '' → no pad binding (stays a dim keycap). */
 function kbd(kb, pad) {
   const p = pad === undefined ? padOf(kb) : padLabel(pad);
-  const shown = DEV === 'gamepad' ? (p || kb) : kb;
+  const shown = DEV === 'gamepad' ? (p || kb) : DEV === 'touch' ? touchLabel(kb) : kb;
   return `<kbd data-kb="${attrEsc(kb)}" data-pad="${attrEsc(p)}"${DEV === 'gamepad' && p ? ` data-pg="${attrEsc(p.toUpperCase())}"` : ''}${DEV === 'gamepad' && !p ? ' class="np"' : ''}>${attrEsc(shown)}</kbd>`;
 }
 function paintKbd(el, dev) {
   const kb = el.dataset.kb, pad = el.dataset.pad, usePad = dev === 'gamepad';
-  const txt = usePad ? (pad || kb) : kb;
+  const txt = usePad ? (pad || kb) : dev === 'touch' ? touchLabel(kb) : kb;
   if (el.textContent !== txt) el.textContent = txt;
   if (usePad && pad) el.dataset.pg = pad.toUpperCase(); else delete el.dataset.pg;
   el.classList.toggle('np', usePad && !pad);
@@ -120,6 +129,10 @@ function glyphify(html, dev, build) {
     if (dev === 'gamepad') {
       if (!PAD_TOKENS.has(t.toUpperCase())) return m;
       return `<kbd data-kb="${attrEsc(t)}" data-pad="${attrEsc(padLabel(t))}" data-pg="${attrEsc(padLabel(t).toUpperCase())}">${attrEsc(padLabel(t))}</kbd>`;
+    }
+    if (dev === 'touch') {
+      if (!KB_TOKENS.has(t.toUpperCase())) return m;
+      return `<kbd data-kb="${attrEsc(t)}" data-pad="${attrEsc(padOf(t, build))}">${attrEsc(touchLabel(t))}</kbd>`;
     }
     if (!KB_TOKENS.has(t.toUpperCase())) return m;
     return `<kbd data-kb="${attrEsc(t)}" data-pad="${attrEsc(padOf(t, build))}">${attrEsc(t)}</kbd>`;
@@ -193,6 +206,16 @@ function guideProject(camera, x, y, z, g) {
   _gp.ang = Math.atan2(-py * g.H, px * g.W);
   _gp.x = (px * 0.5 + 0.5) * g.W; _gp.y = (-py * 0.5 + 0.5) * g.H;
   return _gp;
+}
+/** True when a projected tag's card (centred on x, sitting `lift` px above y) would overlap any HUD panel rect. */
+function cardUnderRects(rects, t, x, y, lift) {
+  if (!t.cw && !t.hidden) { t.cw = t.card?.offsetWidth || 0; t.ch = t.card?.offsetHeight || 0; }
+  const w = (t.cw || 240) / 2, x0 = x - w, x1 = x + w, y1 = y - lift + 4, y0 = y1 - (t.ch || 48);
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i];
+    if (x1 > r.left - 8 && x0 < r.right + 8 && y1 > r.top - 8 && y0 < r.bottom + 8) return true;
+  }
+  return underRects(rects, x, y);
 }
 function underRects(rects, x, y) {
   for (let i = 0; i < rects.length; i++) { const r = rects[i]; if (x > r.left - 12 && x < r.right + 12 && y > r.top - 12 && y < r.bottom + 12) return true; }
@@ -339,6 +362,8 @@ export class HUD {
     window.addEventListener('keydown', (e) => {
       if (e.target?.tagName === 'INPUT') return;
       this._uiDevice = 'keyboard';
+      if (window.game?.broadcast?.active) return; // The Automator is on air: main.js owns skip, nothing else opens
+      if (window.game?.modalOpen?.()) return; // save/load + confirm modals own the keyboard
       if (e.code === 'KeyM' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && (this.ghostMgrOpen || this._gmAllowed())) {
         e.preventDefault(); e.stopPropagation(); this.toggleGhostMgr(); return;
       }
@@ -456,7 +481,7 @@ export class HUD {
     const tag = (id) => {
       const root = $(id);
       if (!root) return null;
-      return { root, badge: root.querySelector('.gt-badge'), name: root.querySelector('.gt-name'), act: root.querySelector('.gt-act'), dist: root.querySelector('.gt-dist'), key: '', d: -1, hidden: true };
+      return { root, card: root.querySelector('.gt-card'), cw: 0, ch: 0, badge: root.querySelector('.gt-badge'), name: root.querySelector('.gt-name'), act: root.querySelector('.gt-act'), dist: root.querySelector('.gt-dist'), key: '', d: -1, hidden: true };
     };
     const P = tag('guide-primary'), S = tag('guide-secondary'), E = tag('guide-edge');
     this._gEl = P && S && E ? { P, S, E, bneck: $('guide-bneck'), pool: [], chip: $('guide-chip'), chipText: null, rects: [], bandL: [0, 0], bandR: [0, 0], rectT: 99, offT: 0, W: 0, H: 0 } : null;
@@ -472,7 +497,7 @@ export class HUD {
     if (t.badge) { t.badge.style.setProperty('--c', col); t.badge.innerHTML = energy ? `<b style="font-size:14px">${FLAVOR_ICON[s.item] || '⚡'}</b>` : (ITEM_CODE[s.item] || ''); }
     if (t.name) t.name.textContent = s.name;
     if (t.act) t.act.textContent = guideAction(s);
-    t.d = -1;
+    t.d = -1; t.cw = 0; // re-measure the card for HUD-panel avoidance
   }
 
   _guideShow(t, on) { if (t.hidden === !on) return; t.hidden = !on; t.root.classList.toggle('hidden', !on); }
@@ -482,12 +507,16 @@ export class HUD {
     g.rects.length = 0;
     const add = (el) => { const r = el?.getBoundingClientRect(); if (r && r.width && r.height) g.rects.push(r); };
     const lowest = (sel) => { let b = 0; for (const el of document.querySelectorAll(sel)) { const r = el.getBoundingClientRect(); if (r.height) { b = Math.max(b, r.bottom); add(el); } } return b; };
-    const tl = lowest('#hud-tl > *'), tr = lowest('#hud-tr > *');
-    add(this.el.tally); add($('hud-bc'));
+    const tl = lowest('#hud-tl > *');
+    // top-right: crew column (build) and the minimap (skate, a direct #hud child) — whichever reaches lower
+    const tr = Math.max(lowest('#hud-tr > *'), lowest('#hud > .minimap:not([hidden])'));
+    // bottom-left stack (bag + analytics): per-child rects, top edge bounds the left edge-pin band
+    let blTop = g.H;
+    for (const el of document.querySelectorAll('#hud-bl > *')) { const r = el.getBoundingClientRect(); if (r.height) { blTop = Math.min(blTop, r.top); add(el); } }
+    add($('hud-bc'));
     let hiTop = g.H;
     for (const el of document.querySelectorAll('#hints .hint-pill')) { const r = el.getBoundingClientRect(); if (r.height) { hiTop = Math.min(hiTop, r.top); add(el); } }
-    const talTop = this.el.tally?.getBoundingClientRect().top || g.H;
-    g.bandL[0] = tl + 34; g.bandL[1] = Math.max(g.bandL[0] + 20, talTop - 34);
+    g.bandL[0] = tl + 34; g.bandL[1] = Math.max(g.bandL[0] + 20, blTop - 34);
     g.bandR[0] = tr + 34; g.bandR[1] = Math.max(g.bandR[0] + 20, hiTop - 40);
   }
 
@@ -531,12 +560,13 @@ export class HUD {
     this._guideFill(P, p);
     const sp = guideProject(game.camera, p.x, p.y, p.z, g);
     const onScreen = sp.on;
-    const pOn = onScreen && !underRects(g.rects, sp.x, sp.y);
+    if (P.root.classList.contains('collapsed') !== busy) { P.root.classList.toggle('collapsed', busy); P.cw = 0; }
+    // keep the card clear of the top-centre toast row, and the whole card (not just its anchor) off HUD panels
+    const pY = Math.max(sp.y, 108);
+    const pOn = onScreen && !cardUnderRects(g.rects, P, sp.x, pY, 22);
     this._guideShow(P, pOn);
     if (pOn) {
-      // keep the card clear of the top-centre toast row
-      P.root.style.transform = `translate3d(${sp.x.toFixed(1)}px,${Math.max(sp.y, 108).toFixed(1)}px,0)`;
-      P.root.classList.toggle('collapsed', busy);
+      P.root.style.transform = `translate3d(${sp.x.toFixed(1)}px,${pY.toFixed(1)}px,0)`;
       const d = Math.round(Math.hypot(p.x - sk.pos.x, p.z - sk.pos.z));
       if (d !== P.d && P.dist) { P.d = d; P.dist.textContent = `${d}m`; }
     }
@@ -561,10 +591,75 @@ export class HUD {
     if (s.active && !busy) {
       this._guideFill(S, s);
       const ss = guideProject(game.camera, s.x, s.y, s.z, g);
-      sOn = ss.on && !underRects(g.rects, ss.x, ss.y);
-      if (sOn) S.root.style.transform = `translate3d(${ss.x.toFixed(1)}px,${Math.max(ss.y, 92).toFixed(1)}px,0)`;
+      const sY = Math.max(ss.y, 92);
+      sOn = ss.on && !cardUnderRects(g.rects, S, ss.x, sY, 12);
+      if (sOn) S.root.style.transform = `translate3d(${ss.x.toFixed(1)}px,${sY.toFixed(1)}px,0)`;
     }
     this._guideShow(S, sOn);
+  }
+
+  // ---------------- GRIND FM broadcast overlay ----------------
+  _bcEls() {
+    if (this._bc) return this._bc;
+    const root = $('broadcast');
+    if (!root) return null;
+    const eq = root.querySelector('#bc-eq');
+    if (eq && !eq.children.length) eq.innerHTML = '<i></i>'.repeat(16);
+    this._bc = { root, eq: eq ? [...eq.children] : [], sub: root.querySelector('#bc-sub'), tag: root.querySelector('#bc-tag'), key: root.querySelector('#bc-skip-key') };
+    root.querySelector('#bc-skip')?.addEventListener('click', (e) => { e.stopPropagation(); window.game?.broadcast?.skip?.(); });
+    return this._bc;
+  }
+
+  /** Show the overlay: letterbox + skip pill + GRIND FM radio card. */
+  broadcastShow({ tag = '', device } = {}) {
+    const bc = this._bcEls();
+    if (!bc) return;
+    clearTimeout(this._bcHideT);
+    bc.tag.textContent = tag;
+    bc.sub.innerHTML = '';
+    bc.sub.classList.remove('on');
+    this._bcDevice = null;
+    this.broadcastDevice(device || this.device);
+    bc.root.classList.remove('hidden', 'on');
+    void bc.root.offsetWidth; // restart the slide-in
+    bc.root.classList.add('on');
+  }
+
+  broadcastHide() {
+    const bc = this._bcEls();
+    if (!bc) return;
+    bc.root.classList.remove('on');
+    clearTimeout(this._bcHideT);
+    this._bcHideT = setTimeout(() => bc.root.classList.add('hidden'), 380);
+  }
+
+  /** Skip pill key legend for the current device. */
+  broadcastDevice(device) {
+    const bc = this._bcEls();
+    if (!bc || device === this._bcDevice) return;
+    this._bcDevice = device;
+    bc.key.textContent = device === 'gamepad' ? 'A / B' : 'SPACE / ESC';
+  }
+
+  /** Subtitle line; [a:word] amber, [c:word] cyan. */
+  broadcastSub(text) {
+    const bc = this._bcEls();
+    if (!bc) return;
+    const esc = (t) => t.replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
+    const html = esc(text || '').replace(/\[(a|c):([^\]]+)\]/g, (_, k, w) => `<b class="hl-${k}">${w}</b>`);
+    bc.sub.classList.remove('on');
+    if (!html) { bc.sub.innerHTML = ''; return; }
+    bc.sub.innerHTML = html;
+    void bc.sub.offsetWidth;
+    bc.sub.classList.add('on');
+  }
+
+  /** 16 EQ bars, values 0..1 (transform-only updates). */
+  broadcastBars(bars) {
+    const bc = this._bcEls();
+    if (!bc) return;
+    this.broadcastDevice(this.device || window.game?.input?.lastDevice);
+    for (let i = 0; i < bc.eq.length; i++) bc.eq[i].style.transform = `scaleY(${(0.08 + 0.92 * Math.max(0, Math.min(1, bars[i] || 0))).toFixed(3)})`;
   }
 
   show() { this.el.hud.classList.remove('hidden'); }
@@ -578,11 +673,12 @@ export class HUD {
 
   buildTally() {
     const pips = '<i></i>'.repeat(TALLY_PIPS);
-    this.el.tally.innerHTML = `<div class="panel-title"><span class="pt-ico ico-bolt"></span><span class="pt-txt">TRICK ENERGY</span><span id="t-stoke" class="pt-count"></span></div>` +
+    // compact one-row bar under the trick meter: icon · pips · amount per flavor (name lives in the tooltip)
+    this.el.tally.setAttribute('aria-label', 'Trick energy');
+    this.el.tally.innerHTML = `<span id="t-stoke" class="pt-count"></span>` +
       Object.entries(FLAVORS)
         .map(([k, f]) => `<div class="t-row ${k} zero" id="t-${k}" title="${f.label} — from ${f.desc}">
-          <span class="t-ico">${FLAVOR_ICON[k] || ''}</span><span class="t-nm">${f.label}</span>
-          <span class="t-pips">${pips}</span><span class="n">0</span></div>`)
+          <span class="t-ico">${FLAVOR_ICON[k] || ''}</span><span class="t-pips">${pips}</span><span class="n">0</span></div>`)
         .join('');
     this.tallyEls = {};
     for (const k of Object.keys(FLAVORS)) {
@@ -615,10 +711,11 @@ export class HUD {
   set _uiDevice(v) { this.setDevice(v); }
 
   setDevice(d) {
-    d = d === 'gamepad' ? 'gamepad' : 'keyboard';
+    d = d === 'gamepad' || d === 'touch' ? d : 'keyboard';
     if (d === this.device) return;
     this.device = d; DEV = d; this._seenInputDev = d;
     document.body.classList.toggle('dev-pad', d === 'gamepad');
+    document.body.classList.toggle('dev-touch', d === 'touch');
     document.body.dataset.dev = d;
     const gi = window.game?.input;
     if (gi && gi.lastDevice !== d) gi.lastDevice = d; // mouse use must also release build.js's pad-cursor mode
@@ -642,11 +739,14 @@ export class HUD {
   }
 
   _watchGlyphs() {
-    const toKb = () => { this._uiDevice = 'keyboard'; };
+    const toKb = (e) => { if (!window.game?.input?.fromTouch?.(e)) this._uiDevice = 'keyboard'; };
     window.addEventListener('mousedown', toKb, true);
-    window.addEventListener('pointerdown', (e) => { if (e.pointerType !== 'touch') toKb(); }, true);
+    window.addEventListener('pointerdown', (e) => {
+      if (e.pointerType === 'touch' || e.pointerType === 'pen') this._uiDevice = 'touch';
+      else toKb(e);
+    }, true);
     window.addEventListener('wheel', toKb, { capture: true, passive: true });
-    window.addEventListener('mousemove', (e) => { if (Math.abs(e.movementX) + Math.abs(e.movementY) >= 2) toKb(); }, { capture: true, passive: true });
+    window.addEventListener('mousemove', (e) => { if (Math.abs(e.movementX) + Math.abs(e.movementY) >= 2) toKb(e); }, { capture: true, passive: true });
     let queued = false;
     const annotate = () => {
       queued = false;
@@ -927,19 +1027,19 @@ export class HUD {
     if (ui.edge(1)) this.toggleGhostMgr(false);
   }
 
-  /** Keep the side columns clear of the bottom panels (tally / hints / build hotbar) at any viewport. */
+  /** Keep the side columns clear of the bottom panels (#hud-bl bag+analytics stack / hints / build hotbar) at any viewport. */
   _watchLayout() {
     const root = document.documentElement;
     const sync = () => {
       const h = (id) => { const e = $(id); return e && e.offsetParent !== null ? Math.ceil(e.getBoundingClientRect().height) : 0; };
-      root.style.setProperty('--tally-h', `${h('tally')}px`);
+      root.style.setProperty('--bl-h', `${h('hud-bl')}px`);
       root.style.setProperty('--hints-h', `${h('hints')}px`);
       root.style.setProperty('--build-h', `${h('hotbar')}px`);
     };
     this._syncLayout = sync;
     if (typeof ResizeObserver !== 'undefined') {
       const ro = new ResizeObserver(sync);
-      ['tally', 'hints', 'hotbar'].forEach((id) => { const e = $(id); if (e) ro.observe(e); });
+      ['hud-bl', 'bag-wrap', 'analytics', 'hints', 'hotbar'].forEach((id) => { const e = $(id); if (e) ro.observe(e); });
     }
     window.addEventListener('resize', sync);
     sync();
@@ -1007,11 +1107,13 @@ export class HUD {
     if (g?.shop && this.shop !== g.shop) this.bindShop(g.shop, g.bounties);
     this._skater = skater;
     const dt = state.dt || 0.016;
-    const score = skater.score || 0;
-    if (this._scoreTarget != null && score > this._scoreTarget) retrigger(this.el.score, 'roll-bump');
-    this._scoreTarget = score;
-    rollToward(this._scoreRoll, score, dt);
-    this.set('score', this.el.score, Math.round(this._scoreRoll.shown).toLocaleString());
+    if (this.el.score) { // score banner was removed from the HUD; keep the roll alive if a #score element ever returns
+      const score = skater.score || 0;
+      if (this._scoreTarget != null && score > this._scoreTarget) retrigger(this.el.score, 'roll-bump');
+      this._scoreTarget = score;
+      rollToward(this._scoreRoll, score, dt);
+      this.set('score', this.el.score, Math.round(this._scoreRoll.shown).toLocaleString());
+    }
     const cred = stats.cred || 0;
     if (this.el.cred) {
       rollToward(this._credRoll, cred, dt);
@@ -1076,7 +1178,7 @@ export class HUD {
         const it = actor.bag.filter(Boolean)[i];
         return `<i${it ? ` class="on" style="--c:${ITEMS[it]?.css || '#888'}"` : ''}></i>`;
       }).join('')}</div>`;
-      if (!counts.size) h += '<div class="bag-empty">Empty — grind ore seams &amp; scrap piles to load up</div>';
+      if (!counts.size) h += '<div class="bag-empty">Empty — grind ore seams, vert copper, manual carbon, flip resin &amp; hunt scrap piles to load up</div>';
       for (const [it, n] of counts) {
         const meta = ITEMS[it] || {};
         h += `<div class="bag-row"><span class="ibadge" style="--c:${meta.css || '#888'}">${ITEM_CODE[it] || it.slice(0, 2).toUpperCase()}</span><span class="bag-nm">${escHtml(meta.label || it)}</span><span class="bag-n">×${n}</span></div>`;
@@ -1100,7 +1202,7 @@ export class HUD {
     ch.classList.toggle('full', cf >= 0.999);
     document.getElementById('charge-fill').style.width = `${Math.min(100, cf * 100)}%`;
     const bal = document.getElementById('balance');
-    const bOn = mode === 'skate' && skater.balance.active && (skater.mode === 'grind' || skater.manual);
+    const bOn = mode === 'skate' && skater.balance.active && !skater.assist && (skater.mode === 'grind' || skater.manual);
     bal.classList.toggle('on', bOn);
     if (bOn) {
       const v = Math.max(-1, Math.min(1, skater.balance.value));
@@ -1581,21 +1683,15 @@ export class HUD {
 
   _handlePad(g) {
     const ui = this._pad();
-    const start = document.getElementById('start-btn');
-    if (!ui.pad) {
-      start?.classList.remove('pad-focus');
-      return;
-    }
+    if (!ui.pad) return;
+    if (g?.broadcast?.active) return; // cutscene: A / B / Start skip is handled in main.js
     const title = document.getElementById('title');
     const onTitle = title && !title.classList.contains('hidden');
-    if (onTitle) {
-      start?.classList.add('pad-focus');
-      return;
-    }
-    start?.classList.remove('pad-focus');
-
-    if (g?.paused) {
-      this._navMenu(ui);
+    // Title / pause menu / save-load + confirm modals: the game owns layered focus (top-most layer wins,
+    // B backs out one layer at a time), so A never fires a button hidden behind an open modal.
+    if (onTitle || g?.paused || g?.modalOpen?.()) {
+      if (g?.menuPad) g.menuPad(ui);
+      else if (g?.paused) this._navMenu(ui);
       return;
     }
     if (ui.edge(11) && !this.shopOpen && !this.bookOpen) { this.toggleGhostMgr(); return; }
@@ -1714,7 +1810,7 @@ export class HUD {
     const n = (tut.step || 0) + 1;
     this.set('cstep', this.el.coachStep, `${n} / ${STEPS.length}`);
     this.set('cline', this.el.coachLine, step.title);
-    this.set('ckeys', this.el.coachKeys, glyphify(pad ? step.pad : step.kb, this.device, this._mode === 'build'));
+    this.set('ckeys', this.el.coachKeys, glyphify(pad ? step.pad : (this.device === 'touch' && step.touch && window.game?.isCruise?.()) ? step.touch : step.kb, this.device, this._mode === 'build'));
     const why = tut.detail?.(step) || '';
     this.set('cwhy', this.el.coachWhy, why);
     this.el.coachWhy?.classList.toggle('hidden', !why);
@@ -1729,6 +1825,22 @@ export class HUD {
         mark.style.top = `${scr.y}px`;
       } else mark.classList.add('hidden');
     }
+  }
+
+  /** Quick full-screen colour flash for big landmark / finale moments (self-contained, no CSS needed). */
+  screenFlash(color = '#18d8ff', ms = 420) {
+    if (typeof document === 'undefined') return;
+    let el = this._flashEl;
+    if (!el) {
+      el = this._flashEl = document.createElement('div');
+      el.setAttribute('aria-hidden', 'true');
+      el.style.cssText = 'position:fixed;inset:0;z-index:29;pointer-events:none;opacity:0;mix-blend-mode:screen';
+      document.body.appendChild(el);
+    }
+    el.style.background = `radial-gradient(ellipse at 50% 45%, ${color}cc 0%, ${color}55 40%, transparent 75%)`;
+    el.style.transition = 'none'; el.style.opacity = '0.9';
+    void el.offsetWidth;
+    el.style.transition = `opacity ${ms}ms ease-out`; el.style.opacity = '0';
   }
 
   /** 0.35s VHS scanline / chromatic flash for the recording rewind. */
@@ -1787,8 +1899,23 @@ export class HUD {
     el.classList.toggle('active', active);
     el.classList.toggle('ready', !active && tokens > 0);
     el.classList.toggle('empty', !active && tokens <= 0);
-    el.title = active ? 'Freight Rush running — ship goods!' : tokens > 0 ? 'Trigger a Freight Rush (F)' : `Ship ${RUSH_TOKEN_EVERY} goods or clear a bounty to earn a Rush token`;
+    el.title = active ? `Freight Rush running — ship goods! ${r.bonusPaid ? 'Jackpot banked!' : '2.5× CRED · 1.5× speed'}` : tokens > 0 ? 'Trigger a Freight Rush (F)' : `Ship ${RUSH_TOKEN_EVERY} goods or clear a bounty to earn a Rush token`;
     this.set('rush', el, html);
+  }
+
+  /** Slide-in "now playing" card, shown for a few seconds whenever a new BGM track starts. */
+  nowPlaying({ title = '', artist = '' } = {}) {
+    let el = this.el.nowPlaying || $('now-playing');
+    if (!el) return;
+    this.el.nowPlaying = el;
+    el.querySelector('.np-title').textContent = title;
+    el.querySelector('.np-artist').textContent = artist;
+    el.querySelector('.np-artist').hidden = !artist;
+    el.classList.remove('show');
+    void el.offsetWidth; // restart the slide-in if a new track lands while the card is up
+    el.classList.add('show');
+    clearTimeout(this._npT);
+    this._npT = setTimeout(() => el.classList.remove('show'), 5200);
   }
 
   toast(text, kind = '') {

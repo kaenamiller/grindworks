@@ -81,6 +81,25 @@ export class Input {
     this._lastPress = {};        // action -> time of its last press (double-tap tracking)
     this._doubleFrame = new Set();
     this._suppress = new Set();
+    // Virtual controls (touch). The touch UI queues these between frames; poll() samples them.
+    this._vHeld = new Set();
+    this._vPressQ = [];
+    this._vFramePress = new Set();
+    this._vStick = { x: 0, y: 0, active: false }; // x right+, y up+
+    this._vLook = 0;             // pixels of camera drag waiting to be consumed
+    this._vDir = null;           // { dir, until } overrides dirName() for a trick gesture
+    this._vSpecial = null;       // direction of an armed special, consumed once
+    this._vSpecialArmed = 0;     // expiry time (seconds) while the bolt is lit
+    this._touchStamp = -Infinity; // last real touch, so the compatibility mouse events it spawns don't count
+    const mq = (q) => typeof matchMedia === 'function' && matchMedia(q).matches;
+    if (mq('(pointer: coarse)') || (mq('(hover: none)') && (navigator.maxTouchPoints || 0) > 0)) this.lastDevice = 'touch';
+    const noteTouch = (e) => {
+      if (e.pointerType !== 'touch' && e.pointerType !== 'pen') return;
+      this._touchStamp = performance.now();
+      this.lastDevice = 'touch';
+    };
+    window.addEventListener('pointerdown', noteTouch, true);
+    window.addEventListener('pointermove', noteTouch, true);
     window.addEventListener('keydown', (e) => {
       if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'TEXTAREA')) return;
       if (e.code === 'Tab' || e.code === 'Space' || e.code.startsWith('Arrow')) e.preventDefault();
@@ -88,9 +107,10 @@ export class Input {
       this.keys.add(e.code);
       this.lastDevice = 'keyboard';
     });
-    window.addEventListener('mousedown', () => { this.lastDevice = 'keyboard'; });
-    window.addEventListener('wheel', () => { this.lastDevice = 'keyboard'; }, { passive: true });
+    window.addEventListener('mousedown', (e) => { if (!this.fromTouch(e)) this.lastDevice = 'keyboard'; });
+    window.addEventListener('wheel', (e) => { if (!this.fromTouch(e)) this.lastDevice = 'keyboard'; }, { passive: true });
     window.addEventListener('mousemove', (e) => {
+      if (this.fromTouch(e)) return;
       const m = this._lastMouse, x = e.clientX, y = e.clientY;
       if (!m) { this._lastMouse = { x, y }; return; }
       if (Math.hypot(x - m.x, y - m.y) > 6 || Math.hypot(e.movementX || 0, e.movementY || 0) > 6) {
@@ -101,6 +121,13 @@ export class Input {
     window.addEventListener('keyup', (e) => { this.keys.delete(e.code); });
     window.addEventListener('blur', () => { this.keys.clear(); });
     window.addEventListener('gamepadconnected', (e) => { this.onPad?.(e.gamepad); });
+  }
+
+  /** True for a real touch, or for the mouse event a browser synthesizes from one. */
+  fromTouch(e) {
+    if (e?.pointerType === 'touch' || e?.pointerType === 'pen') return true;
+    if (e?.sourceCapabilities?.firesTouchEvents) return true;
+    return performance.now() - this._touchStamp < 800;
   }
 
   /** Call once per frame before reading. */
@@ -131,6 +158,9 @@ export class Input {
       this.padButtons = [];
       this.axes = [0, 0, 0, 0];
     }
+    this._vFramePress = new Set(this._vPressQ);
+    this._vPressQ = [];
+    if (this._vStick.active || this._vHeld.size || this._vFramePress.size) this.lastDevice = 'touch';
     this._detectManualTap();
     this._detectDoubleTaps();
     // release only once the key is up AND its press has been swallowed (a tap can go down+up inside one frame)
@@ -207,6 +237,7 @@ export class Input {
   }
 
   _rawHeld(action) {
+    if (this._vHeld.has(action)) return true;
     if (KEYMAP[action]?.some((k) => this.keys.has(k))) return true;
     if (PAD[action]?.some((i) => this.padButtons[i])) return true;
     return this._chord(action, false);
@@ -215,6 +246,7 @@ export class Input {
   held(action) {
     if (!this.enabled) return false;
     if (this._suppress.has(action)) return false;
+    if (this._vHeld.has(action)) return true;
     if (KEYMAP[action]?.some((k) => this.keys.has(k))) return true;
     if (PAD[action]?.some((i) => this.padButtons[i])) return true;
     return this._chord(action, false);
@@ -223,6 +255,7 @@ export class Input {
   pressed(action) {
     if (!this.enabled) return false;
     if (this._suppress.has(action)) return false;
+    if (this._vFramePress.has(action)) return true;
     if (KEYMAP[action]?.some((k) => this.framePressed?.has(k))) return true;
     if (PAD[action]?.some((i) => this.padButtons[i] && !this.prevPadButtons[i])) return true;
     return this._chord(action, true);
@@ -231,6 +264,7 @@ export class Input {
   /** Left stick / WASD as a vector. x: right+, y: up+ */
   stick() {
     let x = 0, y = 0;
+    if (this._vStick.active) return { x: this._vStick.x, y: this._vStick.y };
     if (this.held('left')) x -= 1;
     if (this.held('right')) x += 1;
     if (this.held('up')) y += 1;
@@ -241,11 +275,80 @@ export class Input {
 
   rightStick() { return { x: this.axes[2], y: -this.axes[3] }; }
 
-  /** Directional modifier for trick variants. */
+  /** Directional modifier for trick variants. A touch swipe overrides the stick for a moment. */
   dirName() {
+    const d = this._vDir;
+    if (d && performance.now() / 1000 <= d.until) return d.dir;
     const s = this.stick();
     if (Math.abs(s.x) < 0.4 && Math.abs(s.y) < 0.4) return 'n';
     if (Math.abs(s.y) >= Math.abs(s.x)) return s.y > 0 ? 'u' : 'd';
     return s.x > 0 ? 'r' : 'l';
+  }
+
+  /** The live touch-swipe direction (n/u/d/l/r), or null once it has expired. */
+  swipeDir() {
+    const d = this._vDir;
+    return d && performance.now() / 1000 <= d.until ? d.dir : null;
+  }
+
+  /** Touch UI: analog stick. x right+, y up+. `active` holds the override even inside the deadzone. */
+  setStick(x, y, active) {
+    this._vStick.x = x;
+    this._vStick.y = y;
+    this._vStick.active = !!active;
+    if (active) this.lastDevice = 'touch';
+  }
+
+  /** Hold a virtual button (ollie charge, grab, grind, spin). Press edge fires once on the way down. */
+  virtualDown(action) {
+    if (!this._vHeld.has(action)) this._vPressQ.push(action);
+    this._vHeld.add(action);
+    this.lastDevice = 'touch';
+  }
+
+  virtualUp(action) { this._vHeld.delete(action); }
+
+  /** One-frame press with no hold (menu, record, revert, manual). */
+  virtualPulse(action) {
+    this._vPressQ.push(action);
+    this.lastDevice = 'touch';
+  }
+
+  /** Trick-button swipe. dir is n/u/d/l/r and wins over the stick until it expires. */
+  setDir(dir, seconds = 0.16) {
+    this._vDir = { dir, until: performance.now() / 1000 + seconds };
+  }
+
+  /** Light the bolt. The next Flip / Grab / Grind gesture becomes the special. */
+  armSpecial(seconds = 2.5) {
+    this._vSpecialArmed = performance.now() / 1000 + seconds;
+    this.lastDevice = 'touch';
+  }
+
+  specialArmed() { return this._vSpecialArmed > performance.now() / 1000; }
+
+  disarmSpecial() { this._vSpecialArmed = 0; }
+
+  queueSpecial(dir) {
+    if (!this.specialArmed()) return false;
+    this._vSpecialArmed = 0;
+    this._vSpecial = dir;
+    return true;
+  }
+
+  /** Direction of a touch special, or null. One read per gesture. */
+  takeSpecialGesture() {
+    const d = this._vSpecial;
+    this._vSpecial = null;
+    return d;
+  }
+
+  /** Horizontal camera drag, in pixels. Consumed by the chase cam. */
+  addLookDelta(px) { this._vLook += px; }
+
+  consumeLookDelta() {
+    const d = this._vLook;
+    this._vLook = 0;
+    return d;
   }
 }

@@ -130,6 +130,8 @@ export const ITEMS = {
   ore: { label: 'Ore', color: 0xc45a8a, css: '#c45a8a', value: 1 },
   scrap: { label: 'Scrap', color: 0xa85a32, css: '#a85a32', value: 1 },
   copper: { label: 'Copper', color: 0x3d8a7a, css: '#3d8a7a', value: 2 },
+  carbon: { label: 'Carbon', color: 0xe88a28, css: '#e88a28', value: 2 },
+  resin: { label: 'Resin', color: 0xb6df3b, css: '#b6df3b', value: 3 },
   ingot: { label: 'Ingot', color: 0xb8743c, css: '#b8743c', value: 4 },
   plate: { label: 'Plate', color: 0x6e7c86, css: '#6e7c86', value: 7 },
   gear: { label: 'Gear', color: 0x9a8648, css: '#9a8648', value: 12 },
@@ -157,7 +159,37 @@ export const BGM_TRACKS = [
   'Nobody Picked Us.m4a',
   'Every Dead End.m4a',
   'Somewhere to Go.m4a',
+  'Clock In.m4a',
+  'Combo Never Dies.m4a',
+  'Feed Me Heat.m4a',
+  'Ghost on the Line.m4a',
+  'My Own Bad Tricks.m4a',
+  'No Permit Problem.m4a',
+  'Pink Seam.m4a',
+  'Harbor Haze.m4a',
+  'Cut It Up.m4a',
+  'Neon on the Rail.m4a',
 ];
+
+// Now-playing card metadata (fictional in-world artists). Keyed by BGM_TRACKS filename; title falls back to the filename.
+export const BGM_META = {
+  'I Mine Ore at the Factory.m4a': { artist: 'Convenience Store Allstars' },
+  'One More Try.m4a': { artist: 'Bail Season' },
+  'Your Five-Year Plan Can\'t.m4a': { artist: 'Severance Machine' },
+  'Nobody Picked Us.m4a': { artist: 'Picked Last' },
+  'Every Dead End.m4a': { artist: 'Vacant Lot Society' },
+  'Somewhere to Go.m4a': { artist: 'Hard Hat Riot' },
+  'Clock In.m4a': { artist: 'Break Room' },
+  'Combo Never Dies.m4a': { artist: 'Ranking Railman' },
+  'Feed Me Heat.m4a': { artist: 'Smeltron' },
+  'Ghost on the Line.m4a': { artist: 'Static Widow' },
+  'My Own Bad Tricks.m4a': { artist: 'The Graveyard Shift' },
+  'No Permit Problem.m4a': { artist: 'Condemned Property' },
+  'Pink Seam.m4a': { artist: 'Hi-Vis Honey' },
+  'Harbor Haze.m4a': { artist: 'Rust Dunes' },
+  'Cut It Up.m4a': { artist: 'DJ Foreman' },
+  'Neon on the Rail.m4a': { artist: 'Neon Kōjō' },
+};
 
 // Ghost-vs-ghost collisions: touching ghosts glitch out, freeze, then restart their loop from the top
 export const GHOST_HIT = {

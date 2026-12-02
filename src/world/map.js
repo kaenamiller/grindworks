@@ -28,28 +28,50 @@ export const MAP = {
   ],
   statics: [
     // Landmarks — one signature skate spot per district, each on its own tier.
-    prop('starterSpot', L + 7, J + 11),        // harbor plaza, just south of the tutorial ore seam
+    // harbor plaza, south-west of the tutorial ore seam: cells 76..77 × 128..130 (x -8..-4, z 96..102). Flat open
+    // deck ~10 m clear of the excavation lip (18 m centre-to-centre), off harborPad / SCRAP_SITES / quay rails and
+    // out of the roll-in lane (z ~80), so the seam reads unobstructed from spawn.
+    prop('starterSpot', L + 6, J + 17),
     prop('ladle', 110, 15),                    // upper foundry +10
     prop('coolingPond', 125, 100),             // sunken bowl yard -3
     prop('crusherRow', 15, 25),                // scrap high +6
     prop('theSpur', 70, 50),                   // overpass deck +6
+    // No decorative 'rubble' (Concrete Debris) piles: they read as collectible scrap heaps but yield nothing.
     // Harbor plaza + overlook: sparse, kept to the edges so spawn sightlines stay wide open.
     prop('loadingDock', 64, 84), prop('column', 62, 88), prop('column', 62, 94),
     prop('container', 25, 126), prop('boiler', 20, 110),
-    prop('scrapPile', 100, 130), prop('dumpster', 96, 136), prop('rubble', 104, 112),
+    prop('scrapPile', 100, 130), prop('dumpster', 96, 136),
     // Upper foundry: colonnade east of the build terrace, broken plant around the Ladle.
     ...[120, 130, 140].map(i => prop('column', i, 32)),
     prop('boiler', 96, 20), prop('container', 70, 18, 1), prop('loadingDock', 120, 26),
-    prop('stairs', 100, 26), prop('dumpster', 144, 30), prop('rubble', 62, 8),
+    prop('stairs', 100, 26), prop('dumpster', 144, 30),
     // Scrap terraces.
     ...[[34, 70], [44, 84], [10, 76], [30, 90], [50, 66]].map(([i, j]) => prop('scrapPile', i, j)),
-    prop('boiler', 40, 74), prop('container', 12, 64), prop('dumpster', 54, 92), prop('rubble', 22, 92),
+    prop('boiler', 40, 74), prop('container', 12, 64), prop('dumpster', 54, 92),
     prop('loadingDock', 40, 30), prop('stairs', 30, 20),
     // Overpass deck.
     prop('loadingDock', 64, 70), prop('container', 62, 60), prop('stairs', 66, 50), prop('column', 96, 76),
     // Sunken bowl yard.
     prop('container', 150, 104), prop('boiler', 146, 128), prop('dumpster', 120, 52),
     prop('stairs', 142, 100), prop('scrapPile', 118, 108),
+    // Skyline Spine Transfer bonus landmark (listed last so earlier static ids never shift): overpass deck +6,
+    // cells 80..85 × 66..70, world x 0..12, z -28..-18, crest along z at x = 6 (rot 1) so both run-ups go E-W over
+    // 8+ m of flat open deck. Checked clear of BUILD PADS (deckPad starts at x 20), MAP.resources (>50 m),
+    // SCRAP_SITES (>39 m), gates (>24 m), statics, stairs/ramps and scenery solids.
+    prop('skylineSpine', 80, 66, 1),
+    // 3-Hub Triangle: the three fixed Dispatch Terminals (5×7-cell `ledge`, 10 × 14 m). They are world-owned (not in the
+    // build crate, can't be deleted) but run the live 'ship' machine like any other machine piece. Each one's glowing
+    // centre rail lines up with a flat approach and, past the exit, a HUB_QUARTERS backstop (terrain.js) that turns
+    // the rider back into the district. Listed after every older static so earlier static ids never shift.
+    // Harbor Pier (dock, y 0): x 8..18, z 122..136, rail N-S at x 13; DISPATCH portal faces north up the pier (rot 2),
+    // pier-end quarter toe at z 142 (6 m runout).
+    prop('ledge', 84, 141, 2),
+    // Bayfront Quay, Sunken Bowl Yard (east_bay, y -3): x 122..136, z 28..38, rail E-W at z 33; portal faces west toward
+    // the slag-chute runout (rot 3), bay-seawall quarter toe at x 142 (6 m runout).
+    prop('ledge', 141, 94, 3),
+    // Scrap High north railhead (scrapyard, y +6): x -110..-100, z -132..-118, rail N-S at x -105; portal faces south
+    // (rot 0), north-berm quarter toe at z -138 (6 m runout).
+    prop('ledge', 25, 14, 0),
   ],
   // Additional starting heaps. On load, saved player builds get first claim on these sites.
   scrapPiles: [
@@ -76,8 +98,29 @@ export const MAP = {
     { type: 'ore', rect: [L + 6, J + 8, L + 11, J + 10] },   // tutorial seam: the player lays the first rail here
     { type: 'ore', rect: [80, 20, 87, 22] },                 // foundry terrace
     { type: 'ore', rect: [8, 86, 11, 89] },                  // scrap terrace
-    { type: 'copper', rect: [116, 70, 120, 73] },            // bowl yard north floor
-    { type: 'copper', rect: [140, 110, 144, 113] },          // bowl yard east floor
+  ],
+  // Trick-gated raw resource nodes (world metres, absolute y). Copper / carbon / resin are no longer floor seams:
+  // each district's raw is harvested with that district's signature trick. Rendering + harvest land in Phase 2.
+  // Every entry was checked against terrain.js (PADS, TERRACES, STAIRS, RAMPS/BANKS, scenery solids), MAP.statics,
+  // SCRAP_SITES and MAP.gates: flat open floor in front / under it, inside its zone, off every build pad.
+  resources: [
+    // copper · Sunken Bowl Yard (floor y -3): conduits bolted 4.5 m up the 9 m west cliff (overpass deck +6 above),
+    // facing +X over 20+ m of flat yard floor, room to drop a Quarter Pipe against the wall and vert-grab them.
+    // { x, y, z } = conduit centre on the wall face, (nx, nz) = outward wall normal, w = width along the wall, h = height.
+    { id: 'copper-w1', type: 'copper', zone: 'east_bay', trick: 'grab', x: 60.6, y: 1.5, z: -36, nx: 1, nz: 0, w: 3.2, h: 1.4, floorY: -3 },
+    { id: 'copper-w2', type: 'copper', zone: 'east_bay', trick: 'grab', x: 60.6, y: 1.6, z: -22, nx: 1, nz: 0, w: 3.2, h: 1.4, floorY: -3 },
+    { id: 'copper-w3', type: 'copper', zone: 'east_bay', trick: 'grab', x: 60.6, y: 1.4, z: -8, nx: 1, nz: 0, w: 3.2, h: 1.4, floorY: -3 },
+    // carbon · Upper Foundry (deck y +10): flush steaming blast grates, manual the full length to vent carbon.
+    // Rect [x0, z0]..[x1, z1] in world metres; `axis` = the long (manual) direction.
+    { id: 'carbon-ladle', type: 'carbon', zone: 'smelt_hall', trick: 'manual', x0: 82, z0: -124, x1: 104, z1: -118, y: 10, axis: 'x' },   // east of The Ladle
+    { id: 'carbon-colonnade', type: 'carbon', zone: 'smelt_hall', trick: 'manual', x0: 86, z0: -90, x1: 114, z1: -84, y: 10, axis: 'x' }, // between the colonnade and the cliff lip
+    { id: 'carbon-east', type: 'carbon', zone: 'smelt_hall', trick: 'manual', x0: 126, z0: -138, x1: 132, z1: -112, y: 10, axis: 'z' },   // east run, north of the slag chute
+    // resin · Scrap Terraces (scrap high deck +6): pod clusters hanging over a lip / open runway; kick, flip or spin
+    // through them. { x, y, z } = cluster centre, radius = pickup sphere, span = cluster length along `axis`,
+    // floorY = deck directly under the centre (dropY = landing deck past a lip).
+    { id: 'resin-lip', type: 'resin', zone: 'scrapyard', trick: 'flip', x: -56, y: 9.0, z: -37.5, radius: 1.3, span: 4, axis: 'x', floorY: 6, dropY: 3 },
+    { id: 'resin-runway', type: 'resin', zone: 'scrapyard', trick: 'flip', x: -80, y: 9.2, z: -70, radius: 1.3, span: 5, axis: 'x', floorY: 6 },
+    { id: 'resin-west', type: 'resin', zone: 'scrapyard', trick: 'flip', x: -120, y: 9.4, z: -66, radius: 1.3, span: 5, axis: 'z', floorY: 6 },
   ],
   // Spawn on the +3 m overlook at the top of a 64 m-wide roll-in, facing the whole harbor.
   spawn: { i: 45, j: J + 9, heading: Math.PI / 2 },
@@ -106,8 +149,22 @@ export function zoneIdAtCell(i, j) {
   return null;
 }
 
+/** The fixed Dispatch Terminals (3-Hub Triangle) in MAP.statics: { type, i, j, rot, zone }. */
+export const DISPATCH_HUBS = MAP.statics.filter((p) => p.type === 'ledge').map((p) => ({ ...p, zone: zoneIdAtCell(p.i, p.j) }));
+
 /** Every scrap site on the map: { type, i, j, rot, key, zone }. */
 export const SCRAP_SITES = [...MAP.statics, ...MAP.scrapPiles]
   .filter((p) => SCRAP_SITE_TYPES.has(p.type))
   .map((p) => ({ ...p, key: scrapSiteKey(p), zone: zoneIdAtCell(p.i, p.j) }));
 export const SCRAP_SITE_ZONE = new Map(SCRAP_SITES.map((s) => [s.key, s.zone]));
+
+// ---------- trick-gated resource nodes ----------
+/** Raw items harvested from MAP.resources (not floor seams). */
+export const RESOURCE_TYPES = new Set(MAP.resources.map((r) => r.type));
+/** Guide / HUD prompt per resource type. */
+export const RESOURCE_PROMPT = { copper: 'VERT GRAB', carbon: 'MANUAL', resin: 'FLIP GAP' };
+/** World-space anchor of a resource node (centre of a grate strip, or the conduit / pod centre). */
+export function resourceCenter(r) {
+  if (r.x0 != null) return { x: (r.x0 + r.x1) / 2, y: r.y, z: (r.z0 + r.z1) / 2 };
+  return { x: r.x, y: r.y, z: r.z };
+}

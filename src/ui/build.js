@@ -69,10 +69,10 @@ function catalog() {
   const out = [];
   for (const t of PIECE_ORDER) {
     const def = pieceLook(t);
-    if (def && !def.static) { seen.add(t); out.push(t); }
+    if (def && !def.static && !def.fixed) { seen.add(t); out.push(t); }
   }
   for (const t of Object.keys(PIECES)) {
-    if (seen.has(t) || PIECES[t].static) continue;
+    if (seen.has(t) || PIECES[t].static || PIECES[t].fixed) continue;
     out.push(t);
   }
   if (!seen.has('stash')) out.push('stash');
@@ -105,6 +105,9 @@ export class BuildController {
     this.hoverPos = null;   // { x, y, z }
     this.dragStart = null;      // { i, j } for grid rail drag
     this.dragRailStart = null;  // { x, y, z, snapped } for freeform rail drag
+    this._touches = new Map();  // pointerId → {x, y} while a finger is down (pan / pinch / tap-to-place)
+    this._touchMoved = false;
+    this._pinch0 = 0;
     this.ray = new THREE.Raycaster();
     this.plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
     this.active = false;
@@ -406,11 +409,56 @@ export class BuildController {
     return { pos, look: this.target.clone() };
   }
 
-  onMove(e) {
+  _pointerToMouse(e) {
     this.client.x = e.clientX; this.client.y = e.clientY;
     const r = this.g.renderer.domElement.getBoundingClientRect();
     this.mouse.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
     this.padCursor = null;
+  }
+
+  _applyHover(hit) {
+    const w = this.g.world;
+    this.hover = null;
+    this.hoverPos = null;
+    if (hit && w.inBounds(hit.x, hit.z)) {
+      this.hoverPos = { x: hit.x, y: hit.y, z: hit.z };
+      const c = w.cellOf(hit.x, hit.z);
+      if (w.inGrid(c.i, c.j)) this.hover = c;
+    }
+  }
+
+  _pinchDist() {
+    const pts = [...this._touches.values()];
+    if (pts.length < 2) return 0;
+    return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+  }
+
+  onMove(e) {
+    this._pointerToMouse(e);
+    if (e.pointerType === 'touch' && this._touches.has(e.pointerId)) {
+      this._touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this._touches.size >= 2) {
+        const d = this._pinchDist();
+        if (this._pinch0 > 0 && d > 0) {
+          this.dist = THREE.MathUtils.clamp(this.dist * (this._pinch0 / d), 14, 190);
+          this._pinch0 = d;
+        }
+        this._touchMoved = true;
+        return;
+      }
+      const dx = e.clientX - this._touchX, dy = e.clientY - this._touchY;
+      if (!this._touchMoved && Math.hypot(dx, dy) > 12) this._touchMoved = true;
+      if (this._touchMoved && this.tool !== 'rail') {
+        const k = this.dist * 0.0022;
+        const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+        const rx = -fz, rz = fx;
+        this.target.x += (-rx * dx + fx * dy) * k;
+        this.target.z += (-rz * dx + fz * dy) * k;
+        this._touchX = e.clientX;
+        this._touchY = e.clientY;
+      }
+      return;
+    }
     if (this.active && e.buttons & 4) {
       const k = this.dist * 0.0022;
       const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
@@ -421,7 +469,29 @@ export class BuildController {
   }
 
   onDown(e) {
-    if (!this.active || !this.hoverPos) return;
+    if (!this.active) return;
+    if (e.pointerType === 'touch') {
+      this._touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (this._touches.size > 1) {
+        this._pinch0 = this._pinchDist();
+        this._touchMoved = true;
+        this.dragStart = null;
+        this.dragRailStart = null;
+        return;
+      }
+      this._touchMoved = false;
+      this._touchX = e.clientX;
+      this._touchY = e.clientY;
+      this._pointerToMouse(e);
+      this._applyHover(this._raycastGround());
+      if (this.tool === 'rail' && this.hoverPos) this._primaryDown(e);
+      return;
+    }
+    if (!this.hoverPos) return;
+    this._primaryDown(e);
+  }
+
+  _primaryDown(e) {
     if (e.button === 0) {
       if (this.tool === 'rail') {
         if (this.effectiveSnapMode() === 'grid') {
@@ -440,8 +510,18 @@ export class BuildController {
   }
 
   onUp(e) {
+    if (e.pointerType === 'touch') {
+      const wasPinch = this._touches.size > 1;
+      this._touches.delete(e.pointerId);
+      if (this._touches.size < 2) this._pinch0 = 0;
+      if (this.active && !wasPinch && this._touches.size === 0) {
+        this._pointerToMouse(e);
+        this._applyHover(this._raycastGround());
+        if (!this._touchMoved && this.tool !== 'rail' && this.hoverPos) this._primaryDown(e);
+      }
+    }
     if (!this.active) return;
-    if (e.button === 0) {
+    if (e.button === 0 || e.pointerType === 'touch') {
       if (this.dragStart && this.hover) this.commitGridRail();
       if (this.dragRailStart && this.hoverPos) this.commitFreeRail();
     }
@@ -498,14 +578,34 @@ export class BuildController {
     }
     // 2. While dragging in SMART mode, softly snap rail bearing to 15° steps
     let x = pos.x, z = pos.z;
+    let snappedAng = null;
     if (startPt && eff === 'smart') {
       const dx = x - startPt.x, dz = z - startPt.z;
       const dist = Math.hypot(dx, dz);
       if (dist >= 0.4) {
         const ang = Math.atan2(dx, dz);
-        const snappedAng = Math.round(ang / ANGLE_STEP) * ANGLE_STEP;
+        snappedAng = Math.round(ang / ANGLE_STEP) * ANGLE_STEP;
         x = startPt.x + Math.sin(snappedAng) * dist;
         z = startPt.z + Math.cos(snappedAng) * dist;
+      }
+    }
+    // 3. SMART: cell-middle the start; for a 0/90° drag, step only the along-bearing axis from startPt.
+    if (eff === 'smart') {
+      if (!startPt) {
+        x = -HALF_W + (Math.round((x + HALF_W) / CELL - 0.5) + 0.5) * CELL;
+        z = -HALF_H + (Math.round((z + HALF_H) / CELL - 0.5) + 0.5) * CELL;
+      } else if (snappedAng != null) {
+        const halfPi = Math.PI / 2;
+        const qAng = Math.round(snappedAng / halfPi) * halfPi;
+        if (Math.abs(snappedAng - qAng) <= 1e-6) {
+          if (Math.abs(Math.sin(qAng)) > 0.5) {
+            x = startPt.x + Math.round((x - startPt.x) / CELL) * CELL;
+            z = startPt.z;
+          } else {
+            z = startPt.z + Math.round((z - startPt.z) / CELL) * CELL;
+            x = startPt.x;
+          }
+        }
       }
     }
     return { x, y: w.baseHeightAt(x, z) + RAIL_Y, z, snapped: false, yaw: this.placeYaw };
@@ -567,8 +667,8 @@ export class BuildController {
     let snapped = false, guides = [], snapLabel = eff === 'free' ? 'FREE' : null;
     if (eff === 'smart') {
       const sn = w.findSnap(this.tool, x, z, yaw);
+      x = sn.x; z = sn.z; yaw = sn.yaw;
       if (sn.snapped) {
-        x = sn.x; z = sn.z; yaw = sn.yaw;
         snapped = true; guides = sn.guides; snapLabel = sn.label;
       }
     }
@@ -835,13 +935,7 @@ export class BuildController {
       hit = this._raycastGround();
     }
 
-    this.hover = null;
-    this.hoverPos = null;
-    if (hit && w.inBounds(hit.x, hit.z)) {
-      this.hoverPos = { x: hit.x, y: hit.y, z: hit.z };
-      const c = w.cellOf(hit.x, hit.z);
-      if (w.inGrid(c.i, c.j)) this.hover = c;
-    }
+    this._applyHover(hit);
 
     // F on a Stash Crate: cycle its pickup filter
     if (this.hoverPos && (input.pressed('rush') || input.framePressed.has('KeyF'))) {

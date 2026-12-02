@@ -4,10 +4,11 @@ import { stokeFactor } from './machines.js';
 import { SCRAP_SITES, SCRAP_SITE_ZONE } from '../world/map.js';
 
 export const RUSH_DURATION = 75, RUSH_JACKPOT = 150, RUSH_TOKENS_MAX = 3, RUSH_TOKEN_EVERY = 12;
+export const SKYLINE_CRED = 50; // Skyline Spine Transfer landmark bonus
 const idleRush = () => ({ active: false, timeLeft: 0, duration: RUSH_DURATION, shipped: 0, target: 10, bonusPaid: false });
 
 const ZERO_ITEMS = () => ({
-  ore: 0, scrap: 0, copper: 0, ingot: 0, plate: 0, gear: 0,
+  ore: 0, scrap: 0, copper: 0, carbon: 0, resin: 0, ingot: 0, plate: 0, gear: 0,
   steel: 0, wire: 0, bearing: 0, motor: 0, truck: 0,
 });
 
@@ -209,6 +210,14 @@ export class Stats {
     return true;
   }
   get gapsCount() { return this.gapsFound || 0; }
+  /** Skyline Spine Transfer landmark bonus: +SKYLINE_CRED CRED per clean transfer (cooldown lives in the skater). */
+  noteSkylineSpine(actor = null) {
+    this.skylineTransfers = (this.skylineTransfers || 0) + 1;
+    this.cred = (this.cred || 0) + SKYLINE_CRED;
+    this.onEvent?.('cred', SKYLINE_CRED, actor);
+    this.onEvent?.('skylineSpine', this.skylineTransfers, actor);
+    return SKYLINE_CRED;
+  }
   noteCrewSync() { this.crewSyncs = (this.crewSyncs || 0) + 1; this.onEvent?.('crewSync'); }
   spend(n) {
     if ((this.cred || 0) < n) return false;
@@ -240,14 +249,14 @@ export class Stats {
       grindByType, grindPipe, stallByType, gateHits, cred,
       grindCells, ghostsRecorded, maxGhosts, bestMult,
       rushTokens, rushProgress, rushCompleted, ghostShipped, redlines, hotCircuits, bestCircuit,
-      gapsFound, gapIds, crewSyncs, scrapSitesFound,
+      gapsFound, gapIds, crewSyncs, scrapSitesFound, skylineTransfers,
     } = this;
     return {
       mined, minedItems, scavenged, crafted, shipped, tricks, trickPieces,
       grindByType, grindPipe, stallByType, gateHits, cred,
       grindCells, ghostsRecorded, maxGhosts, bestMult,
       rushTokens, rushProgress, rushCompleted, ghostShipped, redlines, hotCircuits, bestCircuit,
-      gapsFound, gapIds: [...(gapIds || [])], crewSyncs,
+      gapsFound, gapIds: [...(gapIds || [])], crewSyncs, skylineTransfers: skylineTransfers || 0,
       scrapSitesFound: [...(scrapSitesFound || [])],
     };
   }
@@ -278,6 +287,7 @@ export class Stats {
     this.gapsFound = num(d.gapsFound, 0);
     this.gapIds = Array.isArray(d.gapIds) ? [...d.gapIds] : [];
     this.crewSyncs = num(d.crewSyncs, 0);
+    this.skylineTransfers = num(d.skylineTransfers, 0);
     // Older saves have no found-set: start empty (old 'scavenged' totals don't convert to sites).
     this.scrapSitesFound = Array.isArray(d.scrapSitesFound) ? [...new Set(d.scrapSitesFound.filter((k) => typeof k === 'string'))] : [];
     this.rush = idleRush(); // a Rush in progress never survives a reload

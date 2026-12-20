@@ -1,6 +1,8 @@
 // Shared factory-hall helpers (split out of factory.js so each hall can live in its own module).
 import * as THREE from 'three';
-import { CELL, LEDGE_Y, RAIL_Y, ITEMS } from '../../config.js';
+import { CELL, LEDGE_Y, RAIL_Y, ITEMS, FLAVORS, FLAVOR_HUD, ECONOMY } from '../../config.js';
+import { RECIPES, OUT_CAP, OVERCLOCK_SPEED, machineEfficiency } from '../../game/machines.js';
+import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { neon, toon } from '../../render/toon.js';
 import { Kit, packKit, kitMaterial, kitGlowMaterial, nextInkId, chamferBox, tiers, lathe, sweep, helix, iBeam, trapezoid, extrude, bladeRing } from './geometry.js';
 
@@ -99,9 +101,26 @@ export function terrainHeight(surfaces, u, v) {
   return h;
 }
 export const hallZone = (fw, fd, y1 = 4.6) => ({ u0: -0.25, u1: fw * CELL + 0.25, v0: -0.25, v1: fd * CELL + 0.25, y0: -1, y1 });
+
+/**
+ * SPLIT INPUT / OUTPUT. Every crafting hall has two world zones:
+ *   · `zone`        — the hall itself (intake / trick zone): deposits inputs + trick energy, never hands out goods;
+ *   · `outputZone`  — the 90° side-mounted OUTPUT BAY: a flush pickup pad protruding from the hall's u = 0 flank —
+ *                     the RIGHT-hand side for a rider facing the v = 0 front intake — outside the footprint, so no
+ *                     hall geometry (nor the Smelter's u 8–10 bank) is touched and saved footprints never change.
+ * Rolling over the bay scoops finished goods into the bag — no trick needed. The front intake is the v = 0 mouth.
+ */
+export const CRAFT_HALLS = ['smelter', 'press', 'mill', 'drawer', 'winder', 'foundry', 'lathe', 'assembler'];
+export const OUTPUT_BAY = { gap: 0.45, w: 2.8, len: 3.6, y0: -1.2, y1: 3.0 };
+export function outputBayZone(fw, fd) {
+  const D = fd * CELL, b = OUTPUT_BAY;
+  return { u0: -b.gap - b.w, u1: -b.gap, v0: D / 2 - b.len / 2, v1: D / 2 + b.len / 2, y0: b.y0, y1: b.y1 };
+}
 export function machine(name, id, fw, fd, color, terrain, grind, zone, decorate, extra = {}) {
+  const craft = CRAFT_HALLS.includes(id);
   return {
     name, machine: id, fw, fd, color, category: 'factory', terrain, grind, zone,
+    ...(craft ? { outputZone: outputBayZone(fw, fd), intakeU: fw * CELL / 2, marqueeY: 5.4 } : {}),
     height: (u, v) => terrainHeight(terrain, u, v),
     build() { return buildMachine(this, decorate); },
     ...extra,
@@ -560,7 +579,7 @@ export function surfaceMesh(c, surface) {
 export function atlasSigns(root) {
   const meshes = [], textures = new Map();
   root.traverse(m => {
-    if (m.isMesh && m.material.isMeshBasicMaterial && !m.material.transparent && m.material.map && !m.userData.machineMotion) {
+    if (m.isMesh && m.material.isMeshBasicMaterial && !m.material.transparent && m.material.map && !m.userData.machineMotion && !m.userData.noAtlas) {
       meshes.push(m); textures.set(m.material.map.uuid, m.material.map);
     }
   });
@@ -600,6 +619,7 @@ export function buildMachine(def, decorate) {
   const c = { root, body, def, color, sig: sigColor(color), kinds: kinds(def.machine ?? 'booster', color), w: def.fw * CELL, d: def.fd * CELL, kit: new Kit(), glowKit: new Kit(), railKit: new Kit(), movers: [] };
   for (const s of def.terrain) surfaceMesh(c, s);
   decorate(c);
+  const hallUI = def.outputZone ? { bay: buildOutputBay(c), marquee: buildMarquee(c), n: -1, key: '' } : null;
   const bodyMesh = c.kit.mesh(); if (bodyMesh) { bodyMesh.name = 'machineBody'; body.add(bodyMesh); }
   if (c.glowKit.size) {
     const g = c.glowKit.mesh(kitGlowMaterial(), { cast: false, receive: false });
@@ -617,6 +637,7 @@ export function buildMachine(def, decorate) {
   for (const m of c.movers) {
     const mesh = m.kit.mesh(); if (mesh) m.g.add(mesh);
   }
+  if (hallUI) root.userData.hallUI = hallUI;
   atlasSigns(root);
   root.userData.machineType = def.machine;
   return root;
@@ -631,3 +652,481 @@ export function haloTexture() {
   });
 }
 export const RUNWAY_DECK = .3, RUNWAY_RAMP = 1.3, RUNWAY_BELT = 2.5;
+
+// ---------------------------------------------------------------------------------------------
+// HALL READOUTS — shared by all 8 crafting halls (built in buildMachine when `def.outputZone` is set):
+//   · OUTPUT BAY: flush low-profile pickup pad on the u < 0 (right-hand) flank (mint border, chevrons, OUT stencil), a discharge
+//     port + short belt out of the side wall, and a live 3D stack of finished goods matching m.outBuf.
+//   · MARQUEE: overhead recipe + efficiency board over the v = 0 intake mouth (double-sided). The canvas only
+//     redraws when its discrete state key changes; the cook / charge bars are scaled meshes (no per-frame canvas).
+// ---------------------------------------------------------------------------------------------
+export const BAY_MINT = '#5cffd0';
+export const TRICK_WORD = { grind: 'GRIND', manual: 'MANUAL', flip: 'FLIP / SPIN', grab: 'VERT GRAB', combo: 'COMBO ×3' };
+export const TRICK_COLOR = { grind: '#ff9f2e', manual: '#ffd624', flip: '#b6df3b', grab: '#3affd0', combo: '#18d8ff' };
+/** Brightened display colour for an item (the bag palette is muted). */
+export function itemTint(it, lift = .38) {
+  return new THREE.Color(ITEMS[it]?.color ?? 0xcccccc).lerp(new THREE.Color('#ffffff'), lift);
+}
+const itemCss = (it, lift) => '#' + itemTint(it, lift).getHexString();
+
+/** Low-poly finished-good shapes (≈0.4 m) for the Output Bay stack. Returns { geo, h } (layer height). */
+const itemGeoCache = new Map();
+export function outputItemGeometry(it) {
+  if (itemGeoCache.has(it)) return itemGeoCache.get(it);
+  const M = (...g) => { const out = mergeGeometries(g.map(x => (x.index ? x.toNonIndexed() : x))); g.forEach(x => x.dispose()); return out; };
+  let geo, h;
+  switch (it) {
+    case 'ingot': geo = new THREE.CylinderGeometry(.12, .17, .15, 4, 1).rotateY(Math.PI / 4).scale(1.9, 1, 1).translate(0, .075, 0); h = .15; break;
+    case 'plate': geo = new THREE.BoxGeometry(.46, .06, .38).translate(0, .03, 0); h = .07; break;
+    case 'gear': {
+      const parts = [new THREE.CylinderGeometry(.17, .17, .1, 14).translate(0, .05, 0)];
+      for (let k = 0; k < 8; k++) parts.push(new THREE.BoxGeometry(.1, .1, .08).translate(.2, .05, 0).rotateY(k * Math.PI / 4));
+      geo = M(...parts); h = .1; break;
+    }
+    case 'wire': geo = M(new THREE.TorusGeometry(.15, .065, 8, 18).rotateX(Math.PI / 2).translate(0, .065, 0), new THREE.CylinderGeometry(.09, .09, .13, 10).translate(0, .065, 0)); h = .13; break;
+    case 'motor': geo = M(new THREE.CylinderGeometry(.15, .15, .36, 12).rotateZ(Math.PI / 2).translate(0, .19, 0), new THREE.BoxGeometry(.3, .05, .26).translate(0, .025, 0), new THREE.CylinderGeometry(.03, .03, .12, 6).rotateZ(Math.PI / 2).translate(.23, .19, 0)); h = .34; break;
+    case 'steel': geo = iBeam(.5, .16, .16, .04).rotateY(Math.PI / 2).translate(0, .08, 0); h = .16; break;
+    case 'bearing': geo = M(new THREE.TorusGeometry(.15, .055, 8, 18).rotateX(Math.PI / 2).translate(0, .055, 0), new THREE.TorusGeometry(.08, .03, 6, 14).rotateX(Math.PI / 2).translate(0, .055, 0)); h = .11; break;
+    case 'truck': geo = M(new THREE.BoxGeometry(.42, .07, .1).translate(0, .12, 0), new THREE.BoxGeometry(.16, .05, .2).translate(0, .025, 0),
+      new THREE.CylinderGeometry(.075, .075, .07, 10).rotateZ(Math.PI / 2).translate(-.24, .12, 0), new THREE.CylinderGeometry(.075, .075, .07, 10).rotateZ(Math.PI / 2).translate(.24, .12, 0)); h = .2; break;
+    default: geo = new THREE.BoxGeometry(.3, .2, .3).translate(0, .1, 0); h = .2;
+  }
+  const out = { geo, h };
+  itemGeoCache.set(it, out); return out;
+}
+const itemMatCache = new Map();
+export function outputItemMaterial(it) {
+  if (!itemMatCache.has(it)) {
+    const col = itemTint(it, .12);
+    itemMatCache.set(it, new THREE.MeshLambertMaterial({ color: col, emissive: itemTint(it, .05).multiplyScalar(.6) }));
+  }
+  return itemMatCache.get(it);
+}
+/** Stack slot k (0..OUT_CAP-1) on the pallet: 3 along v × 2 along u × 2 layers. Returns [du, layer, dv]. */
+export const STACK_SCALE = 1.35;
+export function stackSlot(k) {
+  const layer = Math.floor(k / 6), r = k % 6;
+  return [(r % 2) * .9 - .45, layer, Math.floor(r / 2) * .6 - .6];
+}
+
+function outStencilTexture() {
+  return cachedTex('bay:OUT', () => {
+    const { c, g } = canvas2d(256, 128);
+    g.clearRect(0, 0, 256, 128);
+    g.font = '900 86px Impact, "Arial Black", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.lineWidth = 10; g.strokeStyle = 'rgba(16,20,28,.85)'; g.strokeText('OUT', 128, 58);
+    g.fillStyle = BAY_MINT; g.fillText('OUT', 128, 58);
+    g.font = '900 22px "Arial Narrow", sans-serif'; g.fillStyle = '#e8fff8'; g.fillText('ROLL OVER · PICK UP', 128, 112);
+    return canvasTex(c);
+  });
+}
+const bayDecalMats = new Map();
+function bayDecal(key, map, color = '#ffffff', intensity = 1.4) {
+  if (!bayDecalMats.has(key)) {
+    const m = new THREE.MeshBasicMaterial({ map, transparent: true, depthWrite: false, toneMapped: false, polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3 });
+    m.color.set(color).multiplyScalar(intensity); bayDecalMats.set(key, m);
+  }
+  return bayDecalMats.get(key);
+}
+
+/** Build the side Output Bay into hall context `c`. Returns live handles for updateHallReadout. */
+export function buildOutputBay(c) {
+  const z = c.def.outputZone;
+  const u0 = z.u0, u1 = z.u1, v0 = z.v0, v1 = z.v1, uc = (u0 + u1) / 2, vc = (v0 + v1) / 2, bw = u1 - u0, bl = v1 - v0;
+  const rk = c.def.machine, out = RECIPES[rk]?.output;
+  const g = new THREE.Group(); g.name = 'outputBay'; g.userData.noBatch = true; c.root.add(g);
+  const add = (mesh, u, y, v) => { mesh.position.set(...L(c, u, y, v)); mesh.castShadow = false; mesh.userData.noOutline = true; mesh.userData.bayPart = true; g.add(mesh); return mesh; };
+  // Flush deck (4 cm): dark tread plate + gunmetal lip — rideable, nothing to snag.
+  box(c, bw, .04, bl, uc, .02, vc, 'tread');
+  box(c, bw + .16, .025, bl + .16, uc, .0125, vc, 'ink');
+  // Discharge port hugging the side wall (in the 0.45 m gap, clear of any flank grind ledge) + short flush belt
+  // running out of the wall onto the pad. Outward = -u.
+  const portU = u1 + .2;
+  cbox(c, .32, 1.0, 1.5, portU, .5, vc, 'rust', .05);
+  box(c, .06, .7, 1.1, portU - .16, .42, vc, 'ink');
+  box(c, .1, .12, 1.62, portU - .1, .98, vc, 'hazard');
+  glow(c, 'bayPort', portU - .2, .8, vc, .03, .06, 1.0, BAY_MINT);
+  conveyorBelt(c, [[.1, vc, 0], [u1 - .55, vc, 0]], .9, { colors: [BAY_MINT, HAZARD_AMBER], idle: .4, busy: 2.2, glowIdle: 1.1, glowBusy: 1.9, curbs: false, lift: .045 });
+  // Painted chevrons (discharge direction, pointing away from the hall) + OUT stencil.
+  const chev = new THREE.Mesh(new THREE.PlaneGeometry(1.9, .5), glowDecal([BAY_MINT, '#ffffff'], 3, 1.5));
+  chev.rotation.set(-Math.PI / 2, 0, Math.PI); add(chev, uc, .046, v0 + .34);
+  // OUT stencil reads upright for a rider coming from the hall's front (v = 0) side.
+  const sten = new THREE.Mesh(new THREE.PlaneGeometry(1.7, .85), bayDecal('out', outStencilTexture()));
+  sten.rotation.set(-Math.PI / 2, 0, Math.PI); add(sten, uc, .047, v1 - .5);
+  // Glowing mint border (own material: pulses when goods are waiting, dim when empty).
+  const borderMat = new THREE.MeshBasicMaterial({ color: BAY_MINT, toneMapped: false });
+  const strip = (w, d, u, v) => add(new THREE.Mesh(new THREE.BoxGeometry(w, .03, d), borderMat), u, .055, v);
+  strip(bw, .09, uc, v0 + .045); strip(bw, .09, uc, v1 - .045); strip(.09, bl, u0 + .045, vc); strip(.09, bl, u1 - .045, vc);
+  for (const [u, v] of [[u0, v0], [u1, v0], [u0, v1], [u1, v1]]) {
+    const post = add(new THREE.Mesh(new THREE.CylinderGeometry(.06, .06, .5, 8), borderMat), u, .25, v);
+    post.userData.bayPost = true;
+  }
+  // Pickup halo (additive) + pallet with the live item stack.
+  const haloMat = new THREE.MeshBasicMaterial({ map: haloTexture(), color: BAY_MINT, transparent: true, opacity: .1, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
+  const halo = add(new THREE.Mesh(new THREE.PlaneGeometry(bw + 1.6, bl + 1.6), haloMat), uc, .07, vc);
+  halo.rotation.x = -Math.PI / 2; halo.renderOrder = 2;
+  const pal = [uc - .15, vc - .1];
+  box(c, 2.0, .1, 1.75, pal[0], .09, pal[1], 'rust');
+  for (const dv of [-.7, 0, .7]) box(c, 2.0, .02, .14, pal[0], .15, pal[1] + dv, 'trim');
+  const stack = [];
+  if (out) {
+    const { geo, h } = outputItemGeometry(out), mat = outputItemMaterial(out);
+    for (let k = 0; k < OUT_CAP; k++) {
+      const [du, layer, dv] = stackSlot(k), y = .16 + layer * (h + .02) * STACK_SCALE;
+      const m = add(new THREE.Mesh(geo, mat), pal[0] + du, y, pal[1] + dv);
+      m.scale.setScalar(STACK_SCALE); m.rotation.y = (k % 3 - 1) * .12; m.visible = false; m.userData.baseY = m.position.y;
+      stack.push(m);
+    }
+  }
+  return { group: g, borderMat, haloMat, halo, stack, center: [uc, vc] };
+}
+
+// ---------------------------------------------------------------------------------------------
+// MARQUEE — diegetic extension of the DOM HUD (style.css tokens): frosted dark-slate glass, cyan hairlines,
+// Chakra Petch display / Rajdhani labels, pill chips, segmented bars and the exact trick-energy flavor icons.
+//   HEADER   hall name · status pill · [BOWL] ……… [GHOST][HOT][RUSH] [SPEED / SUPERCHARGE PILL]
+//   RECIPE   NEEDS (material cards + trick-energy chips) ─ ACTION pill ▸ OUTPUT card (×N READY ▸ BAY)
+//   BARS     COOKING (mesh fill) │ SUPERCHARGE (last-feed combo vs ×4 OVERDRIVE / ×8 REDLINE markers + timer)
+// The canvas is drawn in a 1024×320 logical space (×MQ.px backing pixels) and redraws only on a state-key change.
+// ---------------------------------------------------------------------------------------------
+export const MQ = { w: 5.6, h: 1.75, cw: 1024, ch: 320, px: 1.5 };
+const HUD = {
+  glassTop: '#182438', glass: '#0e1522', deep: '#0a111c', well: '#05080d',
+  edge: 'rgba(140,210,245,.32)', edgeSoft: 'rgba(140,210,245,.16)', edgeHi: 'rgba(210,240,255,.12)',
+  cyan: '#36e2ff', mint: '#3ae8b0', amber: '#f59e2d', yellow: '#ffd43b', coral: '#ff7a4d', violet: '#a77bff', danger: '#ff4d5e', redline: '#ff3b7f',
+  text: '#eaf4fa', muted: 'rgba(196,218,232,.66)', dim: 'rgba(196,218,232,.38)', ink: '#070c14',
+  display: '"Chakra Petch", "Rajdhani", "Rubik", system-ui, sans-serif',
+  label: '"Rajdhani", "Chakra Petch", "Rubik", system-ui, sans-serif',
+};
+const ICO_FAC = 'M2 21V10l6 3V10l6 3V4h3v4h2V4h3v17z';
+const ICO_CREW = 'M8 4a4 4 0 1 1 0 8 4 4 0 0 1 0-8zm8 1a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM1 20c0-4 3-6 7-6s7 2 7 6zm15 0c0-2-.6-3.6-1.8-4.8 4.3-.4 7.8 1.2 7.8 4.8z';
+const ICO_BOLT = 'M13.5 2 5 13.5h5.6L9.5 22 19 9.8h-5.7z';
+const MQ_NAME = { smelter: 'SMELTER', press: 'HYDRAULIC PRESS', mill: 'SPIN MILL', drawer: 'WIRE DRAWER', winder: 'MOTOR WINDER', foundry: 'ALLOY FOUNDRY', lathe: 'BEARING LATHE', assembler: 'TRUCK ASSEMBLER' };
+/** Supercharge scale: last-feed combo multiplier ×0..×10; OVERDRIVE at ×4, REDLINE at ×8 (see machineTouch). */
+const SC_MAX = 10, SC_OD = 4, SC_RL = 8;
+const MQ_BARS = { cook: [22, 246, 476, 18], charge: [526, 246, 476, 18], timer: [526, 268, 476, 4] }; // logical px [x, y, w, h]
+
+// Web-font gate: boards drawn before Chakra Petch / Rajdhani arrive redraw once they finish loading (the epoch is
+// part of the state key, so the next updateHallReadout repaints; nothing redraws per frame).
+let fontEpoch = 0;
+if (typeof document !== 'undefined' && document.fonts) {
+  const bump = () => { fontEpoch++; };
+  Promise.all(['italic 700 40px "Chakra Petch"', '700 40px "Chakra Petch"', '700 20px "Rajdhani"', '600 20px "Rajdhani"']
+    .map(f => document.fonts.load(f).catch(() => null))).then(() => document.fonts.ready).then(bump, bump);
+  document.fonts.addEventListener?.('loadingdone', bump);
+}
+
+/** Recipe-column layout (logical px). ≤ 3 needs → one row of tall cards; else materials row + energy chip row. */
+function mqLayout(nIn, nEn) {
+  const X0 = 22, W = 574, Y = 104, H = 106, gap = 10, plus = 30, cells = [];
+  if (nIn + nEn <= 3) {
+    const unit = (W - plus - gap * (nIn - 1) - gap * Math.max(0, nEn - 1)) / (1.3 * nIn + nEn);
+    let x = X0;
+    for (let k = 0; k < nIn; k++) { cells.push({ kind: 'in', k, x, y: Y, w: unit * 1.3, h: H, tall: true }); x += unit * 1.3 + gap; }
+    x += plus - gap;
+    for (let k = 0; k < nEn; k++) { cells.push({ kind: 'en', k, x, y: Y, w: unit, h: H, tall: true }); x += unit + gap; }
+    return { cells, plus: [X0 + nIn * unit * 1.3 + (nIn - 1) * gap + plus / 2, Y + H / 2] };
+  }
+  const iw = (W - gap * (nIn - 1)) / nIn, ew = (W - gap * (nEn - 1)) / nEn;
+  for (let k = 0; k < nIn; k++) cells.push({ kind: 'in', k, x: X0 + k * (iw + gap), y: Y, w: iw, h: 54, tall: false });
+  for (let k = 0; k < nEn; k++) cells.push({ kind: 'en', k, x: X0 + k * (ew + gap), y: Y + 62, w: ew, h: 44, tall: false });
+  return { cells, plus: null };
+}
+
+/** Shared segment-gap overlay (HUD tick bars): dark gaps every 1/24 of the track, transparent elsewhere. */
+function segOverlayMaterial() {
+  return cachedMat('mq:seg', () => {
+    const { c, g } = canvas2d(512, 8), n = 24;
+    g.clearRect(0, 0, 512, 8); g.fillStyle = 'rgba(5,8,13,.92)';
+    for (let k = 1; k < n; k++) g.fillRect(Math.round(k * 512 / n) - 2, 0, 4, 8);
+    const m = new THREE.MeshBasicMaterial({ map: canvasTex(c), transparent: true, depthWrite: false, toneMapped: false });
+    m.userData.shared = true; return m;
+  });
+}
+const matCache = new Map();
+function cachedMat(key, make) { if (!matCache.has(key)) matCache.set(key, make()); return matCache.get(key); }
+
+export function buildMarquee(c) {
+  const u = c.def.intakeU ?? c.w / 2, y = c.def.marqueeY ?? 5.4, v = -.62;
+  // Frame + brackets back into the facade (kit parts: batched with the hall body).
+  cbox(c, MQ.w + .3, MQ.h + .3, .14, u, y, v + .07, 'ink', .05);
+  box(c, MQ.w + .34, .1, .2, u, y + MQ.h / 2 + .17, v + .07, 'accent');
+  box(c, MQ.w + .34, .08, .2, u, y - MQ.h / 2 - .16, v + .07, 'hazard');
+  for (const s of [-1, 1]) {
+    box(c, .14, .14, 1.1, u + s * (MQ.w / 2 - .4), y + MQ.h / 2 + .05, v + .55, 'rust');
+    box(c, .1, .1, 1.1, u + s * (MQ.w / 2 - .4), y - MQ.h / 2 + .1, v + .55, 'rust');
+  }
+  glow(c, 'marqueeLip', u, y - MQ.h / 2 - .23, v + .07, MQ.w, .05, .1, c.kinds.glowc.color);
+  const { c: canvas, g } = canvas2d(Math.round(MQ.cw * MQ.px), Math.round(MQ.ch * MQ.px));
+  const tex = canvasTex(canvas); tex.anisotropy = 8;
+  const mat = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false });
+  const group = new THREE.Group(); group.name = 'marquee'; group.userData.noBatch = true;
+  group.position.set(...L(c, u, y, v)); c.root.add(group);
+  const cookMat = new THREE.MeshBasicMaterial({ color: HUD.yellow, toneMapped: false });
+  const chargeMat = new THREE.MeshBasicMaterial({ color: HUD.mint, toneMapped: false });
+  const timerMat = new THREE.MeshBasicMaterial({ color: HUD.yellow, toneMapped: false });
+  const warnMat = new THREE.MeshBasicMaterial({ color: HUD.danger, transparent: true, opacity: 0, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false });
+  const r = RECIPES[c.def.machine];
+  const layout = mqLayout(Object.keys(r?.inputs ?? {}).length, Object.keys(r?.energy ?? {}).length);
+  const bars = { cook: [], charge: [], timer: [] }, warns = layout.cells.map(() => []);
+  const px = (x, yy) => [(x / MQ.cw - .5) * MQ.w, (.5 - yy / MQ.ch) * MQ.h];
+  const quad = (face, m, x, yy, w, h, z, left = false) => {
+    const [bx, by] = px(left ? x : x + w / 2, yy + h / 2);
+    const geo = new THREE.PlaneGeometry(left ? 1 : w / MQ.cw * MQ.w, h / MQ.ch * MQ.h);
+    if (left) geo.translate(.5, 0, 0);
+    const q = new THREE.Mesh(geo, m); q.position.set(bx, by, z); q.userData.noOutline = true; q.castShadow = false; face.add(q); return q;
+  };
+  for (const [ry, dz] of [[Math.PI, -.005], [0, .145]]) {
+    const face = new THREE.Group(); face.rotation.y = ry; face.position.z = dz; group.add(face);
+    const plane = new THREE.Mesh(new THREE.PlaneGeometry(MQ.w, MQ.h), mat);
+    plane.userData.noOutline = true; plane.userData.noAtlas = true; plane.castShadow = false; face.add(plane);
+    for (const [k, m] of [['cook', cookMat], ['charge', chargeMat], ['timer', timerMat]]) {
+      const [x, yy, w, h] = MQ_BARS[k], ins = k === 'timer' ? 0 : 2;
+      const bar = quad(face, m, x + ins, yy + ins, w - ins * 2, h - ins * 2, .006, true);
+      bar.userData.full = (w - ins * 2) / MQ.cw * MQ.w; bar.scale.x = .0001; bars[k].push(bar);
+      if (k !== 'timer') quad(face, segOverlayMaterial(), x + ins, yy + ins, w - ins * 2, h - ins * 2, .009).renderOrder = 3;
+    }
+    layout.cells.forEach((cell, k) => { const q = quad(face, warnMat, cell.x, cell.y, cell.w, cell.h, .007); q.visible = false; q.renderOrder = 4; warns[k].push(q); });
+  }
+  return { canvas, g, tex, mat, cookMat, chargeMat, timerMat, warnMat, bars, warns, layout, group };
+}
+
+function rr(g, x, y, w, h, r) {
+  r = Math.min(r, h / 2, w / 2);
+  g.beginPath(); g.moveTo(x + r, y); g.arcTo(x + w, y, x + w, y + h, r); g.arcTo(x + w, y + h, x, y + h, r);
+  g.arcTo(x, y + h, x, y, r); g.arcTo(x, y, x + w, y, r); g.closePath();
+}
+const pathCache = new Map();
+function icon(g, d, x, y, size, color, glowPx = 6) {
+  let p = pathCache.get(d); if (!p) { p = new Path2D(d); pathCache.set(d, p); }
+  g.save(); g.translate(x, y); g.scale(size / 24, size / 24); g.fillStyle = color;
+  if (glowPx) { g.shadowColor = color; g.shadowBlur = glowPx; }
+  g.fill(p); g.restore();
+}
+const alpha = (hex, a) => { const c = new THREE.Color(hex); return `rgba(${Math.round(c.r * 255)},${Math.round(c.g * 255)},${Math.round(c.b * 255)},${a})`; };
+function text(g, s, x, y, font, color, align = 'left', max, spacing = 0) {
+  g.font = font; g.fillStyle = color; g.textAlign = align; g.letterSpacing = `${spacing}px`;
+  if (max) g.fillText(s, x, y, max); else g.fillText(s, x, y);
+  g.letterSpacing = '0px';
+}
+function measure(g, s, font, spacing = 0) { g.font = font; g.letterSpacing = `${spacing}px`; const w = g.measureText(s).width; g.letterSpacing = '0px'; return w; }
+/** HUD pill chip. Returns its width. `x` is the left edge (or right edge when `right`). */
+function pill(g, x, y, h, label, { font, fg, bg, border, ico, icoColor, pad = 12, right = false, max = 1e9, spacing = .6 }) {
+  const iw = ico ? h * .62 + 6 : 0, w = Math.min(max, measure(g, label, font, spacing) + pad * 2 + iw), x0 = right ? x - w : x;
+  rr(g, x0, y, w, h, h / 2); g.fillStyle = bg; g.fill();
+  if (border) { g.lineWidth = 2; g.strokeStyle = border; g.stroke(); }
+  if (ico) icon(g, ico, x0 + pad - 2, y + h * .19, h * .62, icoColor ?? fg, 0);
+  text(g, label, x0 + pad + iw, y + h / 2 + 1, font, fg, 'left', w - pad * 2 - iw, spacing);
+  return w;
+}
+/** HUD tick pips (skewed segments like .t-pips). */
+function pips(g, x, y, n, on, w, h, color) {
+  for (let k = 0; k < n; k++) {
+    g.save(); g.translate(x + k * (w + 3), y); g.transform(1, 0, -.25, 1, 0, 0);
+    rr(g, 0, 0, w, h, 2); g.fillStyle = k < on ? color : 'rgba(140,210,245,.2)'; g.fill();
+    if (k < on) { g.shadowColor = color; g.shadowBlur = 6; g.fill(); }
+    g.restore();
+  }
+}
+
+function drawInputCard(g, c, it) {
+  const ok = it.have >= it.need, col = itemCss(it.item, .3), { x, y, w, h, tall } = c;
+  rr(g, x, y, w, h, 10); g.fillStyle = ok ? HUD.deep : 'rgba(60,12,20,.55)'; g.fill();
+  g.lineWidth = 2.5; g.strokeStyle = ok ? alpha(col, .75) : HUD.danger; g.stroke();
+  g.save(); rr(g, x, y, w, h, 10); g.clip(); g.fillStyle = col; g.fillRect(x, y, 8, h); g.restore();
+  const n = Math.max(it.need, Math.min(6, it.have)), lx = x + 22;
+  if (tall) {
+    text(g, it.label, lx, y + 30, `italic 700 ${w > 220 ? 36 : 30}px ${HUD.display}`, HUD.text, 'left', w - 34);
+    pips(g, lx + 4, y + 52, n, it.have, Math.min(24, (w - 90) / n - 3), 14, col);
+    text(g, ok ? `×${it.have}` : '×0', x + w - 14, y + 60, `700 24px ${HUD.label}`, ok ? HUD.text : HUD.danger, 'right');
+    text(g, ok ? 'LOADED' : 'EMPTY — BRING IT IN', lx, y + 90, `700 17px ${HUD.label}`, ok ? HUD.mint : HUD.danger, 'left', w - 34, 1.2);
+  } else {
+    text(g, it.label, lx, y + 19, `italic 700 25px ${HUD.display}`, HUD.text, 'left', w - 120);
+    pips(g, lx + 4, y + 36, n, it.have, Math.min(20, (w - 150) / n - 3), 11, col);
+    text(g, ok ? `×${it.have} LOADED` : 'EMPTY', x + w - 12, y + 28, `700 20px ${HUD.label}`, ok ? HUD.mint : HUD.danger, 'right', 110, 1);
+  }
+}
+function drawEnergyChip(g, c, e) {
+  const fh = FLAVOR_HUD[e.f] ?? { color: HUD.cyan, trick: '', path: ICO_BOLT }, ok = e.have >= e.need, { x, y, w, h, tall } = c;
+  const lbl = FLAVORS[e.f]?.label ?? e.f.toUpperCase(), cnt = `${e.have}/${e.need}`;
+  rr(g, x, y, w, h, tall ? 14 : h / 2); g.fillStyle = ok ? alpha(fh.color, .16) : 'rgba(60,12,20,.55)'; g.fill();
+  g.lineWidth = 2.5; g.strokeStyle = ok ? fh.color : alpha(HUD.danger, .9); g.stroke();
+  if (tall) {
+    icon(g, fh.path, x + 12, y + 12, 28, fh.color, 10);
+    text(g, lbl, x + 46, y + 27, `700 24px ${HUD.label}`, fh.color, 'left', w - 56, 1.5);
+    text(g, cnt, x + w / 2, y + 62, `italic 700 34px ${HUD.display}`, ok ? HUD.text : HUD.danger, 'center', w - 16);
+    text(g, `FROM ${fh.trick}`, x + w / 2, y + 91, `700 15px ${HUD.label}`, HUD.muted, 'center', w - 16, 1.2);
+  } else {
+    // icon · LABEL / trick hint stacked · have/need right-aligned (label width budgeted around the count).
+    const cf = `italic 700 20px ${HUD.display}`, cw = measure(g, cnt, cf), tx = x + 36, avail = x + w - 10 - cw - 6 - tx;
+    icon(g, fh.path, x + 9, y + 11, 22, fh.color, 8);
+    text(g, lbl, tx, y + 16, `700 17px ${HUD.label}`, fh.color, 'left', avail, .8);
+    text(g, fh.trick, tx, y + 32, `700 12px ${HUD.label}`, HUD.muted, 'left', avail, .8);
+    text(g, cnt, x + w - 10, y + 23, cf, ok ? HUD.text : HUD.danger, 'right');
+  }
+}
+
+/** Paint the marquee canvas for state `s` (see hallReadoutState). */
+export function drawMarquee(mq, s) {
+  const { g } = mq, W = MQ.cw, H = MQ.ch;
+  g.setTransform(MQ.px, 0, 0, MQ.px, 0, 0);
+  g.textBaseline = 'middle';
+  // Frosted glass panel (HUD .panel): top-lit gradient, cyan hairline edge, inner highlight.
+  const bg = g.createLinearGradient(0, 0, 0, H); bg.addColorStop(0, HUD.glassTop); bg.addColorStop(.46, HUD.glass); bg.addColorStop(1, '#0b111c');
+  g.fillStyle = HUD.ink; g.fillRect(0, 0, W, H);
+  rr(g, 4, 4, W - 8, H - 8, 16); g.fillStyle = bg; g.fill(); g.lineWidth = 3; g.strokeStyle = HUD.edge; g.stroke();
+  g.beginPath(); g.moveTo(22, 7.5); g.lineTo(W - 22, 7.5); g.lineWidth = 1.5; g.strokeStyle = HUD.edgeHi; g.stroke();
+
+  // ---- HEADER ----
+  const hy = 18, hh = 40, cy = hy + hh / 2;
+  const tc = s.tier === 2 ? HUD.redline : s.tier === 1 ? HUD.yellow : null;
+  const spd = `${s.speed % 1 ? s.speed.toFixed(2).replace(/0$/, '') : s.speed.toFixed(1)}×${s.tierName ? ' ' + s.tierName : ''}`;
+  let rx = W - 20;
+  rx -= pill(g, rx, hy - 2, hh + 4, spd, { font: `italic 700 30px ${HUD.display}`, fg: tc ? (s.tier === 2 ? '#fff' : '#161004') : HUD.text, bg: tc ?? 'rgba(140,210,245,.1)', border: tc ? null : HUD.edge, ico: ICO_BOLT, icoColor: tc ? (s.tier === 2 ? '#fff' : '#161004') : HUD.cyan, pad: 14, right: true, spacing: .5 }) + 8;
+  const badge = (label, col, ico) => { rx -= pill(g, rx, hy + 5, 30, label, { font: `700 18px ${HUD.label}`, fg: col, bg: alpha(col, .16), border: alpha(col, .7), ico, pad: 10, right: true, spacing: 1 }) + 6; };
+  if (s.rush) badge('RUSH 1.5×', HUD.yellow);
+  if (s.circuit) badge(`HOT +${Math.round(s.circuit * 100)}%`, HUD.coral);
+  if (s.ghost) badge('GHOST', HUD.violet, ICO_CREW);
+  icon(g, ICO_FAC, 20, cy - 13, 26, s.color, 8);
+  const nameFont = `italic 700 36px ${HUD.display}`;
+  const nameW = Math.min(measure(g, s.name, nameFont, .6), Math.max(140, rx - 60 - 150));
+  text(g, s.name, 54, cy + 1, nameFont, HUD.text, 'left', nameW, .6);
+  let lx = 54 + nameW + 14;
+  lx += pill(g, lx, hy + 5, 30, s.status, { font: `700 18px ${HUD.label}`, fg: s.statusColor, bg: alpha(s.statusColor, .14), border: alpha(s.statusColor, .65), pad: 11, max: Math.max(60, rx - lx - 8), spacing: 1.2 }) + 6;
+  if (s.bowl != null && rx - lx > 90) pill(g, lx, hy + 5, 30, `BOWL ${s.bowl}%`, { font: `700 18px ${HUD.label}`, fg: HUD.cyan, bg: alpha(HUD.cyan, .12), border: alpha(HUD.cyan, .6), pad: 10, spacing: 1 });
+  g.beginPath(); g.moveTo(18, 74); g.lineTo(W - 18, 74); g.lineWidth = 1.5; g.strokeStyle = HUD.edgeSoft; g.stroke();
+
+  // ---- RECIPE FLOW: NEEDS ─ ACTION ▸ OUTPUT ----
+  const cap = (t, x, col = HUD.muted) => text(g, t, x, 91, `700 15px ${HUD.label}`, col, 'left', undefined, 2);
+  cap('NEEDS', 22, HUD.muted); text(g, '· MATERIALS + TRICK ENERGY', 22 + measure(g, 'NEEDS ', `700 15px ${HUD.label}`, 2), 91, `600 15px ${HUD.label}`, HUD.dim, 'left', undefined, 1.5);
+  cap('ACTION', 612); cap('OUTPUT', 784);
+  for (const cell of mq.layout.cells) {
+    if (cell.kind === 'in' && s.inputs[cell.k]) drawInputCard(g, cell, s.inputs[cell.k]);
+    if (cell.kind === 'en' && s.energy[cell.k]) drawEnergyChip(g, cell, s.energy[cell.k]);
+  }
+  if (mq.layout.plus) text(g, '+', mq.layout.plus[0], mq.layout.plus[1], `700 34px ${HUD.display}`, HUD.muted, 'center');
+  // Action pill + chevrons.
+  const ax = 612, ay = 116, aw = 128, ah = 82;
+  rr(g, ax, ay, aw, ah, 18); g.fillStyle = alpha(s.trickColor, .16); g.fill(); g.lineWidth = 2.5; g.strokeStyle = s.trickColor; g.stroke();
+  const words = s.trick.split(' ');
+  const big = words.length > 1 && words.join(' ').length > 8 ? [words.slice(0, -1).join(' '), words.at(-1)] : [s.trick];
+  if (big.length === 1) text(g, big[0], ax + aw / 2, ay + 32, `italic 700 28px ${HUD.display}`, s.trickColor, 'center', aw - 16);
+  else { text(g, big[0], ax + aw / 2, ay + 20, `italic 700 22px ${HUD.display}`, s.trickColor, 'center', aw - 16); text(g, big[1], ax + aw / 2, ay + 44, `italic 700 22px ${HUD.display}`, s.trickColor, 'center', aw - 16); }
+  text(g, 'TO FEED', ax + aw / 2, ay + ah - 15, `700 14px ${HUD.label}`, HUD.muted, 'center', aw - 16, 2);
+  const chevCol = s.busy ? HUD.mint : HUD.muted;
+  for (let k = 0; k < 2; k++) {
+    const cx0 = 748 + k * 12, cym = 157;
+    g.beginPath(); g.moveTo(cx0, cym - 16); g.lineTo(cx0 + 12, cym); g.lineTo(cx0, cym + 16);
+    g.lineWidth = 4.5; g.lineCap = 'round'; g.lineJoin = 'round'; g.strokeStyle = k ? chevCol : alpha(s.busy ? HUD.mint : '#c4dae8', .4); g.stroke();
+  }
+  // Output card.
+  const ox = 784, oy = 104, ow = W - 22 - ox, oh = 106, ocol = itemCss(s.output, .3), ready = s.outN > 0;
+  rr(g, ox, oy, ow, oh, 12); g.fillStyle = HUD.deep; g.fill(); g.lineWidth = 2.5; g.strokeStyle = ready ? HUD.mint : HUD.edge; g.stroke();
+  g.save(); rr(g, ox, oy, ow, oh, 12); g.clip(); g.fillStyle = ocol; g.fillRect(ox, oy, ow, 7); g.restore();
+  text(g, s.outLabel, ox + ow / 2, oy + 40, `italic 700 38px ${HUD.display}`, HUD.text, 'center', ow - 20, .6);
+  const bt = `×${s.outN} READY ▸ BAY`, bfont = `700 20px ${HUD.label}`, bw = Math.min(ow - 20, measure(g, bt, bfont, 1.2) + 26);
+  rr(g, ox + (ow - bw) / 2, oy + 66, bw, 30, 15); g.fillStyle = ready ? HUD.mint : 'rgba(140,210,245,.08)'; g.fill();
+  if (!ready) { g.lineWidth = 1.5; g.strokeStyle = HUD.edgeSoft; g.stroke(); }
+  text(g, bt, ox + ow / 2, oy + 82, bfont, ready ? '#06231a' : HUD.dim, 'center', bw - 16, 1.2);
+
+  // ---- TELEMETRY BARS ----
+  const track = (k) => { const [x, y, w, h] = MQ_BARS[k]; rr(g, x, y, w, h, 5); g.fillStyle = HUD.well; g.fill(); g.lineWidth = 1.5; g.strokeStyle = HUD.edgeSoft; g.stroke(); };
+  const [cx, , cw] = MQ_BARS.cook, [sx, sy, sw, sh] = MQ_BARS.charge;
+  text(g, s.busy ? 'COOKING' : 'COOK', cx, 232, `700 18px ${HUD.label}`, s.busy ? HUD.yellow : HUD.muted, 'left', undefined, 2);
+  text(g, `${s.craftSecs}s / ${s.outLabel}`, cx + cw, 232, `700 16px ${HUD.label}`, HUD.muted, 'right', undefined, 1);
+  track('cook');
+  text(g, s.hint, cx, 290, `600 16px ${HUD.label}`, s.hintColor, 'left', cw, 1);
+  const scCol = s.mult >= SC_RL ? HUD.redline : s.mult >= SC_OD ? HUD.yellow : HUD.mint;
+  icon(g, ICO_BOLT, sx - 2, 222, 20, scCol, 6);
+  text(g, 'SUPERCHARGE', sx + 20, 232, `700 18px ${HUD.label}`, scCol, 'left', undefined, 2);
+  text(g, s.mult ? `LAST FEED ×${s.mult} COMBO · STOKE ${s.stoke.toFixed(2)}×${s.ghost ? ' · GHOST' : ''}` : 'NO FEED YET — COMBO IN', sx + sw, 232, `700 16px ${HUD.label}`, s.ghost ? HUD.violet : HUD.muted, 'right', sw - 170, 1);
+  track('charge');
+  // Threshold markers poke above / below the track so they read over the fill mesh.
+  for (const [at, col, lbl] of [[SC_OD, HUD.yellow, '×4 · 1.5× OVERDRIVE'], [SC_RL, HUD.redline, '×8 · 2.25× REDLINE']]) {
+    const mx = sx + sw * at / SC_MAX;
+    g.fillStyle = col; g.fillRect(mx - 1.5, sy - 6, 3, 6); g.fillRect(mx - 1.5, sy + sh, 3, 10);
+    g.beginPath(); g.moveTo(mx - 6, sy - 8); g.lineTo(mx + 6, sy - 8); g.lineTo(mx, sy - 2); g.closePath(); g.fill();
+    text(g, lbl, at === SC_RL ? Math.min(mx + 6, sx + sw - measure(g, lbl, `700 15px ${HUD.label}`, 1)) : mx + 6, 290, `700 15px ${HUD.label}`, col, 'left', undefined, 1);
+  }
+  text(g, '×1', sx, 290, `700 15px ${HUD.label}`, HUD.dim, 'left', undefined, 1);
+  mq.tex.needsUpdate = true;
+}
+
+const STATUS_COL = { busy: HUD.mint, idle: '#b9c8d8', input: HUD.danger, energy: HUD.amber, output: HUD.danger };
+/** Discrete marquee state for machine `m` (only fields that change the canvas). */
+export function hallReadoutState(def, m, stats) {
+  const r = m.recipe, eff = machineEfficiency(m, stats);
+  const starve = m.starve, inputs = Object.entries(r?.inputs ?? {}).map(([item, need]) => ({ item, need, have: m.inBufs?.[item] || 0, label: (ITEMS[item]?.label ?? item).toUpperCase() }));
+  const energy = Object.entries(r?.energy ?? {}).map(([f, need]) => ({ f, need, have: Math.floor(m.energy?.[f] || 0) }));
+  const outLabel = (ITEMS[r?.output]?.label ?? r?.output ?? '').toUpperCase(), trick = TRICK_WORD[r?.depositTrick] ?? '—';
+  let kind = m.busy ? 'busy' : 'idle', status = m.busy ? 'COOKING' : 'IDLE';
+  if (!m.busy && starve) {
+    if (starve.kind === 'input') { kind = 'input'; status = `NEEDS ${starve.items.map(i => (ITEMS[i]?.label ?? i).toUpperCase()).join(' + ')}`; }
+    else if (starve.kind === 'energy') { kind = 'energy'; status = `LOW ${starve.flavors.map(f => FLAVORS[f]?.label ?? f.toUpperCase()).join(' + ')}`; }
+    else if (starve.kind === 'output') { kind = 'output'; status = 'BAY FULL'; }
+  }
+  const shortIn = inputs.filter(i => i.have < i.need), shortEn = energy.filter(e => e.have < e.need);
+  let hint, hintColor = HUD.muted;
+  if (kind === 'output' || m.outBuf >= OUT_CAP) { hint = 'BAY FULL — ROLL THROUGH THE SIDE BAY'; hintColor = HUD.danger; }
+  else if (shortIn.length) { hint = `BRING ${shortIn.map(i => i.label).join(' + ')} · ${trick} IN`; hintColor = HUD.coral; }
+  else if (shortEn.length) { hint = `LAND ${shortEn.map(e => FLAVOR_HUD[e.f]?.trick ?? e.f).join(' + ')} TO CHARGE`; hintColor = HUD.amber; }
+  else if (m.busy) hint = `${eff.speed % 1 ? eff.speed.toFixed(2) : eff.speed.toFixed(1)}× SPEED · NEXT ${outLabel}`;
+  else hint = 'CHARGED — READY TO COOK';
+  const mult = Number.isFinite(m.lastFeedMult) ? m.lastFeedMult : Number.isFinite(m.lastStoke) ? 1 + (m.lastStoke - 1) / (ECONOMY.stokeBonus || .25) : 0;
+  return {
+    name: MQ_NAME[def.machine] ?? (RECIPES[def.machine]?.name ?? def.name).toUpperCase(), color: typeof def.color === 'string' ? def.color : '#' + new THREE.Color(def.color).getHexString(),
+    inputs, output: r?.output, outLabel, outN: m.outBuf || 0,
+    trick, trickColor: TRICK_COLOR[r?.depositTrick] ?? '#dfe8f4',
+    speed: eff.speed, tier: eff.tier, tierName: eff.tierName, circuit: eff.circuit, rush: eff.rush,
+    stoke: Math.round(eff.stoke * 4) / 4, ghost: eff.ghost, busy: !!m.busy, status, statusColor: STATUS_COL[kind], charge: eff.charge,
+    energy, bowl: m.bowlCharge != null ? Math.round(Math.max(0, Math.min(1, m.bowlCharge)) * 20) * 5 : null,
+    mult: Math.round(mult), craftSecs: ((r?.time ?? 1) / Math.max(.01, eff.speed)).toFixed(1), hint, hintColor,
+  };
+}
+// NB: `|speed|tier|` order is asserted by ?f4=test (OVERDRIVE check).
+const readoutKey = s => `${s.inputs.map(i => i.have).join(',')}|${s.outN}|${s.speed.toFixed(2)}|${s.tier}|${Math.round(s.circuit * 100)}|${s.rush}|${s.stoke}|${s.ghost}|${s.busy}|${s.status}|${s.energy.map(e => e.have).join(',')}|${s.bowl}|${s.mult}|${s.hint}|f${fontEpoch}`;
+
+const _mint = new THREE.Color(HUD.mint), _sc = new THREE.Color();
+/**
+ * Per-frame hall readout update (cheap: visibility / scale / colour; the canvas redraws only on a state change).
+ * `root` = the hall mesh (root.userData.hallUI), `m` = machine state.
+ */
+export function updateHallReadout(root, def, m, dt, time, stats) {
+  const ui = root?.userData?.hallUI;
+  if (!ui || !m?.recipe) return;
+  const { bay, marquee } = ui;
+  const n = Math.min(OUT_CAP, m.outBuf || 0);
+  if (n !== ui.n) { bay.stack.forEach((it, k) => { it.visible = k < n; it.position.y = it.userData.baseY; }); ui.n = n; }
+  // The freshest item drops onto the stack.
+  if (m.dropPulse > 0) {
+    m.dropPulse = Math.max(0, m.dropPulse - dt * 3);
+    const top = bay.stack[n - 1]; if (top) top.position.y = top.userData.baseY + m.dropPulse * m.dropPulse * .9;
+  }
+  const ready = n > 0, pulse = .5 + .5 * Math.sin(time * 5.5), bp = m.bayPulse || 0;
+  bay.haloMat.opacity = ready ? .3 + .35 * pulse + bp * .4 : .05 + bp * .5;
+  bay.halo.scale.setScalar(1 + bp * .18 + (ready ? .04 * pulse : 0));
+  bay.borderMat.color.copy(_mint).multiplyScalar(ready ? 1.4 + 1.3 * pulse + bp * 2 : .35 + bp * 2);
+  // Marquee bars (meshes) + canvas on change.
+  const s = hallReadoutState(def, m, stats);
+  const cook = m.busy ? Math.min(1, m.progress || 0) : 0;
+  const sc = Math.min(1, (Number.isFinite(m.lastFeedMult) ? m.lastFeedMult : s.mult) / SC_MAX);
+  const oc = m.overclockTier ? Math.min(1, (m.overclock || 0) / 10) : 0;
+  for (const b of marquee.bars.cook) b.scale.x = Math.max(.0001, cook * b.userData.full);
+  for (const b of marquee.bars.charge) b.scale.x = Math.max(.0001, sc * b.userData.full);
+  for (const b of marquee.bars.timer) b.scale.x = Math.max(.0001, oc * b.userData.full);
+  marquee.cookMat.color.set(s.tier === 2 ? HUD.redline : HUD.yellow).multiplyScalar(1 + (m.busy ? .35 * pulse : 0) + bp);
+  _sc.set(s.mult >= SC_RL ? HUD.redline : s.mult >= SC_OD ? HUD.yellow : HUD.mint);
+  marquee.chargeMat.color.copy(_sc).multiplyScalar(m.overclockTier ? 1.15 + .45 * pulse : .9);
+  marquee.timerMat.color.set(s.tier === 2 ? HUD.redline : HUD.yellow).multiplyScalar(1.2);
+  marquee.warnMat.opacity = .05 + .15 * pulse;
+  marquee.mat.color.setScalar(1 + bp * .5);
+  const key = readoutKey(s);
+  if (key !== ui.key) {
+    ui.key = key; drawMarquee(marquee, s);
+    marquee.layout.cells.forEach((cell, k) => {
+      const it = cell.kind === 'in' ? s.inputs[cell.k] : s.energy[cell.k];
+      const warn = !!it && it.have < it.need;
+      for (const q of marquee.warns[k]) q.visible = warn;
+    });
+  }
+}

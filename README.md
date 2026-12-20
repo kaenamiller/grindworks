@@ -9,6 +9,8 @@ npm install
 npm run dev      # http://localhost:5173
 ```
 
+Published at **https://grindworks.catbacon.com**: run `grindworks-deploy` to ship the latest `main` (see [DEPLOY.md](DEPLOY.md)).
+
 ## The loop
 
 1. **Build** a rail over the pink ore seam on the Harbor Plaza (`Tab` for build mode), then **skate** it: grinding (`L`) the rail mines **ORE** and builds **HEAT**.
@@ -115,10 +117,16 @@ Specials score big and double your trick energy for the rest of the combo. Baili
 - `src/game/shop.js`: CRED shop, upgrades, decks, bounties
 - `src/game/tutorial.js`: event-driven onboarding
 - `src/world/world.js`: grid, zones, terrain heights, grind graph (polylines, auto-welded ends), persistence
-- `src/world/map.js`: the factory layout: zones, bolted-down props, ore seams, skate-only starter kit
+- `src/world/map.js`: the factory layout: zones, gates, ore seams, resources, skate-only starter kit
+- `src/world/level-layout.json`: permanent placements (canopies, planters, kiosks, ring pylons, lamps, static props, landmarks, Dispatch Terminals, scrap sites), read by `terrain.js` / `map.js` and edited with the Level Designer Console
+- `src/editor/`: Level Designer Console (`editor.html`)
 - `src/world/pieces/`: piece definitions (`skate.js`, `factory.js`, `props.js`, `landmarks.js`); each one is skate terrain, and machines are also factory parts
 - `src/ui/build.js`, `src/ui/hud.js`: build mode, HUD, contracts, recipe book
 - `src/render/*`: PBR "worn" materials (`toon.js`), procedural grime texture kit (`textures.js`), factory shell and living industrial park with train, crane and weather (`environment.js`), skater model, FX
 - `src/audio.js`, `src/bgm.js`: procedural ambience, positional machine sound, music ducking
 
 Debug URL params: `?autostart` skips the title · `?book` / `?shop` / `?bounty` / `?crew` / `?factory` open panels (`?shop` and `?bounty` grant 500 CRED) · `?unlock` previews the unlock banner · `?train` / `?rain` force ambience · `?f4=test` / `?f5=test` run the world self-tests · `?perf` shows draw calls · `?envshot` / `?propshot` screenshot cameras.
+
+## Level Designer Console
+
+`npm run dev`, then open **`/editor.html`** (or `/?editor`). It renders the real level and edits `src/world/level-layout.json`: pick a structure to select / drag / rotate (`R`) / duplicate (`Ctrl+D`) / delete (`Del`), place new pieces from the palette, `Ctrl+Z` / `Ctrl+Y` undo / redo, `TAB` to test-skate. **Save to project** (`Ctrl+S`) writes the JSON through a dev-server endpoint and the running game reloads with it; File ▸ Export / Copy / Import / Revert work anywhere. Moved planters / ring pylons need **Rebake** (`B`) for their terrain plinth. `H` lists every shortcut. `node scripts/test-level-layout.mjs` checks the JSON.

@@ -1,7 +1,7 @@
 // SETTINGS modal: Graphics / Audio / Gameplay tabs. Every row is a <button> so the existing pad / arrow-key
 // focus system can walk it; Left/Right (pad d-pad / stick X) step the focused row's value, A/Enter steps forward.
 import { OPTIONS, PRESET_NAMES, describe, MAX_STEP } from '../game/graphics.js';
-import { FPS_CAPS, FOV_OPTIONS, VOLUME_STEPS } from '../game/settings.js';
+import { FPS_CAPS, FOV_OPTIONS, UI_SCALES, VOLUME_STEPS, resolveUiScale } from '../game/settings.js';
 
 const UP = (s) => String(s).toUpperCase();
 const pct = (v) => `${Math.round(v * 100)}%`;
@@ -78,7 +78,7 @@ export class SettingsPanel {
   }
 
   nextTab(d) {
-    const tabs = ['graphics', 'audio', 'gameplay'];
+    const tabs = ['graphics', 'audio', 'gameplay', 'dev'];
     this.setTab(cycle(tabs, this.tab, d));
   }
 
@@ -91,6 +91,9 @@ export class SettingsPanel {
       const rows = [['quality', 'QUALITY', QUALITY_LABEL[s.quality],
         auto ? 'Auto starts from a guess for this device, then tunes every option live to hold a smooth frame rate.' : 'Pick a preset, or change any option below for a custom mix.']];
       for (const [k, label, help] of GFX_ROWS) rows.push([`gfx.${k}`, label, GFX_LABEL[k](live[k]), auto ? `${help} (Auto is choosing this; change it to switch to Custom.)` : help]);
+      const uiResolved = resolveUiScale(s.uiScale, window.innerWidth, window.innerHeight);
+      rows.push(['uiScale', 'UI SCALE', s.uiScale === 'auto' ? `AUTO (${pct(uiResolved)})` : pct(s.uiScale),
+        'HUD size. Auto scales down on smaller screens (phones & tablets) and scales up on large monitors.']);
       rows.push(['fpsCap', 'FRAME RATE LIMIT', s.fpsCap ? `${s.fpsCap} FPS` : 'UNLIMITED', 'Cap the frame rate to save battery and heat. Auto tunes to the cap.']);
       rows.push(['showFps', 'SHOW FPS', s.showFps ? 'ON' : 'OFF', 'Corner readout of the current quality and frame rate.']);
       if (auto) rows.push(['recalibrate', 'RE-TUNE AUTO', g.gfxAdapter?.calibrating ? 'TUNING…' : 'RUN', 'Forget what Auto learned on this device and tune again from scratch.']);
@@ -105,6 +108,20 @@ export class SettingsPanel {
         ['audio.sfx', 'EFFECTS', pct(a.sfx), 'Board, grind, machine and world sounds.'],
         ['audio.voice', 'RADIO VOICE', pct(a.voice), 'The Automator: GRIND FM broadcasts and between-song drops.'],
       ];
+    }
+    if (this.tab === 'dev') {
+      const zones = g.world?.zones ?? [];
+      const locked = zones.filter((z) => !z.unlocked);
+      const rows = [
+        ['dev.unlockAll', 'UNLOCK ALL ZONES', locked.length ? `UNLOCK (${locked.length})` : 'ALL OPEN',
+          'Open every district gate on the map immediately for testing (drops all fences and unlocks all rails/zones).'],
+      ];
+      for (const z of zones) {
+        if (z.id === 'dock') continue;
+        rows.push([`dev.zone.${z.id}`, UP(z.name), z.unlocked ? 'OPEN' : 'UNLOCK',
+          z.unlocked ? `${z.name} is already unlocked.` : `Unlock ${z.name} immediately.`]);
+      }
+      return rows;
     }
     const cs = s.controls;
     return [
@@ -125,7 +142,7 @@ export class SettingsPanel {
       b.className = 'st-row';
       b.dataset.key = key;
       b.dataset.help = help;
-      const isAction = key === 'recalibrate';
+      const isAction = key === 'recalibrate' || key.startsWith('dev.');
       b.innerHTML = `<span class="st-lbl">${label}</span>`
         + (isAction ? `<span class="st-val st-act">${value}</span>`
           : `<span class="st-arrows"><span class="st-arr" data-dir="-1">‹</span><span class="st-val">${value}</span><span class="st-arr" data-dir="1">›</span></span>`);
@@ -159,6 +176,34 @@ export class SettingsPanel {
     const key = row.dataset.key;
     const g = this.game, s = g.settings;
     if (key === 'recalibrate') { g.recalibrateGraphics(); this.render(); return; }
+    if (key === 'dev.unlockAll') {
+      const zones = g.world?.zones ?? [];
+      let n = 0;
+      for (const z of zones) {
+        if (!z.unlocked) {
+          g.progression?.unlockedZones?.add?.(z.id);
+          if (g.world?.unlockZone?.(z.id)) n++;
+        }
+      }
+      g.world?.ensureGraph?.();
+      g.hud?.toast?.(n ? `DEV: Unlocked ${n} district${n === 1 ? '' : 's'}` : 'DEV: All districts already open', 'info');
+      g.saveSoon?.();
+      this.render();
+      return;
+    }
+    if (key.startsWith('dev.zone.')) {
+      const id = key.slice('dev.zone.'.length);
+      const z = g.world?.zones?.find((x) => x.id === id);
+      if (z && !z.unlocked) {
+        g.progression?.unlockedZones?.add?.(id);
+        g.world?.unlockZone?.(id);
+        g.world?.ensureGraph?.();
+        g.hud?.toast?.(`DEV: Unlocked ${z.name}`, 'info');
+        g.saveSoon?.();
+      }
+      this.render();
+      return;
+    }
     if (key === 'quality') {
       g.setQualityMode(cycle(['auto', ...PRESET_NAMES], s.quality === 'custom' ? 'high' : s.quality, d));
     } else if (key.startsWith('gfx.')) {
@@ -166,6 +211,9 @@ export class SettingsPanel {
       const cur = { ...g.quality.g }, list = OPTIONS[k], i = list.indexOf(cur[k]);
       cur[k] = wrap ? list[(i + d + list.length) % list.length] : list[Math.max(0, Math.min(list.length - 1, i + d))];
       if (cur[k] !== g.quality.g[k]) g.setCustomGraphics(cur);
+    } else if (key === 'uiScale') {
+      s.uiScale = cycle(UI_SCALES, s.uiScale, d);
+      g.applySettings({ hud: true });
     } else if (key === 'fpsCap') {
       // list order is unlimited → 120 → 60 → 30; '›' moves toward lower caps
       s.fpsCap = cycle(FPS_CAPS, s.fpsCap, d);

@@ -1,6 +1,6 @@
 // Player skater: arcade THPS-style physics, tricks, combos and trick energy.
 import * as THREE from 'three';
-import { PHYS, CELL, BALANCE, WALK, WALK_POSE, GRIND_SWITCH, REVERT } from '../config.js';
+import { PHYS, CELL, BALANCE, WALK, WALK_POSE, GRIND_SWITCH, REVERT, BONELESS } from '../config.js';
 import { POSE, FLAG } from './frame.js';
 import { Balance } from './balance.js';
 
@@ -10,8 +10,6 @@ const WALL = { probes: 16, radius: 0.75, height: 1, minSpeed: 6, rideMinSpeed: 3
   maxAngle: 65 * Math.PI / 180, plantAngle: 55 * Math.PI / 180, plantRadius: 1,
   gravity: 0.35, kick: 2.4, duration: 1.3, drag: 0.8, gap: 0.32, liftEvery: 0.3,
   walliePop: 1.05, plantPop: 1.08, plantFreeze: 0.12, cooldown: 0.25, turnRate: 12 };
-const PIT_CLEAR = 0.14;   // feet at/below this over an ore pit's deck height = in the hole (bail + reset)
-const PIT_SAFE_GAP = 1.2; // lastSafe is never recorded within this of an ore pit's lip
 const GRIND = { junctionAngle: 25 * Math.PI / 180, maxTurnAngle: 85 * Math.PI / 180, drag: 0.5, endPop: 3.2, maxTransitions: 4096, rebuildSnap: 0.35 };
 const LIP = { duration: 1.5, minSpeed: 3, snapBelow: 0.8, tick: 0.3, dropSpeed: 0.65 };
 const TRANSFER = { airTime: 0.6, points: 180 };
@@ -39,7 +37,8 @@ const GAP = { points: 320, mult: 2, energy: 2 };
 const SKYLINE = { points: 750, mult: 2, special: 0.3, cooldown: 4, clear: 0.25 };
 const LANDMARKS = ['starterSpot', 'ladle', 'coolingPond', 'crusherRow', 'theSpur', 'skylineSpine'];
 const ZINE = { specialDuration: 1.5, comboGrace: 1.5 };
-const RAMPS = new Set(['bank', 'funbox', 'kicker', 'quarter', 'spine', 'manualPad', 'ladle', 'coolingPond', 'skylineSpine']);
+const RAMPS = new Set(['bank', 'funbox', 'kicker', 'quarter', 'spine', 'manualPad', 'ladle', 'coolingPond', 'skylineSpine',
+  'quarterCornerIn', 'quarterCornerOut', 'pyramidHip', 'rollIn', 'euroGap', 'impellerHub', 'slipwayWays']);
 const samePiece = (a, b) => !!a && !!b && (a === b || (a.id != null && a.id === b.id));
 
 const FLIPS = { n: 'Kickflip', u: 'Impossible', d: 'Pop Shove-It', l: 'Heelflip', r: 'Varial Kickflip' };
@@ -77,6 +76,7 @@ export class Skater {
     this.transferAwarded = false;
     this.skyline = null;          // { piece, side, done } while airborne off the Skyline Spine
     this.skylineCd = -Infinity;   // repeat cooldown (s, skater clock)
+    this.magLiftCd = -Infinity;   // Mag-Lift pad re-fire cooldown (s, skater clock)
     this.manual = false;
     this.manualT = 0;
     this.manualQueued = null; // manual pressed in the air: land into it
@@ -117,6 +117,7 @@ export class Skater {
     this.isBraking = false;
     this.landImpact = 0;
     this.predictedLanding = null;
+    this.bonelessT = 0;
     this.charging = false;
     this.charge = 0;
     this.release = null;
@@ -190,10 +191,9 @@ export class Skater {
   }
 
   /**
-   * Remember the last calm spot on solid ground; skating off a quay splashes you back there, and rolling / walking /
-   * landing in an ore excavation (world.isOrePitAt) bails you back out the same way. Grinding (the steel rim, or a
-   * player rail laid over the seam) and flying over the opening are always safe. Ghosts replay recorded frames and
-   * never run this.
+   * Remember the last calm spot on solid ground; skating off a quay splashes you back there. Ore excavations are
+   * covered by a skateable steel floor grate (ore.js), so they are ordinary plaza ground — no bail, no kick-out.
+   * Ghosts replay recorded frames and never run this.
    */
   trackSafeGround(dt) {
     const w = this.world, p = this.pos;
@@ -202,20 +202,14 @@ export class Skater {
       if (this.mode !== 'grind' && p.y < (w.waterY ?? -1.1) + 0.1) this.splash();
       return;
     }
-    const pit = w.isOrePitAt?.(p.x, p.z);
-    if (pit) {
-      if (this.mode !== 'grind' && p.y <= pit.y + PIT_CLEAR) this.pitFall(pit);
-      return;
-    }
     this.safeT = (this.safeT ?? 0) - dt;
     if (this.mode !== 'ground' || this.safeT > 0 || this.manual) return;
     const h = w.heightAt(p.x, p.z);
     if (h > 50 || Math.abs(h - p.y) > 0.08 || w.isRampAt?.(p.x, p.z) || w.isSlopeAt?.(p.x, p.z) || w.pieceAt?.(p.x, p.z)) return;
-    if (w.isOrePitAt?.(p.x, p.z, PIT_SAFE_GAP)) return; // never respawn on the lip of an excavation
     let heading = this.heading;
     const ahead = (d) => {
       const x = p.x + Math.sin(heading) * d, z = p.z + Math.cos(heading) * d;
-      return w.isWaterAt(x, z) || !!w.isOrePitAt?.(x, z);
+      return w.isWaterAt(x, z);
     };
     if (ahead(2) || ahead(4) || ahead(8)) heading += Math.PI;
     this.lastSafe = { x: p.x, z: p.z, heading };
@@ -227,19 +221,6 @@ export class Skater {
     this.hooks.onSplash?.(this.pos.x, this.pos.z);
     this.hooks.onBump?.();
     this.retryAt(s.x, s.z, s.heading);
-    this.safeT = 0.5;
-  }
-
-  /** Fell into an ore excavation: bail feedback, combo lost, back on the last safe spot facing away from the pit. */
-  pitFall(pit) {
-    const w = this.world, s = this.lastSafe ?? this.spawnPoint;
-    let heading = s.heading;
-    const facesPit = (hd) => [1, 2, 4, 6, 8, 10].some(d => w.isOrePitAt?.(s.x + Math.sin(hd) * d, s.z + Math.cos(hd) * d));
-    if (facesPit(heading)) heading += Math.PI;
-    if (facesPit(heading) && pit) heading = Math.atan2(s.x - pit.cx, s.z - pit.cz); // straight away from the pit
-    this.hooks.onBump?.();
-    this.retryAt(s.x, s.z, heading);
-    this.hooks.onOrePit?.(this.pos.x, this.pos.y, this.pos.z);
     this.safeT = 0.5;
   }
 
@@ -441,6 +422,24 @@ export class Skater {
       if (!this.onBooster && this.boostCd <= 0) { this.boostCd = BOOST.cooldown; this.hooks.onBoost?.(); }
     }
     this.onBooster = booster;
+    const pad = this.mode === 'ground' && !this.walking ? piece?.def?.launchPad : null;
+    if (pad && this.t >= this.magLiftCd && this.speed >= (pad.minSpeed ?? 0)) {
+      const { u, v } = this.world.toLocal(piece, this.pos.x, this.pos.z);
+      const def = piece.def;
+      if (Math.hypot(u - def.fw * CELL / 2, v - def.fd * CELL / 2) <= pad.radius) this.magLift(piece, pad);
+    }
+  }
+
+  /** Mag-Lift Launch Pad: crisp vertical launch (keeps rolling speed), LIFT energy and a callout. */
+  magLift(piece, pad) {
+    this.magLiftCd = this.t + (pad.cooldown ?? 0.45);
+    this.endManual();
+    this.balance.stop();
+    this.charging = false; this.charge = 0; this.release = null;
+    this.startAir(pad.vy, this.speed, piece);
+    this.addTrick('Mag-Lift', pad.points ?? 150);
+    this.gain('lift', pad.liftEnergy ?? 1);
+    this.hooks.onMagLift?.(piece);
   }
 
   clearSpecial() {
@@ -662,6 +661,7 @@ export class Skater {
     this.grindBuffer = Math.max(0, this.grindBuffer - dt);
     if (input.pressed('grind')) this.grindBuffer = 0.28;
     this.sketchyT = Math.max(0, this.sketchyT - dt);
+    this.bonelessT = this.mode === 'air' ? Math.max(0, this.bonelessT - dt) : 0;
     if (input.pressed('dismount') && this.mode === 'ground' && !this.revert) this.toggleWalk();
     if (this.hop) {
       this.hop.t += dt;
@@ -680,7 +680,9 @@ export class Skater {
         this.charge = Math.min(PHYS.chargeTime, this.charge + dt);
       } else if (this.charging || olliePressed) {
         this.charging = false;
-        this.release = { c: Math.max(this.assist ? 0.6 : 0, this.charge / PHYS.chargeTime), t: PHYS.lipWindow };
+        // Boneless: Up-Up double-tap armed while crouched (ground only; grind jump-offs stay plain)
+        const b = this.mode === 'ground' && !this.manual && !!input.consumeBoneless?.();
+        this.release = { c: Math.max(this.assist ? 0.6 : 0, this.charge / PHYS.chargeTime), t: PHYS.lipWindow, b };
         this.charge = 0;
       }
     } else if (this.coyoteT <= 0) {
@@ -880,8 +882,9 @@ export class Skater {
       if (!onRamp || this.release.t <= 0) {
         // an ollie up a Dispatch backstop face pops as a vert air (never out over the water behind it)
         if (onRamp && this.backstopFace()) { this.launch(sl); return; }
-        const c = this.release.c;
-        this.popOllie(c, sl);
+        const { c, b } = this.release;
+        this.release = null;
+        this.popOllie(c, sl, b);
         return;
       }
     }
@@ -949,10 +952,14 @@ export class Skater {
     // released right at the lip: charged pop on top of the ramp's launch
     let extra = 0;
     if (this.release && this.release.t > 0) {
-      const c = this.release.c;
+      const { b } = this.release;
+      const c = b ? Math.max(BONELESS.minCharge, this.release.c) : this.release.c;
       extra = PHYS.ollieVel * PHYS.lipBonus * (0.3 + 0.7 * c);
-      this.addTrick(c > 0.9 ? 'Perfect Ollie' : 'Ollie', 20 + Math.round(c * 60), 0);
-      this.hooks.onOllie?.(c);
+      if (b) {
+        extra = extra * BONELESS.lipMult + PHYS.ollieVel * BONELESS.lipExtra;
+        this.awardBoneless();
+      } else this.addTrick(c > 0.9 ? 'Perfect Ollie' : 'Ollie', 20 + Math.round(c * 60), 0);
+      this.hooks.onOllie?.(b ? 1 : c);
     }
     this.release = null;
     // Dispatch backstops always launch vert (even off-angle / slow), so every line turns back toward the terminal.
@@ -972,16 +979,24 @@ export class Skater {
     }
   }
 
-  popOllie(charge, slope = null) {
+  popOllie(charge, slope = null, boneless = false) {
     const fromAir = this.mode === 'air';
-    const pop = PHYS.ollieVel * (PHYS.ollieMin + (PHYS.ollieMax - PHYS.ollieMin) * charge);
+    if (boneless) charge = Math.max(BONELESS.minCharge, charge);
+    const pop = PHYS.ollieVel * (PHYS.ollieMin + (PHYS.ollieMax - PHYS.ollieMin) * charge) * (boneless ? BONELESS.popMult : 1);
     const slopePop = slope ? Math.max(0, slope.sin) * this.speed * 0.7 : 0;
     this.charging = false;
     this.charge = 0;
     this.startAir((pop + slopePop) * this.mod('pop'), this.speed * (slope?.cos ?? 1),
       fromAir ? this.launchPiece : undefined);
-    this.addTrick('Ollie', 10 + Math.round(charge * 20), 0);
-    this.hooks.onOllie?.(charge);
+    if (boneless) this.awardBoneless();
+    else this.addTrick('Ollie', 10 + Math.round(charge * 20), 0);
+    this.hooks.onOllie?.(boneless ? 1 : charge);
+  }
+
+  /** Boneless trick credit + the brief tucked-grab pose (call after startAir). */
+  awardBoneless() {
+    this.addTrick('Boneless', BONELESS.points);
+    this.bonelessT = BONELESS.poseTime;
   }
 
   startAir(vy, hSpeed, source = this.grind?.piece ?? this.world.pieceAt?.(this.pos.x, this.pos.z) ?? null) {
@@ -1266,7 +1281,7 @@ export class Skater {
     if (this.wall) { this.updateWallride(dt, input); return; }
     if (this.plant) { this.updatePlant(dt); return; }
     if (this.coyoteT > 0 && !this.vert && (olliePressed || ollieReleased)) {
-      this.popOllie(Math.max(this.assist ? 0.6 : 0, this.charge / PHYS.chargeTime));
+      this.popOllie(Math.max(this.assist ? 0.6 : 0, this.charge / PHYS.chargeTime), null, ollieReleased && !!input.consumeBoneless?.());
       return;
     }
     if (olliePressed && this.tryWallplant()) return;
@@ -1668,7 +1683,7 @@ export class Skater {
     this.noteKind('grind');
     this.startBalance();
     this.gain('heat', 1);
-    this.hooks.onGrindStart?.(e.kind);
+    this.hooks.onGrindStart?.(e.kind, e);
     this.creditSpecial();
     return true;
   }
@@ -1924,6 +1939,7 @@ export class Skater {
         pose = POSE.grab; p1 = this.grab.variant;
         if (this.grab.special != null) { pose = POSE.specialGrab; p1 = this.grab.special; p2 = this.grab.t; flags |= FLAG.special; }
       }
+      else if (this.bonelessT > 0) { pose = POSE.grab; p1 = 0; } // Boneless: quick front-foot-off tuck
       else pose = POSE.air;
     } else if (this.mode === 'grind') {
       pose = this.lip ? POSE.lip : POSE.grind;

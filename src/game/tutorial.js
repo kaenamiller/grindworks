@@ -1,5 +1,5 @@
 // First-session coach: walks a new yard through the core loop one step at a time —
-// lay a rail over ore, mine it, build + feed a Smelter, ship at the Harbor Pier Dispatch Terminal, then record a Ghost
+// lay a rail over ore, mine it, build a Smelter, learn Trick Energy (materials + energy power halls), feed it, ship at the Harbor Pier Dispatch Terminal, then record a Ghost
 // to run that line on its own. Advances on real events / world state; only the closing tip uses a timer.
 // The contracts panel stays hidden until the tutorial ends (see HUD.renderCoach).
 import * as THREE from 'three';
@@ -36,17 +36,26 @@ export const STEPS = [
     pad: '<b>SELECT</b> into build · <b>LS</b> click for Factory · place a <b>Smelter</b> near your rail',
     why: 'Machines turn raw goods into products. The Smelter turns ORE into INGOTS.',
     target: 'ore' },
+  { id: 'energy', title: 'Trick Energy powers machines',
+    kb: 'Land tricks to fill the energy bar under your Trick Meter: <b>Grinds → HEAT</b> · <b>Flips → SPIN</b> · <b>Grabs → LIFT</b> · <b>Manuals → PRESS</b>',
+    pad: 'Land tricks to fill the energy bar under your Trick Meter: <b>Grinds → HEAT</b> · <b>Flips → SPIN</b> · <b>Grabs → LIFT</b> · <b>Manuals → PRESS</b>',
+    why: 'Halls need materials AND Trick Energy — the Smelter board shows ORE + HEAT 0/4. Grind anything to charge HEAT, then grind its rail to pour it in. Bigger combos supercharge a hall: ×4 → 1.5× OVERDRIVE, ×8 → 2.25× REDLINE.',
+    hint: 'Grind any rail or ledge — the HEAT pips under the Trick Meter fill up. Then head into the Smelter.', hintAfter: 14,
+    hud: 'tally', target: 'smelter', dwell: 18 },
   { id: 'smelt', title: 'Feed the Smelter',
     touch: 'With ore in your bag, jump onto the Smelter\u2019s glowing <b>center rail</b> to grind through',
     kb: 'With ore in your bag, ollie onto the Smelter\u2019s glowing <b>center rail</b> and hold <b>L</b> to grind through',
     pad: 'With ore in your bag, ollie onto the Smelter\u2019s glowing <b>center rail</b> and hold <b>Y</b> to grind through',
-    why: 'The Smelter only takes ore while you GRIND its center rail. Grinds also make the HEAT it burns.',
+    why: 'The Smelter only takes ore while you GRIND its center rail (the front intake). Grinds also make the HEAT it burns. Watch the overhead board: ORE loaded → COOKING bar fills.',
     hint: 'No ingot yet? You have to GRIND the center rail inside the Smelter \u2014 rolling through won\u2019t drop the ore.', hintAfter: 20,
     target: 'smelter' },
   { id: 'ingot', title: 'Grab the ingot',
-    kb: 'Roll or grind through the Smelter again to pick up the <b>INGOT</b>', pad: 'Roll or grind through the Smelter again to pick up the <b>INGOT</b>',
-    why: 'Finished goods wait inside the machine until someone skates through to collect them.',
-    target: 'smelter' },
+    touch: 'Wait a beat while it cooks, then roll over the glowing <b>OUTPUT BAY</b> on the Smelter\u2019s side to pick up your <b>INGOT</b>',
+    kb: 'Wait a beat while it cooks, then roll over the glowing <b>OUTPUT BAY</b> pad on the Smelter\u2019s side to pick up your <b>INGOT</b> \u2014 no trick needed',
+    pad: 'Wait a beat while it cooks, then roll over the glowing <b>OUTPUT BAY</b> pad on the Smelter\u2019s side to pick up your <b>INGOT</b> \u2014 no trick needed',
+    why: 'Split flow: you FEED a hall through its front intake with its trick, and finished goods drop onto the mint side Output Bay. Just roll across it to scoop them up.',
+    hint: 'The center rail never hands out ingots \u2014 roll across the mint OUT pad beside the Smelter.', hintAfter: 18,
+    target: 'smelterBay' },
   { id: 'ship', title: 'Ship it',
     touch: 'Skate south onto the <b>Harbor Pier</b> and jump onto the <b>Dispatch Terminal</b>\u2019s glowing <b>center rail</b> with the ingot in your bag',
     kb: 'Skate south onto the <b>Harbor Pier</b> · ollie onto the <b>Dispatch Terminal</b>\u2019s glowing <b>center rail</b> and hold <b>L</b> to grind it with the ingot in your bag',
@@ -55,15 +64,15 @@ export const STEPS = [
     hint: 'Not shipping? Rolling past won\u2019t do it \u2014 GRIND the Dispatch Terminal\u2019s center rail out on the pier.', hintAfter: 20,
     target: 'dispatch' },
   { id: 'ghost', title: 'Record a Ghost',
-    touch: 'Tap <b>REC</b>, skate one lap: <b>grind seam → grind Smelter rail → grind Dispatch rail</b>, then roll back through the pink ring',
-    kb: 'Press <b>R</b>, skate one lap: <b>grind seam → grind Smelter rail → grind Dispatch rail</b>, then <b>R</b> again at the pink ring',
-    pad: 'Press <b>START</b>, skate one lap: <b>grind seam → grind Smelter rail → grind Dispatch rail</b>, then <b>START</b> at the pink ring',
-    why: 'A Ghost replays your lap on loop and works the machines just like you do.',
+    touch: 'Tap <b>REC</b>, skate one lap: <b>grind seam → grind Smelter rail → roll its side Output Bay → grind Dispatch rail</b>, then roll back through the pink ring',
+    kb: 'Press <b>R</b>, skate one lap: <b>grind seam → grind Smelter rail → roll its side Output Bay → grind Dispatch rail</b>, then <b>R</b> again at the pink ring',
+    pad: 'Press <b>LS+RS</b>, skate one lap: <b>grind seam → grind Smelter rail → roll its side Output Bay → grind Dispatch rail</b>, then <b>LS+RS</b> at the pink ring',
+    why: 'A Ghost replays your lap on loop and works the machines just like you do — and every trick & combo you land while recording feeds Trick Energy on every lap. Grind and combo hard on the take: it powers the Smelter and pushes it into OVERDRIVE 1.5× / REDLINE 2.25×.',
     target: 'ring' },
   { id: 'crew', title: 'Your crew at work',
     kb: 'Watch your Ghost run the line — it’ll ship on its own', pad: 'Watch your Ghost run the line — it’ll ship on its own',
-    why: 'Each Ghost is a worker. Stack more laps and machines to grow the factory.',
-    hint: 'Not shipping? Re-record a lap that grinds the seam, grinds the Smelter center rail and grinds the Dispatch Terminal rail.', hintAfter: 30,
+    why: 'Each Ghost is a worker. The Smelter board shows GHOST + its SUPERCHARGE bar — re-record a trickier lap to bump it into OVERDRIVE / REDLINE.',
+    hint: 'Not shipping? Re-record a lap that grinds the seam, grinds the Smelter center rail, rolls over the Smelter\u2019s side Output Bay and grinds the Dispatch Terminal rail.', hintAfter: 30,
     target: 'dispatch' },
   { id: 'shop', title: 'CRED & the shop',
     touch: 'Shipping earns CRED. Pause → <b>SKATE SHOP</b>',
@@ -223,6 +232,8 @@ export class Tutorial {
     if (type === 'mine' && id === 'mine' && actor) {
       if (++this._count >= STEPS[this.step].count) this._advance();
     }
+    // Already feeding the Smelter on the Trick Energy tip → move on to 'smelt' with the feed credited.
+    if (type === 'deposit' && a === 'smelter' && actor && id === 'energy') { this._advance(); this._playerFedSmelter = true; return; }
     if (type === 'deposit' && a === 'smelter' && actor) this._playerFedSmelter = true;
     if (type === 'craft' && a === 'ingot' && id === 'smelt') {
       const last = (this._game || globalThis.window?.game)?.stats?.lastDepositor;
@@ -250,7 +261,11 @@ export class Tutorial {
       return c ? { x: c.x, y: w.heightAt?.(c.x, c.z) + 1.4 || 1.4, z: c.z } : null;
     }
     const sk = game.skater?.pos;
-    const p = step.target === 'dispatch' ? nearestDispatch(w, sk?.x, sk?.z) : findPiece(w, step.target);
+    if (step.target === 'smelterBay') {
+      const bay = w.outputBayCenter?.(findPiece(w, 'smelter'));
+      if (bay) return { x: bay.x, y: bay.y + 2.4, z: bay.z };
+    }
+    const p = step.target === 'dispatch' ? nearestDispatch(w, sk?.x, sk?.z) : findPiece(w, step.target === 'smelterBay' ? 'smelter' : step.target);
     if (p) return { x: p.cx, y: (p.y0 ?? 0) + (p.def?.labelY ?? 2.4), z: p.cz };
     return null;
   }
@@ -300,6 +315,7 @@ export class Tutorial {
     if (id === 'rail' && railedOre(w)) return this._advance();
     if (id === 'smelter' && findPiece(w, 'smelter')) return this._advance();
     if (id === 'ingot' && game.actor?.bag?.includes('ingot')) return this._advance();
+    if (id === 'energy' && this.stepT >= 6 && (game.actor?.tally?.heat || 0) >= 4) return this._advance();
 
     if (id === 'ghost') {
       const n = game.stats?.ghostsRecorded || 0;

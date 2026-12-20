@@ -322,5 +322,5 @@ function buildShip(c) {
 
 // Registered in FACTORY_PIECES (factory.js).
 export const ledgeHall = machine('Dispatch Terminal', 'ship', 5, 7, '#24c8f0', shipTerrain, shipGrind, hallZone(5, 7), buildShip,
-  // fixed: world-owned — three stand on the map (MAP.statics, the 3-Hub Triangle); it is not in the build crate.
+  // fixed: world-owned — two stand on the map (MAP.statics: Harbor Pier + NW Freight Station); it is not in the build crate.
   { fixed: true, blurb: '10×14 m Container Gantry Terminal: grind the one long 14 m glowing dock rail through the scanners to ship your entire bag!', labelY: 14.6, labelW: 6.8 });

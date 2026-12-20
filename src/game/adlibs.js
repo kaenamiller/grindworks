@@ -62,7 +62,7 @@ export class RadioDrops {
     this.bag = [];
     this.lastStation = null;
     this.lastAt = -Infinity;
-    this.current = null;   // { audio, src, vg, timer }
+    this.current = null;
   }
 
   /** Is it OK for the radio to talk right now? */
@@ -96,55 +96,122 @@ export class RadioDrops {
     if (pick) this.play(pick.id);
   }
 
-  /** Play one drop now (also handy from the console: `game.radio.play('adlib_weather')`). */
+  /**
+   * Play one drop now (also handy from the console: `game.radio.play('adlib_weather')`). Decoded once and played as
+   * an AudioBufferSourceNode on the broadcast chain — an `HTMLAudioElement.play()` here runs from a song-end event /
+   * timer (no user gesture) and autoplay policy rejects it.
+   */
   play(id) {
+    if (this.game.broadcast?.active || this.game.paused || this.game.broadcast?._muted()) return false;
     this.cancel();
     const bc = this.game.broadcast;
     if (!bc?._ensureGraph?.()) return false;
     this.lastAt = performance.now() / 1000;
     const c = bc.ctx;
-    const a = new Audio(src(id));
-    a.crossOrigin = 'anonymous';
-    a.preload = 'auto';
-    let node, vg;
+    let vg;
     try {
-      node = c.createMediaElementSource(a);
       vg = c.createGain();
-      node.connect(vg); vg.connect(bc.nodes.input);
+      vg.connect(bc.nodes.input);
     } catch { return false; }
-    const cur = { id, audio: a, node, vg, timer: 0 };
+    const cur = { id, vg, src: null, buf: null, offset: 0, startedAt: 0, due: false, held: false, timer: 0 };
     this.current = cur;
-    a.addEventListener('ended', () => this._end(cur), { once: true });
-    a.addEventListener('error', () => this._end(cur), { once: true });
-    this.game.bgm?.setDuck?.(bc.eq.bgmDuck, 0.25);
+    bc.loadBuffer(src(id))
+      .then((buf) => { if (this.current !== cur) return; cur.buf = buf; this._kick(cur); })
+      .catch((err) => {
+        if (this.current !== cur) return;
+        console.warn('[GW radio] ad-lib unavailable', { id, error: err });
+        this._end(cur, { silent: true });
+      });
     cur.timer = setTimeout(() => {
       if (this.current !== cur) return;
-      if (this.game.paused || bc.active) { this._end(cur, { silent: true }); return; }
-      bc._squelch(false);
-      a.play().catch(() => this._end(cur));
+      cur.due = true;
+      this._kick(cur);
     }, ADLIB_TUNING.leadIn * 1000);
     return true;
   }
 
-  _end(cur, { silent = false } = {}) {
+  /** Start (or restart after a pause) the current drop's buffer from `cur.offset`. */
+  async _kick(cur) {
+    if (this.current !== cur || cur.held || cur.src || cur.wait || !cur.due || !cur.buf) return;
+    const bc = this.game.broadcast;
+    const wait = new AbortController();
+    cur.wait = wait;
+    const running = await bc.whenRunning(wait.signal);
+    if (this.current !== cur || cur.wait !== wait) return;
+    cur.wait = null;
+    if (!running) console.warn('[GW radio] ad-lib context did not resume', { id: cur.id, state: bc.ctx.state });
+    if (!running || bc.active || bc._muted() || cur.offset >= cur.buf.duration) {
+      this._end(cur, { silent: true });
+      return;
+    }
+    try {
+      const c = bc.ctx;
+      const s = c.createBufferSource();
+      cur.src = s;
+      s.buffer = cur.buf;
+      s.connect(cur.vg);
+      s.onended = () => { if (cur.src === s) this._end(cur); };
+      cur.startedAt = c.currentTime - cur.offset;
+      s.start(0, cur.offset);
+      this.game.bgm?.setDuck?.(bc.eq.bgmDuck, 0.25);
+      if (!cur.offset) bc._squelch(false);
+    } catch (err) {
+      console.warn('[GW radio] ad-lib start failed', { id: cur.id, error: err });
+      this._end(cur, { silent: true });
+    }
+  }
+
+  _end(cur, { silent = false, immediate = false } = {}) {
     if (this.current !== cur) return;
     this.current = null;
     clearTimeout(cur.timer);
+    cur.wait?.abort();
     const bc = this.game.broadcast;
     if (!silent) bc?._squelch(true);
     if (!bc?.active) this.game.bgm?.setDuck?.(1, 0.45);
-    try { cur.vg.gain.setTargetAtTime(0, bc.ctx.currentTime, 0.02); } catch { /* */ }
-    setTimeout(() => {
-      try { cur.audio.pause(); cur.audio.removeAttribute('src'); cur.audio.load(); } catch { /* */ }
-      try { cur.node.disconnect(); cur.vg.disconnect(); } catch { /* */ }
-    }, 140);
+    const s = cur.src;
+    cur.src = null;
+    const stop = () => {
+      try { s?.stop(); } catch { /* */ }
+      s?.disconnect();
+      cur.vg.disconnect();
+    };
+    if (!s || immediate || bc.ctx.state !== 'running') { stop(); return; }
+    cur.vg.gain.setTargetAtTime(0, bc.ctx.currentTime, 0.02);
+    const finish = () => {
+      clearTimeout(timer);
+      this._finishFade = null;
+      stop();
+    };
+    const timer = setTimeout(finish, 140);
+    this._finishFade = finish;
   }
 
   /** Cut a drop mid-line (a broadcast is starting, pause, title screen…). */
   cancel() {
-    if (this.current) this._end(this.current, { silent: true });
+    this._finishFade?.();
+    if (this.current) this._end(this.current, { silent: true, immediate: true });
   }
 
-  pause() { this.current?.audio.pause(); }
-  resume() { if (this.current && this.current.audio.currentTime > 0) this.current.audio.play().catch(() => {}); }
+  pause() {
+    const cur = this.current;
+    if (!cur || cur.held) return;
+    cur.held = true;
+    cur.wait?.abort();
+    cur.wait = null;
+    if (!cur.src) return;
+    const c = this.game.broadcast.ctx;
+    cur.offset = Math.max(0, c.currentTime - cur.startedAt);
+    const s = cur.src;
+    cur.src = null;
+    try { s.onended = null; s.stop(); s.disconnect(); } catch { /* */ }
+    this.game.bgm?.setDuck?.(1);
+  }
+
+  resume() {
+    const cur = this.current;
+    if (!cur || !cur.held) return;
+    cur.held = false;
+    this._kick(cur);
+  }
 }

@@ -40,12 +40,21 @@ export class Sfx {
 
   bindBgm(bgm) { this._bgm = bgm; }
 
+  // The game owns one context, even when a consumer needs it before SFX starts.
+  ensureContext() {
+    if (!this.ctx) {
+      try { this.ctx = new (window.AudioContext || window.webkitAudioContext)(); }
+      catch { return null; }
+      this._initGraph();
+    }
+    return this.ctx;
+  }
+
   init() {
-    if (this.ctx) { this._resume(); return; }
-    try {
-      this.ctx = new (window.AudioContext || window.webkitAudioContext)();
-    } catch { return; }
-    this._resume();
+    this.wake();
+  }
+
+  _initGraph() {
     const c = this.ctx;
     this.master = c.createGain();
     this.master.gain.value = this._enabled ? 0.5 * this.volume : 0;
@@ -130,11 +139,30 @@ export class Sfx {
     return { src, f, g };
   }
 
-  _resume() {
-    if (this.ctx?.state === 'suspended') this.ctx.resume().catch(() => {});
+  wake({ gesture = false } = {}) {
+    const c = this.ensureContext();
+    if (!c || c.state === 'running' || c.state === 'closed' || document.hidden) return c;
+    this._resume(gesture);
+    return c;
   }
 
-  _live() { return this.ctx && this._enabled && this.ctx.state !== 'closed'; }
+  _resume(gesture = false) {
+    const c = this.ctx;
+    if (!c || (c.state !== 'suspended' && c.state !== 'interrupted') || document.hidden) return;
+    // resume() can stay pending until activation. A gesture must make its own synchronous attempt.
+    const now = performance.now();
+    if (!gesture && now < (this._resumeAfter ?? 0)) return;
+    this._resumeAfter = now + 750;
+    const failed = (err) => {
+      const reason = err?.name ?? String(err);
+      if (this._lastResumeError === reason) return;
+      this._lastResumeError = reason;
+      console.warn('[GW audio] context resume failed', c.state, err);
+    };
+    try { c.resume().catch(failed); } catch (err) { failed(err); }
+  }
+
+  _live() { return this.master && this._enabled && this.ctx.state !== 'closed'; }
 
   _duck() { this._bgm?.duck?.(-6, 0.14, 0.55); }
 
@@ -392,6 +420,8 @@ export class Sfx {
       n?.g.gain.setTargetAtTime(0, t, 0.04);
     }
     for (const v of this._machines.values()) v.g.gain.setTargetAtTime(0, t, 0.05);
+    this._rain?.bed.gain.setTargetAtTime(0, t, 0.05);
+    this._rain?.patter.gain.setTargetAtTime(0, t, 0.05);
   }
 
   // ---------- ambience ----------
@@ -628,6 +658,14 @@ export class Sfx {
     o.connect(g); g.connect(panner); panner.connect(this.master);
     o.start(t); o.stop(t + 0.25);
     this.tone(hz * 0.5, 0.07, 'square', 0.04);
+    this.tone(96, 0.1, 'sine', 0.07, -38); // mechanical clunk as the item lands on the side Output Bay
+  }
+
+  /** Output Bay pickup: quick rising two-note blip. */
+  pickup() {
+    if (!this._live?.()) return;
+    this.tone(660, 0.05, 'triangle', 0.06, 220);
+    setTimeout(() => this.tone(990, 0.06, 'triangle', 0.05, 160), 55);
   }
 
   // ---------- one-shots ----------
@@ -792,18 +830,73 @@ export class Sfx {
     blast(128, 0.55, 0.7);
   }
 
-  /** 0..1 drizzle bed (highpassed noise). */
+  /**
+   * 0..1 rain ambience: a warm, soft low/mid bed plus a quiet droplet patter.
+   * No raw >2 kHz white-noise hiss — the bed is brown-ish noise shaped by a
+   * lowpass→bandpass, and the patter is a pre-baked loop of tiny decaying
+   * droplet "tocks" rolled off well below the harsh band.
+   */
   setRain(amt = 0) {
     this.init();
     if (!this.ctx) return;
     this._resume();
-    if (!this._rain) {
-      const tap = this._tapFrom(this.noise, 'highpass', 2400, 0.5, 0, this._src);
-      tap.f.type = 'highpass';
-      this._rain = tap;
-    }
+    if (!this._rain) this._rain = this._buildRain();
     const a = Math.max(0, Math.min(1, amt));
-    this._rain.g.gain.setTargetAtTime(this._enabled ? a * 0.085 : 0, this.ctx.currentTime, 0.35);
+    const on = this._enabled && a > 0;
+    const t = this.ctx.currentTime;
+    // Peak ~0.045 (bed) + ~0.03 (patter) → a comfortable, subtle wash.
+    this._rain.bed.gain.setTargetAtTime(on ? a * 0.045 : 0, t, 0.6);
+    this._rain.patter.gain.setTargetAtTime(on ? a * 0.03 : 0, t, 0.6);
+    this._rainAmt = a;
+  }
+
+  _buildRain() {
+    const c = this.ctx;
+    const sr = c.sampleRate;
+    // Pink-ish bed: Paul Kellet's economy pink filter over white noise.
+    let b0 = 0, b1 = 0, b2 = 0;
+    const pink = this._buf(sr * 3, () => {
+      const w = Math.random() * 2 - 1;
+      b0 = 0.99765 * b0 + w * 0.0990460;
+      b1 = 0.96300 * b1 + w * 0.2965164;
+      b2 = 0.57000 * b2 + w * 1.0526913;
+      return (b0 + b1 + b2 + w * 0.1848) * 0.22;
+    });
+    const bedSrc = c.createBufferSource();
+    bedSrc.buffer = pink; bedSrc.loop = true;
+    try { bedSrc.start(); } catch { /* */ }
+    const lp = c.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 1050; lp.Q.value = 0.5;
+    const bp = c.createBiquadFilter(); bp.type = 'peaking'; bp.frequency.value = 650; bp.Q.value = 0.8; bp.gain.value = 4;
+    const hp = c.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 140; hp.Q.value = 0.5;
+    const bed = c.createGain(); bed.gain.value = 0;
+    bedSrc.connect(hp); hp.connect(lp); lp.connect(bp); bp.connect(bed); bed.connect(this.master);
+
+    // Droplet patter: sparse, randomly pitched soft decaying ticks (0.4–1.5 kHz)
+    // baked into a 4 s loop, then gently lowpassed so nothing is sharp.
+    const len = sr * 4;
+    const drops = new Float32Array(len);
+    const count = 260;
+    for (let k = 0; k < count; k++) {
+      const at = Math.floor(Math.random() * len);
+      const hz = 420 + Math.random() * 1100;
+      const amp = 0.15 + Math.random() * 0.35;
+      const dec = 0.006 + Math.random() * 0.014;
+      const n = Math.floor(dec * sr * 5);
+      for (let i = 0; i < n; i++) {
+        const tt = i / sr;
+        const j = (at + i) % len;
+        drops[j] += amp * Math.sin(2 * Math.PI * hz * tt) * Math.exp(-tt / dec) * Math.min(1, i / (sr * 0.0012));
+      }
+    }
+    const dropBuf = c.createBuffer(1, len, sr);
+    dropBuf.getChannelData(0).set(drops);
+    const dropSrc = c.createBufferSource();
+    dropSrc.buffer = dropBuf; dropSrc.loop = true;
+    try { dropSrc.start(); } catch { /* */ }
+    const dlp = c.createBiquadFilter(); dlp.type = 'lowpass'; dlp.frequency.value = 1600; dlp.Q.value = 0.4;
+    const patter = c.createGain(); patter.gain.value = 0;
+    dropSrc.connect(dlp); dlp.connect(patter); patter.connect(this.master);
+    return { bed, patter, srcs: [bedSrc, dropSrc] };
   }
 
   cred(n = 1) {

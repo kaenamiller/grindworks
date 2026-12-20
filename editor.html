@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <link rel="icon" href="data:," />
+    <title>GRINDWORKS · Level Designer Console</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:ital,wght@0,600;0,700;1,600;1,700&family=Rajdhani:wght@600;700&family=Rubik:wght@400;500;700&display=swap" rel="stylesheet" />
+    <link rel="stylesheet" href="/src/editor/editor.css" />
+  </head>
+  <body class="ed">
+    <div id="app"></div>
+    <div id="ed-boot"><b>GRINDWORKS</b><span>LEVEL DESIGNER CONSOLE</span><i>loading level…</i></div>
+    <header id="ed-top" class="ed-glass"></header>
+    <aside id="ed-left" class="ed-glass"></aside>
+    <aside id="ed-right" class="ed-glass"></aside>
+    <footer id="ed-status" class="ed-glass"></footer>
+    <div id="ed-toasts"></div>
+    <div id="ed-skatehud" class="hidden"></div>
+    <div id="ed-help" class="hidden"></div>
+    <input type="file" id="ed-file" accept=".json,application/json" hidden />
+    <script type="module" src="/src/editor/boot.js"></script>
+  </body>
+</html>

@@ -4,9 +4,12 @@
 // The whole track list is shuffled up front, then played straight through in
 // that order. Each time the playlist wraps, it is reshuffled, avoiding starting
 // the new pass on the same track that just finished.
+//
+// New Game: `arm()` (inside the New Game gesture) holds the music silent while The Automator's intro plays, `prime()`
+// preloads the cue track, and `playFirst()` drops it (DJ-timed by the broadcast) before the normal shuffled rotation.
 
 export class Bgm {
-  constructor(filenames, { volume = 0.42 } = {}) {
+  constructor(filenames, { volume = 0.42, sfx = null } = {}) {
     this.tracks = filenames;
     this.volume = volume;
     this.baseVolume = volume;
@@ -18,11 +21,11 @@ export class Bgm {
     this.muted = false;
     this.muffled = false;
     this.duckMult = 1;    // long-form duck (radio broadcasts): multiplies the target volume
-    this.ctx = null;
+    this.sfx = sfx;
     this.filter = null;
     this.duckGain = null;
     this._src = null;
-    this._onEnd = () => this.advance();
+    this._onEnd = (event) => { if (event.currentTarget === this.audio && !this._held) this.advance(); };
     this.onTrack = null; // (filename) => void, fired whenever a new track starts
     this.onSongChange = null; // (finishedFilename) => void, fired when a track ends and the next one starts
   }
@@ -45,21 +48,11 @@ export class Bgm {
     return `/music/${encodeURIComponent(name)}`;
   }
 
-  _ensureCtx() {
-    if (this.ctx) {
-      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
-      return this.ctx;
-    }
-    try {
-      this.ctx = new (window.AudioContext || window.webkitAudioContext)();
-    } catch { return null; }
-    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
-    return this.ctx;
-  }
+  get ctx() { return this.sfx?.ctx; }
 
   _graphFor(audio) {
-    const ctx = this._ensureCtx();
-    if (!ctx) return false;
+    const ctx = this.sfx?.ensureContext();
+    if (!ctx || ctx.state === 'closed') return false;
     try {
       this.filter = ctx.createBiquadFilter();
       this.filter.type = 'lowpass';
@@ -99,9 +92,60 @@ export class Bgm {
     }
   }
 
+  /**
+   * New Game: go live with no track yet (the intro broadcast cues the first one). Call from the New Game gesture so the
+   * routing context is created/resumed while the page has activation. Anything already playing is cut.
+   */
+  arm() {
+    if (!this.tracks.length) return;
+    this.active = true;
+    this._held = false;
+    this.detach();
+    this.playlist = [];
+    this.idx = 0;
+    this.sfx?.wake();
+  }
+
+  /** Preload `track` so a later playFirst(track) starts with (near) zero latency. */
+  prime(track) {
+    if (!track || this._primed?.track === track) return;
+    try {
+      const a = new Audio();
+      a.crossOrigin = 'anonymous';
+      a.preload = 'auto';
+      a.src = this.url(track);
+      a.load();
+      this._primed = { track, a };
+    } catch { this._primed = null; }
+  }
+
+  /**
+   * Play `track` now (from `offset` s), then carry on into a shuffled rotation of every other track (the first pass
+   * never repeats it; later passes reshuffle as usual).
+   */
+  playFirst(track, offset = 0) {
+    if (!this.tracks.includes(track)) { this.start(); return; }
+    this.active = true;
+    this._held = false;
+    this.playlist = [track, ...this._shuffle().filter((t) => t !== track)];
+    this.idx = 0;
+    this.playIndex(track, offset);
+  }
+
+  /** Seconds into the current track (NaN if nothing is loaded). */
+  get position() { return this.audio ? this.audio.currentTime : NaN; }
+
+  /** Re-cue the current track (drift correction for DJ-timed cues). */
+  seek(sec) {
+    const a = this.audio;
+    if (!a || !Number.isFinite(sec)) return;
+    try { a.currentTime = Math.max(0, sec); } catch { /* not seekable yet */ }
+  }
+
   start() {
     if (!this.tracks.length) return;
     this.active = true;
+    this._held = false;
     this.playlist = this._shuffle(this.lastTrack);
     this.idx = 0;
     this.playIndex(this.playlist[this.idx]);
@@ -124,24 +168,36 @@ export class Bgm {
     try { this.onSongChange?.(this.lastTrack); } catch { /* radio drops must never break playback */ }
   }
 
-  playIndex(track) {
+  playIndex(track, offset = 0) {
     this.detach();
-    const a = new Audio(this.url(track));
-    a.crossOrigin = 'anonymous';
+    let a;
+    if (this._primed?.track === track) { a = this._primed.a; this._primed = null; }
+    else {
+      a = new Audio();
+      a.crossOrigin = 'anonymous';
+      a.src = this.url(track);
+    }
+    if (offset > 0.02) {
+      // join mid-track: seek once metadata is in, accounting for however long that took
+      const t0 = performance.now();
+      const seek = () => { try { a.currentTime = offset + (performance.now() - t0) / 1000; } catch { /* */ } };
+      if (a.readyState >= 1) seek(); else a.addEventListener('loadedmetadata', seek, { once: true });
+    }
     a.addEventListener('ended', this._onEnd);
     this.audio = a;
     const routed = this._graphFor(a);
     if (!routed) a.volume = this._targetVol();
     else a.volume = 1;
-    a.play().catch(() => {});
+    this.kick();
     try { this.onTrack?.(track); } catch { /* UI hook must never break playback */ }
   }
 
   detach() {
     if (!this.audio) return;
-    this.audio.removeEventListener('ended', this._onEnd);
-    this.audio.pause();
+    const audio = this.audio;
     this.audio = null;
+    audio.removeEventListener('ended', this._onEnd);
+    audio.pause();
     try { this._src?.disconnect(); } catch { /* */ }
     try { this.filter?.disconnect(); } catch { /* */ }
     try { this.duckGain?.disconnect(); } catch { /* */ }
@@ -157,7 +213,7 @@ export class Bgm {
   setMuted(muted) {
     this.muted = muted;
     if (this.duckGain && this.ctx) {
-      this.duckGain.gain.setTargetAtTime(this._targetVol(), this.ctx.currentTime, 0.04);
+      this.setDuck(this.duckMult, 0.04);
     } else if (this.audio) {
       this.audio.volume = this._targetVol();
     }
@@ -183,16 +239,35 @@ export class Bgm {
       g.setTargetAtTime(base, t + hold, release);
     } else if (this.audio) {
       this.audio.volume = ducked;
-      setTimeout(() => { if (this.audio && !this.muted) this.audio.volume = this._targetVol(); }, (hold + release) * 1000);
+      const audio = this.audio;
+      setTimeout(() => { if (this.audio === audio && !this.muted) audio.volume = this._targetVol(); }, (hold + release) * 1000);
     }
   }
 
   pause() {
+    this._held = true;
     this.audio?.pause();
   }
 
   resume() {
-    if (this.ctx?.state === 'suspended') this.ctx.resume().catch(() => {});
-    if (this.active && this.audio && !this.muted) this.audio.play().catch(() => {});
+    this._held = false;
+    this.sfx?.wake();
+    if (this.audio?.ended && this.active) this.advance();
+    else this.kick();
+  }
+
+  /**
+   * Call from a user gesture: resume a suspended context and restart a track whose play() was rejected by autoplay
+   * policy (a track change fires from the `ended` event, outside any gesture).
+   */
+  kick() {
+    const audio = this.audio;
+    if (this.active && !this._held && audio?.paused && !audio.ended) {
+      audio.play().catch((err) => {
+        if (this.audio !== audio || err.name === 'AbortError' || this._playWarning === audio) return;
+        this._playWarning = audio;
+        console.warn('[GW music] playback blocked or unavailable', err);
+      });
+    }
   }
 }

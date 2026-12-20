@@ -1,5 +1,5 @@
 // DOM HUD: score, combo, trick energy, bag, contracts, record badge, build-mode panels, recipe book.
-import { FLAVORS, ITEMS, BAG_CAP, PHYS } from '../config.js';
+import { FLAVORS, FLAVOR_HUD, ITEMS, BAG_CAP, PHYS } from '../config.js';
 import { PIECES, PIECE_ORDER } from '../world/pieces.js';
 import { GOALS, RUSH_TOKEN_EVERY } from '../game/stats.js';
 import { RECIPES, stokeFactor } from '../game/machines.js';
@@ -62,12 +62,7 @@ const TALLY_PIPS = 10;
 const ARC_SEGS = 18;
 const SPARK_N = 48;
 const SPARK_EVERY = 2;
-const FLAVOR_ICON = {
-  heat: '<svg viewBox="0 0 24 24"><path d="M12 2c1 4 6 6 6 12a6 6 0 0 1-12 0c0-3 2-5 3-7 0 3 1 4 2 4 0-4-1-6 1-9z"/></svg>',
-  spin: '<svg viewBox="0 0 24 24"><path d="M12 3a9 9 0 1 1-8.5 6h3.2A6 6 0 1 0 12 6V3zm0 6a3 3 0 1 1 0 6 3 3 0 0 1 0-6z"/></svg>',
-  lift: '<svg viewBox="0 0 24 24"><path d="M12 3 4 12h5v9h6v-9h5z"/></svg>',
-  pressure: '<svg viewBox="0 0 24 24"><path d="M4 3h16v4h-6v5h4l-6 7-6-7h4V7H4zM3 20h18v2H3z"/></svg>',
-};
+const FLAVOR_ICON = Object.fromEntries(Object.entries(FLAVOR_HUD).map(([k, f]) => [k, `<svg viewBox="0 0 24 24"><path d="${f.path}"/></svg>`]));
 
 /** One annular arc segment (angles in degrees from 12 o'clock) for the trick-meter gauge. */
 function arcSeg(cx, cy, r0, r1, a0, a1) {
@@ -825,7 +820,7 @@ export class HUD {
     let dg;
     try { dg = g.diagnostic?.() || { status: 'ok', label: 'OK' }; } catch { dg = { status: 'ok', label: 'OK' }; }
     if (g.enabled !== false && g.glitch > 0) return { cls: 'glitch', text: 'GLITCHED', why: 'Collided with another ghost' };
-    const map = { ok: ['ok', 'ACTIVE'], off: ['off', 'DISABLED'], idle: ['idle', 'IDLE'], jammed: ['jammed', 'JAMMED'], broken: ['broken', 'BROKEN'] };
+    const map = { ok: ['ok', 'ACTIVE'], off: ['off', 'DISABLED'], idle: ['idle', 'IDLE'], jammed: ['jammed', 'JAMMED'], bails: ['jammed', 'BAILS'], broken: ['broken', 'BROKEN'] };
     const [cls, text] = map[dg.status] || ['ok', 'ACTIVE'];
     return { cls, text, why: dg.label };
   }
@@ -1081,8 +1076,8 @@ export class HUD {
     if (mode === 'skate') {
       if (pad) {
         h = ctxLine + (ctx.recording
-          ? ppill('Start', 'Close Loop', 'rec') + recLbHint(ctx.recCancelHold)
-          : ppill('Back', 'Build (Factory)') + ppill('Start', 'Record Ghost') + ppill('RS', 'Ghost Manager')) +
+          ? ppill(['LS', 'RS'], 'Close Loop', 'rec') + recLbHint(ctx.recCancelHold)
+          : ppill('Back', 'Build (Factory)') + ppill(['LS', 'RS'], 'Record Ghost') + ppill('RS', 'Ghost Manager') + ppill('Start', 'Menu')) +
           ppill('LS', rush) + ppill(['X', 'B', 'Y'], 'Flip · Grab · Grind') + ppill('A', 'Ollie');
       } else {
         h = ctxLine + (ctx.recording
@@ -1694,7 +1689,7 @@ export class HUD {
       else if (g?.paused) this._navMenu(ui);
       return;
     }
-    if (ui.edge(11) && !this.shopOpen && !this.bookOpen) { this.toggleGhostMgr(); return; }
+    if (ui.edge(11) && !ui.now[10] && !this.shopOpen && !this.bookOpen) { this.toggleGhostMgr(); return; }
     if (this.ghostMgrOpen) { this._gmPad(ui); return; }
     if (this.shopOpen) {
       const n = Object.keys(UPGRADES).length + DECKS.length;
@@ -1804,6 +1799,7 @@ export class HUD {
       card.classList.add('hidden');
       mark?.classList.add('hidden');
       this.el.cred?.parentElement?.classList.remove('coach-point');
+      this.el.tally?.classList.remove('coach-point');
       return;
     }
     const pad = this.device === 'gamepad';
@@ -1816,6 +1812,7 @@ export class HUD {
     this.el.coachWhy?.classList.toggle('hidden', !why);
     card.classList.remove('hidden');
     this.el.cred?.parentElement?.classList.toggle('coach-point', step.hud === 'cred');
+    this.el.tally?.classList.toggle('coach-point', step.hud === 'tally');
     const pos = tut.worldTarget?.(game);
     const scr = pos && tut.project?.(game, pos);
     if (mark) {
@@ -2136,7 +2133,7 @@ export class HUD {
       const off = g.offset || 0;
       const conflict = hit.has(g.id);
       const dg = diags.get(g.id);
-      const short = { ok: dg.label, broken: 'BROKEN', off: 'PAUSED', jammed: 'BAG JAMMED', idle: 'NO CONTACT' }[dg.status] || dg.label;
+      const short = { ok: dg.label, broken: 'BROKEN', off: 'PAUSED', jammed: 'BAG JAMMED', bails: 'BAILS', idle: 'NO CONTACT' }[dg.status] || dg.label;
       const ci = clones.get(g.id);
       const cloneBtn = ci.max === 0
         ? `<button type="button" data-act="clone" class="clone locked" title="Unlock Shift Cloning in the Skate Shop (G)">🔒 CLONE</button>`

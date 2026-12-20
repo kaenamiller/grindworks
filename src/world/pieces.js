@@ -4,10 +4,38 @@ import { material } from '../render/textures.js';
 import { SKATE_PIECES, railMaterial } from './pieces/skate.js';
 import { PROP_PIECES } from './pieces/props.js';
 import { FACTORY_PIECES } from './pieces/factory.js';
+import { DRYDOCK_PROPS } from './pieces/drydock-props.js';
+import { DRYDOCK_HULL } from './pieces/drydock-heroes/hull.js';
+import { GANTRY_CRANE } from './pieces/drydock-heroes/crane.js';
+import { CAISSON_GATE } from './pieces/drydock-heroes/caisson.js';
+import { CONDUIT_GANTRY } from './pieces/drydock-heroes/conduit.js';
+import { HOLO_BILLBOARD } from './pieces/drydock-heroes/billboard.js';
+import { FREIGHT_CAR } from './pieces/drydock-heroes/freightCar.js';
+import { RIGGERS_HARP } from './pieces/council/harp.js';
+import { TAILSHAFT_HELIX } from './pieces/council/helix.js';
+import { IMPELLER_HUB } from './pieces/council/impeller.js';
+import { HULL_STITCHER } from './pieces/council/stitcher.js';
+import { SLIPWAY_WAYS } from './pieces/council/slipway.js';
 import { grindMesh } from './pieces/geometry.js';
 import { mergeStaticMeshes } from './batching.js';
 
-export const PIECES = { ...SKATE_PIECES, ...PROP_PIECES, ...FACTORY_PIECES };
+export const PIECES = {
+  ...SKATE_PIECES,
+  ...PROP_PIECES,
+  ...FACTORY_PIECES,
+  ...DRYDOCK_PROPS,
+  ...DRYDOCK_HULL,
+  ...GANTRY_CRANE,
+  ...CAISSON_GATE,
+  ...CONDUIT_GANTRY,
+  ...HOLO_BILLBOARD,
+  ...FREIGHT_CAR,
+  ...RIGGERS_HARP,
+  ...TAILSHAFT_HELIX,
+  ...IMPELLER_HUB,
+  ...HULL_STITCHER,
+  ...SLIPWAY_WAYS,
+};
 
 export function buildPieceMesh(type) {
   const def = PIECES[type];
@@ -27,6 +55,9 @@ export function buildPieceMesh(type) {
   return g;
 }
 
-// 'ledge' (Dispatch Terminal) is world-owned now: three fixed terminals stand on the map (MAP.statics), so it is
+// 'ledge' (Dispatch Terminal) is world-owned now: two fixed terminals stand on the map (MAP.statics), so it is
 // not in the build crate. `def.fixed` keeps it out of every palette / unlock list.
-export const PIECE_ORDER = ['rail', 'kicker', 'quarter', 'smelter', 'press', 'mill', 'railCurve', 'railDown', 'bank', 'funbox', 'wallride', 'foundry', 'drawer', 'lathe', 'winder', 'assembler', 'spine', 'hubba', 'kinkRail', 'rainbowRail', 'railBooster', 'manualPad', 'stash'];
+export const PIECE_ORDER = ['rail', 'kicker', 'quarter', 'smelter', 'press', 'mill', 'railCurve', 'railDown', 'bank', 'funbox', 'wallride', 'foundry', 'drawer', 'lathe', 'winder', 'assembler', 'spine', 'hubba', 'kinkRail', 'rainbowRail', 'railBooster', 'manualPad',
+  // Drydock kit + Tier 1 Council pieces (open from the start: see progression.js DRYDOCK_PIECES)
+  'magLift', 'quarterCornerIn', 'quarterCornerOut', 'catwalkRail', 'pyramidHip', 'rollIn', 'curvedWall', 'euroGap',
+  'riggersHarp', 'tailshaftHelix', 'impellerHub', 'hullStitcher', 'slipwayWays', 'stash'];

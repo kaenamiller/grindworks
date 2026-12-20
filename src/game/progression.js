@@ -6,7 +6,12 @@ import { SCRAP_SITES } from '../world/map.js';
 export const CARTOGRAPHER_CRED = 400;
 
 // No 'ledge': the Dispatch Terminals are fixed world statics (MAP.statics), not buildable pieces.
-export const STARTING_PIECES = ['rail', 'kicker', 'quarter', 'smelter'];
+/** Drydock skate kit: unlocked from the first minute on new games, and granted to existing saves in load(). */
+export const DRYDOCK_PIECES = [
+  'magLift', 'quarterCornerIn', 'quarterCornerOut', 'catwalkRail', 'pyramidHip', 'rollIn', 'curvedWall', 'euroGap',
+  'riggersHarp', 'tailshaftHelix', 'impellerHub', 'hullStitcher', 'slipwayWays',
+];
+export const STARTING_PIECES = ['rail', 'kicker', 'quarter', 'smelter', ...DRYDOCK_PIECES];
 
 /** Display fallback until the world agent registers `stash` on PIECES. */
 export const STASH_META = {

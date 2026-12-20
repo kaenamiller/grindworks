@@ -1,7 +1,7 @@
 // An Actor is anything that skates through the factory and interacts with it: the player, or a Ghost.
 // Both share the exact same interaction rules, which is what makes "your run becomes the machine" work.
 import { BAG_CAP, CELL, ITEMS, ECONOMY } from '../config.js';
-import { machineTouch, touchTrick, ENERGY_CAP, stokeFactor, isFinishedGood, shipItems, takeMasterwork } from './machines.js';
+import { machineTouch, touchTrick, ENERGY_CAP, stokeFactor, isFinishedGood, shipItems, takeMasterwork, masterworkCount } from './machines.js';
 import { scrapSiteKey } from '../world/map.js';
 
 /** Trick-gated resource tuning (MAP.resources). */
@@ -126,6 +126,32 @@ export class Actor {
     return pops;
   }
 
+  /**
+   * Bail penalty: the whole bag (Masterwork ✦ marks included) hits the floor and is gone.
+   * Returns what was spilled ({ items, masterwork }) so a VHS rewind can hand it back, or null if the bag was empty.
+   */
+  spillBag() {
+    if (!this.bag.length) return null;
+    const items = this.bag.slice(), masterwork = {};
+    for (const it of new Set(items)) { const k = takeMasterwork(this, this.bag, it, Infinity); if (k) masterwork[it] = k; }
+    this.bag.length = 0;
+    this.onBagChanged?.();
+    return { items, masterwork };
+  }
+
+  /** Undo a spillBag() (rewind): items go back in up to the bag cap, Masterwork marks with them. */
+  restoreBag(spill) {
+    if (!spill?.items?.length) return 0;
+    const cap = this.bagCap ?? BAG_CAP;
+    let n = 0;
+    for (const it of spill.items) { if (this.bag.length >= cap) break; this.bag.push(it); n++; }
+    if (!this.masterwork) this.masterwork = {};
+    for (const [it, k] of Object.entries(spill.masterwork || {})) this.masterwork[it] = (this.masterwork[it] || 0) + k;
+    for (const it of Object.keys(spill.masterwork || {})) masterworkCount(this, this.bag, it); // clamp to what fit
+    this.onBagChanged?.();
+    return n;
+  }
+
   /** Rust deck: 35% chance to dig up one extra item on mine/scavenge. */
   _rustBonus() { return this.deckPerk === 'rust' && Math.random() < 0.35; }
 
@@ -235,10 +261,37 @@ export class Actor {
       nowInside.add(p.id);
       const entered = !this.inside.has(p.id);
       if (entered || !this._enterAt.has(p.id)) this._enterAt.set(p.id, now);
-      const pops = machineTouch(p.machine, this, stats, trick, { pieceId: p.id, entered, insideFor: now - this._enterAt.get(p.id) });
+      // Crafting halls with a side Output Bay: the hall itself is intake-only (deposit + trick energy, no pickup).
+      const mode = p.def?.outputZone ? 'in' : null;
+      const pops = machineTouch(p.machine, this, stats, trick, { pieceId: p.id, entered, insideFor: now - this._enterAt.get(p.id), mode });
+      this._machinePops(p, pops, x, y, z, stats, fx);
+    }
+    // Side Output Bays: free pass-through pickup of finished goods (no trick needed) — couriers sweep these.
+    for (const p of world.outputBaysAt?.(x, y, z) ?? []) {
+      const key = `${p.id}:out`;
+      nowInside.add(key);
+      const entered = !this.inside.has(key);
+      if (entered || !this._enterAt.has(key)) this._enterAt.set(key, now);
+      const pops = machineTouch(p.machine, this, stats, trick, { pieceId: key, entered, insideFor: now - this._enterAt.get(key), mode: 'out' });
+      if (pops.length && !this.isGhost) stats?.onEvent?.('pickup', p.type || p.machine?.kind, this);
+      this._machinePops(p, pops, x, y, z, stats, fx);
+    }
+    for (const id of this._enterAt.keys()) if (!nowInside.has(id)) this._enterAt.delete(id);
+    this.inside = nowInside;
+    this._resourceInteract(world, x, y, z, trick, stats, fx);
+    if (nowInside.size && this.mult >= 6 && !this._gateCombo) {
+      this._gateCombo = true;
+      stats.gateCombo?.(this.mult);
+    }
+    if (this.mult < 6) this._gateCombo = false;
+  }
+
+  /** Popups, deposit events, bowl bursts and the machine flash for one machine / bay touch. */
+  _machinePops(p, pops, x, y, z, stats, fx) {
+    {
       if (pops.length) {
         const kind = p.type || p.def?.machine || p.machine?.kind;
-        const fed = pops.some((pp) => !pp.hint && (pp.flavor || (typeof pp.text === 'string' && pp.text.includes(' IN'))));
+        const fed = pops.some((pp) => !pp.hint && !pp.pickup && (pp.flavor || (typeof pp.text === 'string' && / IN$/.test(pp.text))));
         if (fed) {
           this.lastFed = kind;
           stats.lastDepositor = this;
@@ -258,14 +311,6 @@ export class Actor {
         if (pops.some((pp) => !pp.hint)) fx?.machineFlash(p);
       }
     }
-    for (const id of this._enterAt.keys()) if (!nowInside.has(id)) this._enterAt.delete(id);
-    this.inside = nowInside;
-    this._resourceInteract(world, x, y, z, trick, stats, fx);
-    if (nowInside.size && this.mult >= 6 && !this._gateCombo) {
-      this._gateCombo = true;
-      stats.gateCombo?.(this.mult);
-    }
-    if (this.mult < 6) this._gateCombo = false;
   }
 
   // ---------------- trick-gated resource nodes ----------------

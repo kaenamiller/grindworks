@@ -1,7 +1,7 @@
 // Unified keyboard + gamepad input. Actions expose held / pressed (edge) state per frame.
 // Gamepad uses the W3C "standard" mapping (Xbox / PlayStation layouts).
 
-import { MANUAL_TAP, GRIND_SWITCH } from './config.js';
+import { MANUAL_TAP, GRIND_SWITCH, BONELESS } from './config.js';
 
 const KEYMAP = {
   up: ['KeyW', 'ArrowUp'],
@@ -40,23 +40,23 @@ const PAD = {
   grind: [3],      // Y / Triangle
   revert: [6, 7],  // LT / RT
   mode: [8],       // Back / Select / Share
-  record: [9],     // Start / Options
   rotate: [3],
   rotCamL: [4],    // LB
   rotCamR: [5],
   del: [1],
-  menu: [16],
+  menu: [9, 16],   // Start / Options (plus Guide fallback)
   goals: [11], // right-stick click — collapse contracts
   rewind: [4],     // LB while recording
   rush: [10],      // left-stick click in skate mode
 };
 // Chords: all listed buttons must be down. THPS4/THUG layout recap:
 //   A Ollie, X Flip, B Grab, Y Grind, LT/RT switch stance (Revert on a vert landing),
-//   stick Up-Down Manual / Down-Up Nose Manual, LB/RB camera + spin, Start record,
-//   LB + RB together = dismount (Walk / Caveman) -- no single button free without colliding.
+//   stick Up-Down Manual / Down-Up Nose Manual, LB/RB camera + spin, Start pause menu,
+//   LS + RS together = Record Ghost, LB + RB together = dismount (Walk / Caveman).
 // Recording (handled in main): tap LB = 1.5s rewind, hold LB ~1s = cancel take.
 const PAD_CHORDS = {
   dismount: [[4, 5]],
+  record: [[10, 11]],
 };
 export const BINDINGS = { KEYMAP, PAD, PAD_CHORDS };
 
@@ -77,6 +77,9 @@ export class Input {
     this._lastTap = { dir: 0, t: -Infinity };
     this._manualEvent = null;    // { kind: 'manual'|'nose', t }
     this._manualFrame = null;
+    this._upPressT = -Infinity;  // last Up press (Boneless double-tap)
+    this._upDouble = -Infinity;  // time of the last Up-Up double-tap
+    this._bonelessUntil = -Infinity; // armed (Ollie held) until this time
     this._lastMouse = null;
     this._lastPress = {};        // action -> time of its last press (double-tap tracking)
     this._doubleFrame = new Set();
@@ -161,7 +164,9 @@ export class Input {
     this._vFramePress = new Set(this._vPressQ);
     this._vPressQ = [];
     if (this._vStick.active || this._vHeld.size || this._vFramePress.size) this.lastDevice = 'touch';
+    const prevY = this._yState;
     this._detectManualTap();
+    this._detectUpDoubleTap(prevY);
     this._detectDoubleTaps();
     // release only once the key is up AND its press has been swallowed (a tap can go down+up inside one frame)
     for (const a of [...this._suppress]) {
@@ -189,6 +194,39 @@ export class Input {
       } else this._lastTap = { dir: st, t: now };
     }
     this._yState = st;
+  }
+
+  /**
+   * Boneless: Up, release, Up again within BONELESS.tapWindow (press-to-press, so holding W to push and
+   * re-pressing never counts). Arms only with Ollie held (or pressed a beat later) and stays armed for
+   * BONELESS.armWindow. Up-Up is not a manual gesture; the following Down won't read as Up-Down either.
+   */
+  _detectUpDoubleTap(prevY) {
+    if (!this.enabled) { this._upPressT = this._upDouble = this._bonelessUntil = -Infinity; return; }
+    const now = this.now;
+    if (this._yState === 1 && prevY !== 1) {
+      if (now - this._upPressT <= BONELESS.tapWindow) {
+        this._upDouble = now;
+        this._upPressT = -Infinity;
+        if (this._lastTap.dir === 1) this._lastTap = { dir: 0, t: -Infinity };
+      } else this._upPressT = now;
+    }
+    // Ollie held at the double-tap, or pressed just after it
+    if (this.held('ollie') && now - this._upDouble <= BONELESS.ollieGrace) {
+      this._bonelessUntil = this._upDouble + BONELESS.armWindow;
+      this._upDouble = -Infinity;
+    }
+    if (!this.held('ollie') && now > this._bonelessUntil) this._bonelessUntil = -Infinity;
+  }
+
+  /** True while a Boneless double-tap is armed (Ollie held, inside the arm window). */
+  bonelessReady() { return this.now <= this._bonelessUntil; }
+
+  /** Read and clear the armed Boneless. Call on the Ollie release. */
+  consumeBoneless() {
+    const ok = this.bonelessReady();
+    this._bonelessUntil = -Infinity;
+    return ok;
   }
 
   /** Double-tap tracking for the trick buttons (Flip / Grab / Grind). */

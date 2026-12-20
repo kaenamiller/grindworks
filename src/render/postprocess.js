@@ -318,10 +318,11 @@ export class PostComposer {
     // new transparent FX material enters the scene. The final ink pass already supplies AA.
     const samples = 0;
 
-    const depthTexture = new THREE.DepthTexture(W, H, THREE.UnsignedIntType);
+    const depthTexture = new THREE.DepthTexture(W, H, THREE.UnsignedInt248Type);
+    depthTexture.format = THREE.DepthStencilFormat;
     depthTexture.minFilter = THREE.NearestFilter;
     depthTexture.magFilter = THREE.NearestFilter;
-    this.sceneRT = makeTarget(W, H, { depthBuffer: true, stencilBuffer: false, depthTexture, samples });
+    this.sceneRT = makeTarget(W, H, { depthBuffer: true, stencilBuffer: true, depthTexture, samples });
     this.sceneRT.texture.name = 'GW.scene';
     // 8-bit ink mask (r = ink alpha, g = smoothing amount), bilinear for sub-pixel FXAA taps.
     this.inkRT = new THREE.WebGLRenderTarget(W, H, {
@@ -362,7 +363,7 @@ export class PostComposer {
         tColor: { value: this.sceneRT.texture },
         tDepth: { value: depthTexture },
         uTexel: { value: new THREE.Vector2(1 / W, 1 / H) },
-        uNear: { value: 0.1 },
+        uNear: { value: 0.25 },
         uFar: { value: 2000 },
         uProj: { value: new THREE.Vector4(1, 1, 0, 0) },
         uInk: { value: new THREE.Color(0x1b2038) },
@@ -574,7 +575,7 @@ export class PostComposer {
         const p = cam.projectionMatrix.elements;
         iu.uProj.value.set(p[0], p[5], p[8], p[9]);
         iu.uUpView.value.set(0, 1, 0).transformDirection(cam.matrixWorldInverse);
-        iu.uNear.value = cam.near ?? 0.1;
+        iu.uNear.value = cam.near ?? 0.25;
         iu.uFar.value = cam.far ?? 2000;
         iu.uInkStrength.value = this.outline.strength;
         this._blit(this.inkMat, this.inkRT);

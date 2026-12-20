@@ -70,16 +70,47 @@ export class FX {
     this.pops = [];
     this.ghostPopsEnabled = true;
     this.density = 1; // spark density (graphics Effects setting)
-    // spark particles
+    // Spark particles: CPU-simulated, drawn as one instanced draw of small camera-facing quads.
+    // (They were GL_POINTS: 0.22 m world-sized HDR x2 squares with no size cap, so a spark near the lens was a
+    // 100+ px square that GL clipped whole by its centre at the screen edge, and that blinked out at the end of
+    // its life; bloom turned each one into a round halo popping in and out — very visible while grinding the
+    // ore pit rim with the pit off to the side of the frame. Quads clip per pixel, are capped in screen size
+    // and fade out over their last moments.)
     this.sparkN = 400;
-    const geo = new THREE.BufferGeometry();
     this.sp = new Float32Array(this.sparkN * 3);
     this.sv = new Float32Array(this.sparkN * 3);
     this.sl = new Float32Array(this.sparkN);
+    this.sl0 = new Float32Array(this.sparkN).fill(1);
+    this.sf = new Float32Array(this.sparkN);
     this.sc = new Float32Array(this.sparkN * 3);
-    geo.setAttribute('position', new THREE.BufferAttribute(this.sp, 3));
-    geo.setAttribute('color', new THREE.BufferAttribute(this.sc, 3));
-    this.points = new THREE.Points(geo, new THREE.PointsMaterial({ size: 0.22, vertexColors: true, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false }));
+    const geo = new THREE.InstancedBufferGeometry();
+    geo.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+    geo.setIndex([0, 1, 2, 0, 2, 3]);
+    const inst = (arr, n) => new THREE.InstancedBufferAttribute(arr, n).setUsage(THREE.DynamicDrawUsage);
+    geo.setAttribute('aPos', inst(this.sp, 3));
+    geo.setAttribute('aCol', inst(this.sc, 3));
+    geo.setAttribute('aFade', inst(this.sf, 1));
+    geo.instanceCount = this.sparkN;
+    this.points = new THREE.Mesh(geo, new THREE.ShaderMaterial({
+      transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, side: THREE.DoubleSide,
+      vertexShader: `attribute vec3 aPos; attribute vec3 aCol; attribute float aFade; varying vec3 vCol; varying float vA; varying vec2 vQ;
+        void main() {
+          vA = aFade; vCol = aCol; vQ = position.xy;
+          vec4 mv = modelViewMatrix * vec4(aPos, 1.0);
+          float dist = max(0.05, -mv.z), pxPerM = projectionMatrix[1][1] * 540.0 / dist;
+          float hs = 0.06;
+          hs = min(hs, 9.0 / pxPerM);                                       // never wider than ~18 px
+          if (hs * pxPerM < 0.75) { float k = hs * pxPerM / 0.75; vA *= k * k; hs = 0.75 / pxPerM; }
+          vA *= smoothstep(0.6, 1.6, dist);                                 // no lens-filling sparks
+          mv.xy += position.xy * hs;
+          gl_Position = projectionMatrix * mv;
+        }`,
+      fragmentShader: `varying vec3 vCol; varying float vA; varying vec2 vQ;
+        void main() { float d = dot(vQ, vQ); if (d > 1.0 || vA <= 0.0) discard;
+          float k = (1.0 - d) * (1.0 - d);
+          gl_FragColor = vec4(vCol * k, vA * k); }`,
+    }));
+    this.points.name = 'grindSparks';
     this.points.frustumCulled = false;
     scene.add(this.points);
     this.sparkIdx = 0;
@@ -106,14 +137,21 @@ export class FX {
       const i = this.sparkIdx++ % this.sparkN;
       this.sp.set([x, y, z], i * 3);
       this.sv.set([(Math.random() - 0.5) * speed, Math.random() * speed * 0.9, (Math.random() - 0.5) * speed], i * 3);
-      this.sc.set([c.r * 2, c.g * 2, c.b * 2], i * 3);
-      this.sl[i] = 0.35 + Math.random() * 0.35;
+      this.sc.set([c.r * 1.6, c.g * 1.6, c.b * 1.6], i * 3);
+      this.sl[i] = this.sl0[i] = 0.35 + Math.random() * 0.35;
+      this.sf[i] = 1;
     }
   }
 
   machineFlash(p) { if (p.machine) p.machine.pulse = 1; }
 
-  craftBurst(p) {
+  /** Finished item: burst over the hall's side Output Bay (`pos`) when it has one, else over the hall. */
+  craftBurst(p, pos = null) {
+    if (pos) {
+      this.sparks(pos.x, pos.y + 0.9, pos.z, 0x5cffd0, 14, 5);
+      this.sparks(pos.x, pos.y + 0.9, pos.z, 0xffd624, 8, 4);
+      return;
+    }
     this.sparks(p.cx, 2.2, p.cz, 0xffd624, 12, 6);
     this.sparks(p.cx, 2.2, p.cz, 0x18d8ff, 6, 5);
   }
@@ -133,9 +171,11 @@ export class FX {
       const o = i * 3;
       this.sv[o + 1] -= 14 * dt;
       this.sp[o] += this.sv[o] * dt; this.sp[o + 1] += this.sv[o + 1] * dt; this.sp[o + 2] += this.sv[o + 2] * dt;
-      if (this.sl[i] <= 0) this.sp[o + 1] = -999;
+      // fade over the last 40% of the life instead of blinking out
+      this.sf[i] = Math.max(0, Math.min(1, this.sl[i] / (this.sl0[i] * 0.4)));
+      if (this.sl[i] <= 0) { this.sp[o + 1] = -999; this.sf[i] = 0; }
     }
-    this.points.geometry.attributes.position.needsUpdate = true;
-    this.points.geometry.attributes.color.needsUpdate = true;
+    const a = this.points.geometry.attributes;
+    a.aPos.needsUpdate = true; a.aCol.needsUpdate = true; a.aFade.needsUpdate = true;
   }
 }

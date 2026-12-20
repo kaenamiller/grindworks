@@ -580,4 +580,4 @@ function assemblerDesign(c) {
 // Registered in FACTORY_PIECES (factory.js).
 export const assemblerHall = machine('Truck Assembly Plant', 'assembler', AS_FW, AS_FD, '#3a6ad8', [], assemblyGrind,
   { u0: -.25, u1: FP_W + .25, v0: -.25, v1: FP_D + .25, y0: -.5, y1: 12.0 }, assemblerDecor,
-  { vert: true, ramp: true, height: assemblyH, blurb: '16×14 m Robot Assembly Arena: open-roof bowl + 7.5 m Drop-In Tower spline. Chain a ×3 COMBO (2+ trick kinds) or charge the bowl to deposit MOTOR + BEARING → TRUCK.', labelY: 17.0, labelW: 6.0 });
+  { vert: true, ramp: true, height: assemblyH, intakeU: AS_MOUTH.u, blurb: '16×14 m Robot Assembly Arena: open-roof bowl + 7.5 m Drop-In Tower spline. Chain a ×3 COMBO (2+ trick kinds) or charge the bowl to deposit MOTOR + BEARING → TRUCK.', labelY: 17.0, labelW: 6.0 });

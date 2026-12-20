@@ -151,9 +151,12 @@ const SIGN_W = 8.6, SIGN_H = 2.55, SIGN_POST = 0.42;
  * sign width (thick enough that a fast skater can't tunnel it). `overhead`: only the two posts are full-height and
  * the board is a raised slab (rails / track run underneath it).
  */
-function signSolids(fw, fd, x, y, z, overhead = false) {
+function signSolids(fw, fd, x, y, z, overhead = false, alongV = false) {
   const u = x + fw * CELL / 2, v = z + fd * CELL / 2, top = y + SIGN_H / 2, t = 0.32;
-  const wall = { u0: u - SIGN_W / 2, u1: u + SIGN_W / 2, v0: v - t, v1: v + t, top };
+  // alongV: the board is turned ±90° (ry = ±π/2) and runs along the footprint's v axis
+  const wall = alongV
+    ? { u0: u - t, u1: u + t, v0: v - SIGN_W / 2, v1: v + SIGN_W / 2, top }
+    : { u0: u - SIGN_W / 2, u1: u + SIGN_W / 2, v0: v - t, v1: v + t, top };
   if (!overhead) return [wall];
   const px = SIGN_W * SIGN_POST, pt = 0.24;
   return [
@@ -166,22 +169,27 @@ function signSolids(fw, fd, x, y, z, overhead = false) {
 const STARTER_SIGN = [0, 2.15, 3 * CELL / 2 + 0.6];
 const LADLE_SIGN = [0, 3.6, LADLE_D / 2 + 2.6];
 const POND_SIGN = [0, 2.4, -POND_D / 2 - 1.6];
-const CRUSH_SIGN = [-CRUSH_W / 2 + 3.2, 2.8, -CRUSH_D / 2 - 0.4];
+// Crusher Row: turned to run parallel to the car stack, out on the clear west flank behind the cars (u = -1.4),
+// so neither the stair-step manual line nor the boom rail runs into it. Two-sided (readable from the lane and
+// from the approach). [x, y, z, ry]
+const CRUSH_SIGN = [-CRUSH_W / 2 - 1.4, 2.8, (CARS[0].v0 + CARS.at(-1).v1) / 2 - CRUSH_D / 2, Math.PI / 2];
 const SPUR_SIGN = [-1.4, 4.2, 1.2];
 
 function signBoard(g, index, x, y, z, ry = 0, both = false) {
   const h = SIGN_H, w = SIGN_W;
-  add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.navy, x - w * SIGN_POST, (y + h / 2) / 2, z, 0, ry, 0);
-  add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.navy, x + w * SIGN_POST, (y + h / 2) / 2, z, 0, ry, 0);
+  // board-local +x (along the sign) and +z (front face normal), turned by ry
+  const ax = Math.cos(ry), az = -Math.sin(ry), nx = Math.sin(ry), nz = Math.cos(ry), po = w * SIGN_POST;
+  add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.navy, x - ax * po, (y + h / 2) / 2, z - az * po, 0, ry, 0);
+  add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.navy, x + ax * po, (y + h / 2) / 2, z + az * po, 0, ry, 0);
   add(g, new THREE.BoxGeometry(w, h, 0.16), M.ink, x, y, z, 0, ry, 0);
   const geo = new THREE.PlaneGeometry(w - 0.28, h - 0.32);
   const uv = geo.attributes.uv;
   const n = SIGN_LABELS.length;
   for (let i = 0; i < uv.count; i++) uv.setY(i, 1 - (index + 1 - uv.getY(i)) / n);
-  const m = add(g, geo, signMaterial(), x, y, z + 0.1, 0, ry, 0);
+  const m = add(g, geo, signMaterial(), x + nx * 0.1, y, z + nz * 0.1, 0, ry, 0);
   m.castShadow = false; m.userData.noOutline = true;
   if (both) {
-    const back = add(g, geo.clone(), signMaterial(), x, y, z - .1, 0, ry + Math.PI, 0);
+    const back = add(g, geo.clone(), signMaterial(), x - nx * 0.1, y, z - nz * 0.1, 0, ry + Math.PI, 0);
     back.castShadow = false; back.userData.noOutline = true;
   }
 }
@@ -392,9 +400,42 @@ export function pondWall(v) { return 1.15 + 1.65 * Math.max(0, Math.min(1, v / P
 
 export function pondH(u, v) {
   const e = kidneyE(u, v), inner = 0.52;
-  if (e > 1 || e <= inner) return 0;
+  if (e > 1) return pondDeckH(u, v);
+  if (e <= inner) return 0;
   const t = (e - inner) / (1 - inner), wall = pondWall(v);
   return wall * (1 - Math.sqrt(Math.max(0, 1 - t * t)));
+}
+
+// Outer pool deck: a flat paver ring at coping height running POND_DECK out (radially from the bowl centre) past
+// the rim, then a sheer skirt to the plaza — clipped to the piece footprint. pondBowlMesh draws exactly this ring
+// from the same table, and pondH returns its height, so the skater rides / bumps into the padding instead of
+// skating through it (it used to be collision-free outside the kidney).
+const POND_DECK = 1.15, POND_EDGE = 0.04, POND_RAYS = 360;
+let _pondRays = null;
+function pondRayTable() {
+  if (_pondRays) return _pondRays;
+  const cx = POND_W / 2, cz = POND_D / 2;
+  _pondRays = Array.from({ length: POND_RAYS + 1 }, (_, k) => {
+    const a = k / POND_RAYS * Math.PI * 2, dx = Math.cos(a), dz = Math.sin(a);
+    const [u, v] = rayKidney(a, 1), r = Math.hypot(u - cx, v - cz);
+    // distance along the ray to the footprint edge (minus a hair so the skirt stays inside the piece)
+    const tx = dx > 1e-6 ? (POND_W - POND_EDGE - cx) / dx : dx < -1e-6 ? (POND_EDGE - cx) / dx : Infinity;
+    const tz = dz > 1e-6 ? (POND_D - POND_EDGE - cz) / dz : dz < -1e-6 ? (POND_EDGE - cz) / dz : Infinity;
+    const deck = Math.max(0, Math.min(POND_DECK, Math.min(tx, tz) - r));
+    return { r, deck, h: pondWall(v) };
+  });
+  return _pondRays;
+}
+/** Deck ray sample for angle a (radians), linearly interpolated: { r, deck, h }. */
+function pondRayAt(a) {
+  const T = pondRayTable(), f = ((a / (Math.PI * 2)) % 1 + 1) % 1 * POND_RAYS, k = Math.floor(f), t = f - k;
+  const A = T[k], B = T[Math.min(POND_RAYS, k + 1)];
+  return { r: A.r + (B.r - A.r) * t, deck: A.deck + (B.deck - A.deck) * t, h: A.h + (B.h - A.h) * t };
+}
+function pondDeckH(u, v) {
+  const cx = POND_W / 2, cz = POND_D / 2, dx = u - cx, dz = v - cz;
+  const ray = pondRayAt(Math.atan2(dz, dx)), r = Math.hypot(dx, dz);
+  return r <= ray.r + ray.deck + 1e-3 ? ray.h : 0;
 }
 
 /** Smallest r along a ray from the piece center where kidneyE >= eTarget (first exit). */
@@ -515,14 +556,15 @@ function pondBowlMesh(mats, nAng = 72, nRad = 10) {
     idx.push(a, b, c, b, d, c);
   }
   const wallCount = idx.length - floorCount;
-  // outer deck + skirt
-  const DECK = 1.15, deck0 = pos.length / 3;
+  // outer deck + skirt: same ray table as pondH (deck width clipped to the footprint), so visual == collision
+  const deck0 = pos.length / 3;
   for (let j = 0; j <= nAng; j++) {
     const [u, v] = rim[j], wall = pondWall(v);
     const ox = u - cx, oz = v - cz, ol = Math.hypot(ox, oz) || 1;
+    const DECK = pondRayAt(j / nAng * Math.PI * 2).deck;
     const dx = ox / ol * DECK, dz = oz / ol * DECK, su = j / nAng * ND;
-    pos.push(u - hw, wall, v - hd, u + dx - hw, wall, v + dz - hd, u + dx - hw, 0.05, v + dz - hd);
-    uv.push(su, 0, su, DECK / PAVER_TEX_M, su, (DECK + wall - 0.05) / PAVER_TEX_M);
+    pos.push(u - hw, wall, v - hd, u + dx - hw, wall, v + dz - hd, u + dx - hw, 0.0, v + dz - hd);
+    uv.push(su, 0, su, DECK / PAVER_TEX_M, su, (DECK + wall) / PAVER_TEX_M);
   }
   for (let j = 0; j < nAng; j++) {
     const a = deck0 + j * 3, b = a + 3;
@@ -808,23 +850,22 @@ export const LANDMARK_PIECES = {
   },
   coolingPond: {
     name: 'Cooling Pond', fw: 10, fd: 8, category: 'skate', static: true, vert: true,
-    blurb: 'Drained kidney bowl. Shallow to deep, coping all around, a pipe over the deep end.',
+    blurb: 'Drained kidney bowl. Shallow to deep, coping all around, a raised paver deck to carve off.',
     height: (u, v) => pondH(u, v),
     solids: signSolids(10, 8, ...POND_SIGN),
     grind: [
       path(pondRim(), 'coping'),
-      path([[POND_W * 0.22, POND_D * 0.72, 2.15], [POND_W * 0.5, POND_D * 0.72, 3.45], [POND_W * 0.78, POND_D * 0.72, 2.15]], 'pipe'),
+      // (the unsupported coral pipe that floated over the deep end is gone)
     ],
     build() {
       const g = new THREE.Group(), def = LANDMARK_PIECES.coolingPond;
       const { meshes, center } = pondBowlMesh(pondMaterials());
       for (const m of meshes) g.add(m);
-      // Painted target on the flat floor (bowl floor sits at y = 0.04).
-      const ring = add(g, new THREE.RingGeometry(1.25, 1.6, 48), decalMat(P.yellow), center[0], 0.042, center[1], -Math.PI / 2);
-      const dot = add(g, new THREE.CircleGeometry(0.55, 32), decalMat(P.coral), center[0], 0.042, center[1], -Math.PI / 2);
+      // Painted target on the flat floor (bowl floor sits at y = 0.04; the decal floats 1.6 cm + polygonOffset).
+      const ring = add(g, new THREE.RingGeometry(1.25, 1.6, 48), decalMat(P.yellow), center[0], 0.056, center[1], -Math.PI / 2);
+      const dot = add(g, new THREE.CircleGeometry(0.55, 32), decalMat(P.coral), center[0], 0.056, center[1], -Math.PI / 2);
       for (const m of [ring, dot]) { m.castShadow = false; m.userData.noOutline = true; }
       grindTubes(g, { ...def, grind: [def.grind[0]] }, M.yellow, 0.08);
-      grindTubes(g, { ...def, grind: [def.grind[1]] }, M.coral, 0.09);
       signBoard(g, 2, ...POND_SIGN);
       add(g, new THREE.BoxGeometry(1.1, 0.18, 0.4), M.white, POND_W / 2 - 1.2, 0.1, -POND_D / 2 + 0.6);
       add(g, new THREE.BoxGeometry(1.12, 0.05, 0.42), M.cobalt, POND_W / 2 - 1.2, 0.03, -POND_D / 2 + 0.6);
@@ -857,7 +898,7 @@ export const LANDMARK_PIECES = {
     name: 'Crusher Row', fw: 8, fd: 10, category: 'skate', static: true, yields: 'scrap',
     blurb: 'Cubed cars for manuals, a fallen crane boom for a long slope grind.',
     height: (u, v) => crushH(u, v),
-    solids: signSolids(8, 10, ...CRUSH_SIGN),
+    solids: signSolids(8, 10, CRUSH_SIGN[0], CRUSH_SIGN[1], CRUSH_SIGN[2], false, true),
     grind: [path([[BOOM.u0, BOOM.v0, BOOM.y0], [BOOM.u1, BOOM.v1, BOOM.y1]], 'rail')],
     build() {
       const g = new THREE.Group(), def = LANDMARK_PIECES.crusherRow, K = new Kit();
@@ -869,7 +910,7 @@ export const LANDMARK_PIECES = {
         layers.forEach((lh, k) => { add(g, new THREE.BoxGeometry(w, lh, d), podMaterial(cols[k]), x, y + lh / 2, z); y += lh; });
         // White roof cap: its top is exactly crushH() so manuals stay flush.
         add(g, new THREE.BoxGeometry(w, cap, d), M.white, x, c.h - cap / 2, z);
-        add(g, new THREE.BoxGeometry(w * 0.7, 0.012, 0.1), M.yellow, x, c.h + 0.006, z);
+        add(g, new THREE.BoxGeometry(w * 0.7, 0.02, 0.1), M.yellow, x, c.h + 0.01, z);   // 2 cm proud of the cap (no z-fight)
         // Crushed-pod detail on the vertical faces only (tops stay flush manual pads).
         const t = Math.min(0.18, c.h * 0.3);
         K.add(new THREE.BoxGeometry(w * 0.9, t, 0.14), { color: P.ink, at: [x, t / 2 + 0.03, z - d / 2 - 0.05] });
@@ -900,7 +941,7 @@ export const LANDMARK_PIECES = {
       K.add(new THREE.BoxGeometry(1.56, .16, 1.76), { color: P.ink, at: [C.x, .08, C.z], rot: [0, yaw, 0] });
       K.add(new THREE.BoxGeometry(1.6, .14, 1.8), { color: P.yellow, at: [C.x, 1.84, C.z], rot: [0, yaw, 0] });
       kitDone(g, K);
-      signBoard(g, 3, ...CRUSH_SIGN);
+      signBoard(g, 3, ...CRUSH_SIGN, true);
       return g;
     },
   },

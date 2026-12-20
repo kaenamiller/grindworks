@@ -1,12 +1,13 @@
 // Multi-tier open-air waterfront terrain.
 //
-// Authored as analytic primitives (plateaus, eased ramps, banks, stair sets, a curved roller chute,
+// Authored as analytic primitives (plateaus, eased ramps, banks, stair sets, circular-arc vert quarters,
 // carved bowls, water and boundary berms), baked once into a 0.5 m Float32 heightfield plus kind /
 // colour byte grids. heightAt() is bilinear on smooth ground and falls back to the exact analytic
 // surface wherever a 0.5 m cell spans more than 0.6 m, so retaining walls stay perfectly vertical
 // (and therefore wallrideable / bounce-able by the existing skater wall probes).
 import * as THREE from 'three';
 import { HALF_W, HALF_H } from '../config.js';
+import { LEVEL } from './levelLayout.js';
 
 export const KIND = { FLAT: 0, SLOPE: 1, BANK: 2, ROLLER: 3, BOWL: 4, WATER: 5, BERM: 6, STAIRS: 7, PAD: 8 };
 const RAMP_KINDS = new Set([KIND.BANK, KIND.ROLLER, KIND.BOWL, KIND.BERM]);
@@ -50,6 +51,9 @@ export const COLORS = [
   '#f3ead8', // 24 stairs descending along x (treads alternate on x)
   '#cdd5e0', // 25 sculpted quarter-pipe / hip bank face (cool pale concrete)
   '#ebe3d1', // 26 skate terrace deck (never takes deck paint)
+  '#4b5263', // 27 track ballast bed (dark slate)
+  '#a9b2bf', // 28 flush steel track stripe
+  '#6a5f58', // 29 sleeper tie (weathered timber-brown)
 ];
 // retaining-wall colour for the higher side's surface (cool slate, charcoal for the big cliffs + sea walls)
 const WALL_OF = ['#4a5672', '#4a5672', '#4a5672', '#3b465e', '#4a5672', '#3b465e', '#4a5672', '#4a5672', '#4a5672',
@@ -65,6 +69,8 @@ const P = (id, x0, z0, x1, z1, y, col, kind = KIND.FLAT) => ({ id, x0, z0, x1, z
 // later entries win
 const PLATEAUS = [
   P('sea', -HALF_W, 118, HALF_W, HALF_H, SEABED, 14, KIND.WATER),
+  // South Slipway Wharf: the 16 m waterfront apron under the overlook promenade (frames the viaduct sea mast)
+  P('swWharf', -144, 110, -18, 126, 0, 17),
   P('plaza', -40, 0, 60, 118, 0, 0),
   P('overlook', -HALF_W, 40, -58, 110, 3, 1),
   P('scrapLow', -HALF_W, -36, -40, 40, 3, 2),
@@ -99,20 +105,31 @@ const RAMPS = [
   R('deckClimb', 2, -80, 16, -30, 'z', 10, 6),         // overpass deck → foundry, 8%
   R('bridgeDown', 76, 74, 112, 86, 'x', 0, -3),        // drawbridge → sunken bowl yard, 8.3%
   R('scrapBank', -128, -46, -108, -2, 'z', 6, 3),      // scrap low → scrap high, 6.8%
+  R('nwPlatRampE', -98, -108, -88, -102, 'z', 6.9, 6),  // NW Freight Station: Platform 2 → Track 2 concourse
+  // South Slipway Wharf → spawn overlook: 26 m at 11.5% rising east along the promenade wall to the keel deck
+  R('keelRampW', -142, 110, -116, 116, 'x', 0, 3),
+  // Foundry Drop: 16 x 60 m super roll-in, Upper Foundry (+10) → Sunken Bowl Yard (-3), 21.7% average, flush against
+  // the east berm. Painted like the spawn roll-in: dashed lane dividers, chevroned slate speed lane, slate runout apron.
+  { ...R('foundryDrop', 130, -108, 146, -48, 'z', 10, -3), paint: (x, z) => {
+    const lx = Math.floor(x);
+    if (z >= -53) return 18;
+    if ((lx === 134 || lx === 141) && (Math.floor(z / 3) & 1)) return 19;
+    if (lx >= 136 && lx < 140) return ((Math.floor(z) - (lx < 138 ? 137 - lx : lx - 138)) & 3) === 0 ? 19 : 18;
+    if (lx === 135 || lx === 140) return 19;
+    return 7;
+  } },
 ];
 
 // Quadratic banks against walls; `high` names the side that rises.
 const B = (id, x0, z0, x1, z1, high, rise) => ({ id, x0, z0, x1, z1, high, rise });
 const BANKS = [
-  B('harborBank', -38, 0, -14, 8, 'z0', 2.4),          // bank-to-wall under the overpass deck
-  B('deckBank', -38, -70, 0, -62, 'z0', 2),            // overpass bank under the foundry wall
-  B('yardBank', 62, -70, 104, -61, 'z0', 2.6),         // bowl yard bank under the foundry cliff
+  // (the old harbor / deck / yard / scrap wall banks are circular-arc vert quarters now: see HUB_QUARTERS)
   // harbor-edge quay banks: ride up onto the raised waterfront terraces (bank-to-ledge lines)
   B('quayBankW', -18, 108, 2, 112, 'z1', 0.8),
   B('quayBankE', 38, 108, 51, 112, 'z1', 0.8),
   B('canalBank', 51, 88, 55, 108, 'x1', 0.8),
-  // scrap low: quarter-pipe bank-to-wall against the scrap-high retaining wall
-  B('scrapQuarter', -88, -36, -60, -29, 'z0', 2.2),
+  // South Slipway Wharf → spawn overlook: 2.7 m bank lands 0.3 m under the promenade (< stepUp 0.35), so it rolls up
+  B('promenadeBank', -84, 110, -62, 114, 'z0', 2.7),
 ];
 
 // ---------- tiered skate architecture (foreground / mid-ground density) ----------
@@ -126,6 +143,15 @@ export const TERRACES = [
   TR('launchTerraceN', -64, 60, -52, 71, 5.2),
   TR('launchTerraceS', -64, 91, -52, 102, 5.2),
   TR('scrapKioskTerrace', -68, 9, -57, 14, 5.4),       // scrap low: kiosk terrace on the lane crossing
+  TR('keelDeck', -116, 110, -100, 116, 3),              // wharf keel deck: top of keelRampW, flush with the overlook
+  TR('pourDeck', 84, -132, 108, -114, 11.5),            // Upper Foundry pour deck (+1.5 over the terrace)
+  // NW Drydock Freight Station (Scrap High +6), see NW_STATION. Platform 1 (west / outbound): a 42 m platform with two
+  // long coping edges, west of Track 2; the Control Signal Box deck (cab on top, environment.js) at its north-west
+  // corner leaves a 6 m skate lane beside it. Platform 2 (east / freight): a 0.9 m ollie-able platform whose 20 m coping
+  // runs parallel to Track 2, with a gentle ramp off its south end.
+  TR('scrapTierA', -124, -128, -112, -86, 7.5),
+  TR('scrapTierB', -124, -98, -118, -90, 9.0),
+  TR('nwPlatformE', -98, -128, -88, -108, 6.9),
 ];
 // Quarter-pipe banks laid over a slope (additive), rising toward `high`, eased to zero at both run ends.
 const QB = (id, x0, z0, x1, z1, high, rise, taper) => ({ id, x0, z0, x1, z1, high, rise, taper });
@@ -142,7 +168,20 @@ const HIPS = [
   HB('overlookHip2', -104, 50, -90, 58, 1.0),
   HB('overlookHip', -136, 76, -120, 88, 1.2),
   HB('quayHip', 4, 96, 18, 106, 1.0),
+  HB('deckSouthHip', -18, -16, -6, -8, 1.0),            // Overpass Deck: hip on the way to the Harbor Steps
 ];
+// Launch kickers tied into the scenery units: a quadratic (transition-curved) wedge rising `h` toward `high`
+// ('+x' | '-x' | '+z' | '-z': the edge carrying the lip), additive over flat deck, with a sheer back + sides so the lip
+// is a real drop-off (Skater.launch fires as the ground falls away). Footprints are whole metres so the 1 m terrain
+// quads under them sink cleanly beneath the smooth kicker skin + steel lip environment.js draws from this list.
+// Each is aimed at a scenery line (canopy bench end, kiosk awning, planter wing) and was checked flat-floored, clear
+// of solids / roofs, PADS, MAP.ore / statics / scrap sites / resources / gates, dispatch hubs and the spawn lane.
+// Authored in level-layout.json `kickers` ({ id, x0, z0, x1, z1, high, h, aim?, note? }), edited with the Level Designer
+// Console; shared by reference (editing one needs a terrain rebake: the wedge is baked into the heightfield).
+export const KICKERS = LEVEL.kickers;
+/** 0 at the toe .. 1 at the lip, for a point inside kicker k. */
+export const kickerT = (k, x, z) => k.high === '+x' ? (x - k.x0) / (k.x1 - k.x0) : k.high === '-x' ? (k.x1 - x) / (k.x1 - k.x0)
+  : k.high === '+z' ? (z - k.z0) / (k.z1 - k.z0) : (k.z1 - z) / (k.z1 - k.z0);
 const smooth01 = (t) => (t <= 0 ? 0 : t >= 1 ? 1 : t * t * (3 - 2 * t));
 // West-wall vert quarter pipes: true circular-arc transitions (radius WQ_R) cut into the foot of the west boundary
 // berm. Each rises toward -x from a flat-bottom toe at WQ_TOE to a near-vertical lip + steel coping at WQ_LIP, backed by
@@ -157,13 +196,18 @@ export const WQ_SKIN_X0 = -HALF_W + 1;
 // ~3.13 m lip, ~70 deg (slope ~2.7) at the coping: a 12.3 m/s entry reaches the coping, a full push (15 m/s) airs ~1.7 m
 export const WQ_H = WQ_R - Math.sqrt(WQ_R * WQ_R - WQ_RUN * WQ_RUN);
 export const WALL_QUARTERS = [
-  { id: 'overlookVert', z0: 60, z1: 80, base: 3 },     // Spawn Overlook west wall, between the berm-foot lamps
-  { id: 'scrapHighVert', z0: -88, z1: -68, base: 6 },  // Scrap High west wall, south of Crusher Row
+  { id: 'overlookVertSouth', z0: 86, z1: 100, base: 3 },   // Spawn Overlook west wall, south section (ends short of the promenade canopy)
+  { id: 'overlookVert', z0: 56, z1: 80, base: 3 },         // Spawn Overlook west wall, between the berm-foot lamps
+  { id: 'scrapLowVertSouth', z0: 8, z1: 32, base: 3 },     // Scrap Low west wall (west of the Scrap Terrace pad)
+  { id: 'scrapLowVertNorth', z0: -32, z1: -10, base: 3 },  // Scrap Low west wall, north end
+  { id: 'scrapHighVert', z0: -96, z1: -52, base: 6 },      // Scrap High west wall
+  { id: 'scrapHighVertNorth', z0: -134, z1: -110, base: 6 }, // Scrap High west wall, by the Scrap High dispatch
 ];
 /** Lip-height factor (0..1) along a wall quarter's z span (eased tapers at both ends). */
 export const wallQuarterTaper = (q, z) => smooth01((z - q.z0) / WQ_TAPER) * smooth01((q.z1 - z) / WQ_TAPER);
-// Dispatch-hub backstop quarters: the same WQ_R circular-arc vert transition (WQ_RUN run, WQ_H lip, steel coping) as the
-// west-wall quarters, but free to face any axis. One stands past the exit of each fixed Dispatch Terminal (MAP.statics) so
+// Terrain vert quarters (HUB_QUARTERS): the same WQ_R circular-arc vert transition (WQ_RUN run, WQ_H lip, steel coping)
+// as the west-wall quarters, but free to face any axis. `backstop` (default true) marks the two Dispatch backstops;
+// `backstop: false` entries are map-wide vert quarters sharing the exact same terrain, coping grind and skin. One stands past the exit of each fixed Dispatch Terminal (MAP.statics) so
 // a rider who grinds the terminal rail carries straight up the wall, turns on the vert launch and rides back the way
 // they came. `rise` = the world direction the face climbs toward ('+z': a rider heading +z rides up it); `toe` = that
 // axis's coordinate of the flat-bottom toe (coping at toe ± WQ_RUN); [a0, a1] = span along the other axis (WQ_TAPER
@@ -174,19 +218,44 @@ export const wallQuarterTaper = (q, z) => smooth01((z - q.z0) / WQ_TAPER) * smoo
 // `parapet` guardrail along the back of the deck, so no line — straight, off-centre or angled — rolls or flies into the
 // sea (Skater.launch also treats every launch off a hub-quarter face as vert: see Terrain#backstopAt).
 // Each was checked flat-floored, clear of PADS, MAP.statics / scrapPiles / ore / resources, gates, lamps, solids and
-// quay rails (f5 `dispatchChecks`, src/world/dispatchHubs.js).
+// quay rails (f5 `dispatchChecks`, src/world/dispatchHubs.js). A quarter whose back faces a higher (locked) district is
+// kept well under that district's deck (lip + a full-push air stays below it) or guarded by a QUAY_RAILS rail.
 export const HUB_CHEEK_W = 0.4, HUB_CHEEK_H = 1.0;
+const HQ = (q) => ({ skin: 5, backstop: true, ...q });
 export const HUB_QUARTERS = [
   // Harbor Pier tip (deck y 0): toe z 142, coping z 146.5, 1.5 m deck flush with the pier end at z 148, wall to wall
   // across the 16 m pier (the pier guardrails stop at the toe; the cheeks take over).
   { id: 'pierEndQuarter', rise: '+z', toe: 142, a0: 6, a1: 22, base: 0, deck: 1.5, skin: 5, taper: 0, cheeks: true, parapet: true },
-  // Bayfront Quay, Sunken Bowl Yard (floor y -3): toe x 142, coping x 146.5, deck x 146.5..148 (y +0.13) meets the
-  // bay seawall (y 0) behind it; sealed like the pier (open water past the seawall).
-  { id: 'bayQuayQuarter', rise: '+x', toe: 142, a0: 21, a1: 45, base: -3, deck: 1.5, skin: 5, taper: 0, cheeks: true, parapet: true },
-  // Scrap High north berm (deck y +6): toe z -138, coping z -142.5, deck runs back under the north berm (no water: the
-  // ends just ease out).
-  { id: 'scrapNorthQuarter', rise: '-z', toe: -138, a0: -118, a1: -92, base: 6, deck: Infinity, skin: 5 },
-];
+  // NW Drydock Freight Station terminus (Scrap High, deck y +6): the 48 m buffer wall at the end of Track 2. Toe z -138,
+  // coping z -142.5, deck runs back under the north berm (no water: the ends just ease out). The hydraulic buffer stops
+  // (NW_STATION.buffers) + the NORTH TERMINAL marquee stand on that deck, past the coping.
+  { id: 'scrapNorthQuarter', rise: '-z', toe: -138, a0: -126, a1: -78, base: 6, deck: Infinity, skin: 5 },
+  // ---- map-wide vert quarters (backstop: false) ----
+  // Harbor Plaza: wall quarter under the overpass deck (coping 3.1 m, deck wall +6 behind it)
+  { id: 'harborWallQuarter', rise: '-z', toe: 5.5, a0: -38, a1: -14, base: 0, deck: 1, backstop: false },
+  // Harbor Plaza SE loading bays: a 16 m flat-bottom mini-ramp (free-standing decks, 1.5 m each)
+  { id: 'loadingBayW', rise: '-x', toe: 22, a0: 80, a1: 97, base: 0, deck: 1.5, backstop: false },
+  { id: 'loadingBayE', rise: '+x', toe: 38, a0: 80, a1: 97, base: 0, deck: 1.5, backstop: false },
+  // Sunken Bowl Yard: under the three copper wall conduits (x 60.6): VERT GRAB straight off the coping
+  { id: 'conduitQuarter', rise: '-x', toe: 65.5, a0: -42, a1: -2, base: -3, deck: 1, backstop: false },
+  // Sunken Bowl Yard: under the 13 m foundry cliff (coping 0.1 m, the +10 foundry rim far overhead)
+  { id: 'yardFoundryCliffVert', rise: '-z', toe: -64.5, a0: 70, a1: 106, base: -3, deck: 1, backstop: false },
+  // Sunken Bowl Yard: the 66 m Bayfront Vert Wall facing the Bayfront Twin-Vert Arena (floor y -3): toe x 142, coping
+  // x 146.5, deck x 146.5..148 (y +0.13) meets the bay seawall (y 0) behind it; sealed (open water past the seawall).
+  { id: 'bayQuayQuarter', rise: '+x', toe: 142, a0: 12, a1: 78, base: -3, deck: 1.5, skin: 5, taper: 0, cheeks: true, parapet: true, backstop: false },
+  // Upper Foundry: north + east berm quarters (deck runs back under the berm)
+  { id: 'foundryNorthVertW', rise: '-z', toe: -138, a0: -28, a1: 12, base: 10, deck: Infinity, backstop: false },
+  { id: 'foundryNorthVertE', rise: '-z', toe: -138, a0: 64, a1: 118, base: 10, deck: Infinity, backstop: false },
+  { id: 'foundryEastVert', rise: '+x', toe: 138, a0: -134, a1: -116, base: 10, deck: Infinity, backstop: false },
+  // Overpass Deck: under the foundry wall (coping +9.1; QUAY_RAILS foundryLipRail guards the +10 rim behind it)
+  { id: 'deckFoundryQuarter', rise: '-z', toe: -64.5, a0: -36, a1: -4, base: 6, deck: 1, backstop: false },
+  // Scrap Terraces: Scrap Low quarter whose coping (+6.13) rolls straight onto the same-zone Scrap High deck
+  { id: 'scrapTierQuarter', rise: '-z', toe: -31.5, a0: -88, a1: -62, base: 3, deck: 0, backstop: false },
+  // South Slipway Wharf: sealed sea-end quarter at the west end of the wharf (toe kept west of the viaduct sea mast leg)
+  { id: 'swSeaQuarter', rise: '-x', toe: -134, a0: 116, a1: 126, base: 0, deck: 1.5, taper: 0, cheeks: true, parapet: true, backstop: false },
+].map(HQ);
+/** The two Dispatch-terminal backstops (HUB_QUARTERS with backstop !== false): pierEndQuarter + scrapNorthQuarter. */
+export const DISPATCH_BACKSTOPS = HUB_QUARTERS.filter((q) => q.backstop);
 /** (x, z) → { v: distance past the toe toward the rise, a: lateral coordinate } for a hub quarter. */
 export function hubQuarterLocal(q, x, z) {
   const s = q.rise[0] === '-' ? -1 : 1, alongX = q.rise[1] === 'x';
@@ -217,28 +286,25 @@ export function hubCheeks(q) {
   });
 }
 /** Direction G induction-ring pylons (kit InductionRingPylon) framing the roll-in; each stands on a solid plinth. */
-export const RING_PYLONS = [
-  { x: -55, y: 5.2, z: 67, ry: -Math.PI / 2 }, { x: -55, y: 5.2, z: 95, ry: -Math.PI / 2 },   // on the launch terraces
-  { x: -13, y: 0, z: 50, ry: -Math.PI / 2 }, { x: -13, y: 0, z: 101, ry: -Math.PI / 2 },   // runout into the plaza
-  { x: -59.6, y: 5.4, z: 11.5, ry: Math.PI },                                               // atop the scrap-low kiosk terrace
-];
+export const RING_PYLONS = LEVEL.scenery.ringPylons;   // level-layout.json scenery.ringPylons
 
 // Raised flat-topped plinths (> CLIFF_SPAN, so their kerbs are true walls): the waterfront quay
 // terraces and the planter-island bases under the harbor kit's PlanterBenchIsland modules.
 const PL = (id, x0, z0, x1, z1, h, col) => ({ id, x0, z0, x1, z1, h, col });
-/** Planter islands (kit PlanterBenchIsland, 6.4 x 2.4 m). Integer centres; ry 0 = long side along x. */
-export const PLANTERS = [
-  // spawn overlook (+3): north + south terrace edges and the west berm foot
-  { x: -68, y: 4.8, z: 30, ry: Math.PI / 2 },             // scrap low: crowns the two-tier terrace (+1.8)
-  { x: -84, y: 3, z: 47, ry: 0 }, { x: -124, y: 3, z: 47, ry: 0 }, { x: -140, y: 3, z: 51, ry: Math.PI / 2 },   // (moved off z 70: overlook vert quarter)
-  { x: -140, y: 3, z: 92, ry: Math.PI / 2 }, { x: -96, y: 3, z: 104, ry: Math.PI }, { x: -126, y: 3, z: 104, ry: Math.PI },
-  // harbor plaza: flanking the Harbor Steps runout + under the west canopy
-  { x: -18, y: 0, z: 22, ry: 0 }, { x: 14, y: 0, z: 22, ry: 0 }, { x: -30, y: 0, z: 30, ry: -Math.PI / 2 },
-  // scrap low (+3) along the service lane
-  { x: -62, y: 3, z: 18, ry: Math.PI / 2 }, { x: -62, y: 3, z: -2, ry: Math.PI / 2 },
-];
+/**
+ * Planter islands (kit PlanterBenchIsland, 6.4 x 2.4 m). Integer centres; ry 0 = long side along x.
+ * `wings: [w-, w+]` = concrete wing ledges (PLANTER_WING) bolted onto the planter's local -x / +x end, m. They carry
+ * both long rim-cap coping lines straight on past the end bollard, so the 6.56 m planter edge becomes a 10-14 m
+ * grind-and-pop line. Each wing (+2 m runout past its end) was checked flat, clear of solids / roofs / lamps, PADS,
+ * MAP.ore / statics / scrap sites / resources / gates, the dispatch hubs and the spawn roll-in lane.
+ */
+export const PLANTERS = LEVEL.scenery.planters;   // level-layout.json scenery.planters
 export const PLANTER_H = 0.65;
-const PLANTER_RIM = 0.74;      // top of the kit planter's chamfered rim cap (collision + grind)
+export const PLANTER_RIM = 0.74;      // top of the kit planter's chamfered rim cap (collision + grind)
+export const PLANTER_HX = 3.28, PLANTER_HZ = 1.28;   // half extents of that rim cap (the grind lines run along it)
+/** Planter wing ledge (planter-local): from just inside the rim cap's end out `w` m, |z| zIn..PLANTER_HZ, rim height.
+ *  Two arms per end (front + back) leave a slot for the kit's end bollard (r 0.14 at z 0) between them. */
+export const PLANTER_WING = { tuck: 0.06, zIn: 0.45, top: PLANTER_RIM };
 const PLINTHS = [
   PL('quayW', -18, 112, 2, 118, 0.8, 21),
   PL('quayE', 38, 112, 60, 118, 0.8, 21),
@@ -269,7 +335,10 @@ export const QUAY_RAIL_POST_GAP = 3;
 const QR = (id, x0, z0, x1, z1, y) => ({ id, x0, z0, x1, z1, y });
 export const QUAY_RAILS = [
   // harbor edge facing the boats (west apron at 0, quay terraces at +0.8, pier-side apron at 0)
-  QR('harborWestApron', -142, 117.9, -18.2, 117.9, 0),
+  // South Slipway Wharf sea edge (split around the swSeaQuarter, whose cheek walls + parapet seal its stretch) and the
+  // short N-S return where the wharf meets the quay terraces
+  QR('harborWestApron', -133.9, 125.9, -18.2, 125.9, 0), QR('harborWestEnd', -142, 125.9, -140.1, 125.9, 0),
+  QR('harborWestReturn', -18.1, 117.9, -18.1, 125.9, 0),
   QR('harborW', -17.8, 117.9, 1.7, 117.9, 0.8), QR('harborApronW', 2.3, 117.9, 6, 117.9, 0),
   QR('harborApronE', 22, 117.9, 37.7, 117.9, 0), QR('harborE', 38.3, 117.9, 59.7, 117.9, 0.8),
   // pier edges extending out toward the boats
@@ -278,6 +347,9 @@ export const QUAY_RAILS = [
   // canal banks
   QR('canalWQuay', 59.7, 88.3, 59.7, 117.9, 0.8), QR('canalWN', 59.7, 20.3, 59.7, 73.6, 0),
   QR('canalEN', 72.3, 20.3, 72.3, 73.6, 0), QR('canalES', 72.3, 86.4, 72.3, 116.3, 0),
+  // guardrails on the +10 foundry rim over the Overpass Deck quarter and along the Foundry Drop trench (airs stay home)
+  QR('foundryLipRail', -36, -70.2, -4, -70.2, 10),
+  QR('rollInRimW', 129.9, -108, 129.9, -70.2, 10),
   // dispatch-hub quarter parapets: along the back of each water-backed deck, between the cheek walls
   ...HUB_QUARTERS.filter(q => q.parapet).map(q => {
     const v = WQ_RUN + q.deck - 0.1, a = hubQuarterWorld(q, v, q.a0 + HUB_CHEEK_W), b = hubQuarterWorld(q, v, q.a1 - HUB_CHEEK_W);
@@ -300,14 +372,17 @@ export const WALL_BAYS = [
   // scrap-low retaining wall along the plaza's west edge
   { x: -40, y: 3, z: 12, ry: FACE_X, art: ['wild', 3] }, { x: -40, y: 3, z: 20, ry: FACE_X, art: ['wild', 1] },
   { x: -40, y: 3, z: 28, ry: FACE_X, art: ['wild', 2] }, { x: -40, y: 3, z: 36, ry: FACE_X, art: ['posters', 2, 3] },
-  // overlook promenade wall facing the sea (one continuous 80 m handrail over the waterfront apron)
-  ...[['posters', 3, 4], ['wild', 2], ['wild', 3], ['posters', 0, 2], ['wild', 1], ['wild', 0], ['posters', 1, 4], ['wild', 2], ['wild', 3], ['wild', 1]]
-    .map((art, i) => ({ x: -136 + i * 8, y: 3, z: 110, ry: FACE_Z, art })),
+  // overlook promenade wall facing the sea: the two bays over the keel steps (the keel ramp / deck and the promenade
+  // bank open the rest of the wall up to the South Slipway Wharf)
+  { x: -96, y: 3, z: 110, ry: FACE_Z, art: ['wild', 0] }, { x: -88, y: 3, z: 110, ry: FACE_Z, art: ['posters', 1, 4] },
   // foundry wall above the overpass deck
   { x: 22, y: 10, z: -70, ry: FACE_Z, art: ['wild', 0] }, { x: 30, y: 10, z: -70, ry: FACE_Z, art: ['wild', 2] },
   { x: 38, y: 10, z: -70, ry: FACE_Z, art: ['posters', 3, 0] },
   // bowl-yard sea wall
   { x: 74, y: 0, z: 40, ry: FACE_X, art: ['wild', 3], rail: false }, { x: 74, y: 0, z: 100, ry: FACE_X, art: ['wild', 1], rail: false },
+  // east foundry cliff over the Sunken Bowl Yard (13 m wall; continuous handrail along the +10 rim)
+  ...[['wild', 2], ['posters', 2, 0], ['wild', 3], ['wild', 1], ['posters', 4, 1], ['wild', 0], ['wild', 2]]
+    .map((art, i) => ({ x: 68 + i * 8, y: 10, z: -70, ry: FACE_Z, art })),
   // overpass deck's west wall, facing the scrap terraces (alternating with kiosks)
   { x: -40, y: 6, z: -13, ry: -FACE_X, art: ['wild', 1] }, { x: -40, y: 6, z: -31, ry: -FACE_X, art: ['wild', 2] },
 ];
@@ -354,6 +429,19 @@ export const WALL_RAILS = (() => {
 // crossings, slate aprons and muted coral safety hatching. f(x, z) returns a colour index.
 const DECK_COLS = new Set([0, 1, 2, 3, 4, 21]);
 const fl = Math.floor;
+// NW Drydock Freight Station track beds (see NW_STATION): flat, flush paint only (no collision, no grind).
+const NW_TRACK2 = { x0: -112, x1: -98, z0: -118, z1: -80, cx: -105 };   // central Dispatch concourse (flat y +6)
+const NW_TRACK3 = { x0: -86, x1: -82, z0: -132, z1: -112, cx: -84 };    // freight siding (the freightCar drops in here)
+/** Ballast bed `bed` m either side of the centre line: sleeper ties every 1.5 m, twin flush steel stripes at gauge
+ *  ±0.75, white platform-edge lines + slate apron outside the bed. */
+function nwTrackPaint(x, z, cx, bed) {
+  const d = Math.abs(x - cx);
+  if (d >= bed) return d >= bed + 0.5 && d < bed + 1 ? 19 : 18;
+  const hx = fl((x - cx) * 2);   // half-metre column across the bed
+  if (hx === -2 || hx === 1) return 28;          // twin rails at cx ±(0.5..1.0) (≈ standard gauge)
+  if (d < 1.6 && (fl(z / 1.5) & 1) === 0) return 29;
+  return 27;
+}
 const PAINT = [
   // transit lane across the foot of the Harbor Steps, zebra crossing in line with the stair set
   { x0: -36, z0: 13, x1: 41, z1: 19, f: (x, z) => (z < 14 || z >= 18) ? 19 : (x >= -9 && x < 5 && (fl(x) & 1)) ? 19 : 18 },
@@ -386,9 +474,24 @@ const PAINT = [
     if (X === 24 || X === 36 || Z === 106 || Z === 113) return 8;
     return ((X + Z) & 3) === 0 || ((X - Z) & 3) === 0 ? 8 : 18;
   } },
+  // Upper Foundry "Spine Highway": ochre-edged transit lane with a dashed centre line, colonnade → pour deck → drop
+  { x0: 60, z0: -112, x1: 128, z1: -106, f: (x, z) => (z < -111 || z >= -107) ? 8 : (fl(z) === -109 && (fl(x / 3) & 1)) ? 19 : 18 },
+  // Scrap High "Resin Runway": slate lane under the flip pods, white edges, coral hatch at both ends
+  { x0: -104, z0: -76, x1: -70, z1: -64, f: (x, z) => (z < -75 || z >= -65) ? 19 : (x < -101 || x >= -73) && (((fl(x) + fl(z)) & 3) === 0) ? 20 : 18 },
+  // Overpass Deck: zebra crossing toward the Harbor Steps
+  { x0: -14, z0: -6, x1: 10, z1: -3, f: (x) => (fl(x) & 1) ? 19 : 18 },
+  // Sunken Bowl Yard: slate lanes from the drawbridge foot to the Graving Dock basin + along the bayfront
+  { x0: 112, z0: 70, x1: 140, z1: 74, f: (x, z) => (z < 71 || z >= 73) ? 19 : (fl(x / 3) & 1) ? 18 : 8 },
+  { x0: 128, z0: 16, x1: 140, z1: 22, f: (x, z) => ((fl(x) - fl(z)) & 3) === 0 ? 20 : 18 },
+  { x0: 100, z0: -30, x1: 104, z1: 14, f: (x, z) => (x < 101 || x >= 103) ? 19 : (fl(z / 3) & 1) ? 8 : 18 },
+  // South Slipway Wharf: white quay edge + slate apron along the water
+  { x0: -130, z0: 122, x1: -20, z1: 125, f: (x, z) => z >= 124 ? 20 : (z < 123 && (fl(x / 4) & 1)) ? 19 : 18 },
   // quay terraces: muted coral safety edge at the water
   { x0: -18, z0: 117, x1: 60, z1: 118, f: () => 20 },
   { x0: 59, z0: 88, x1: 60, z1: 118, f: () => 20 },
+  // NW Drydock Freight Station: Track 2 (the Scrap High dispatch concourse) + the Track 3 freight siding
+  { x0: NW_TRACK2.x0, z0: NW_TRACK2.z0, x1: NW_TRACK2.x1, z1: NW_TRACK2.z1, f: (x, z) => nwTrackPaint(x, z, NW_TRACK2.cx, 4.5) },
+  { x0: NW_TRACK3.x0, z0: NW_TRACK3.z0, x1: NW_TRACK3.x1, z1: NW_TRACK3.z1, f: (x, z) => nwTrackPaint(x, z, NW_TRACK3.cx, 2) },
 ];
 
 // Stair sets (1 m treads, 0.5 m risers) descending toward +axis from `top`.
@@ -402,34 +505,33 @@ const STAIRS = [
   S('terraceSteps', -58, 40, -54, 47, 4.2, null, '-x', [43.5]), // roll-in terrace stair set, facing the spawn deck
   S('launchStepsN', -68, 61, -64, 66, 5.2, null, '-x', [63.5]),  // launch terraces → spawn deck
   S('launchStepsS', -68, 96, -64, 101, 5.2, null, '-x', [98.5]),
+  S('keelSteps', -100, 110, -94, 116, 3, 0, '+x', [113]),           // keel deck → wharf, 6-stair with a centre rail
+  S('pourSteps', 90, -114, 102, -111, 11.5, 10, '+z', [96]),        // pour deck → foundry terrace
+  S('scrapTierSteps', -120, -86, -113, -83, 7.5, 6, '+z', [-116.5]),  // NW Freight Station Platform 1 → concourse
 ];
 
 // Carved bowls (smooth cosine transitions, flat bottom).
 const BOWLS = [
   { id: 'yardBowl', cx: 96, cz: -34, rx: 13, rz: 10, depth: 3 },
   { id: 'dockPool', cx: 130, cz: 80, rx: 9, rz: 9, depth: 2.5 },
+  // Graving Dock Basin: the reclaimed arena at the foot of the Foundry Drop (separate from yardBowl: never stacks)
+  { id: 'gravingBowl', cx: 116, cz: -2, rx: 11, rz: 16, depth: 3 },
 ];
-
-// Curved downhill roller chute: Upper Foundry (+10) → Sunken Bowl Yard (−3), with embankment shoulders.
-const SLAG = {
-  id: 'slagRun', ctrl: [[132, -84], [134, -50], [128, -16], [112, 10], [92, 24]],
-  y0: 10, y1: -3, half: 7, shoulder: 1.0, amp: 0.55, wave: 11,
-};
 
 // Flat "Factory Terrace" pads (visual + buildable callouts).
 export const PADS = [
   { id: 'harborPad', name: 'HARBOR BUILD PLAZA', x0: -2, z0: 36, x1: 38, z1: 70 },
-  { id: 'foundryPad', name: 'UPPER FOUNDRY TERRACE', x0: -28, z0: -140, x1: 44, z1: -88 },
-  { id: 'yardPad', name: 'BOWL YARD TERRACE', x0: 80, z0: 92, x1: 140, z1: 112 },
-  { id: 'scrapPad', name: 'SCRAP TERRACE', x0: -142, z0: 4, x1: -112, z1: 34 },
+  { id: 'foundryPad', name: 'UPPER FOUNDRY TERRACE', x0: -28, z0: -136, x1: 44, z1: -88 },
+  { id: 'yardPad', name: 'BOWL YARD TERRACE', x0: 90, z0: 92, x1: 140, z1: 112 },
+  { id: 'scrapPad', name: 'SCRAP TERRACE', x0: -136, z0: 6, x1: -106, z1: 34 },
   { id: 'deckPad', name: 'OVERPASS DECK', x0: 20, z0: -66, x1: 38, z1: -10 },
 ];
 
 // curb aprons: a 1.2 m band of smooth poured concrete around raised features standing on flat decks
 const APRON_W = 1.2;
-const APRONS = [...TERRACES, ...HIPS, ...STAIRS.slice(2), ...PLINTHS.filter(p => !p.id.startsWith('quay'))];
+const APRONS = [...TERRACES, ...HIPS, ...KICKERS, ...STAIRS.slice(2), ...PLINTHS.filter(p => !p.id.startsWith('quay'))];
 
-export const LAYOUT = { PLATEAUS, RAMPS, BANKS, STAIRS, BOWLS, SLAG, PADS, PLINTHS, PAINT, TERRACES, QUARTERS, HIPS, WALL_QUARTERS, HUB_QUARTERS };
+export const LAYOUT = { PLATEAUS, RAMPS, BANKS, STAIRS, BOWLS, PADS, PLINTHS, PAINT, TERRACES, QUARTERS, HIPS, KICKERS, WALL_QUARTERS, HUB_QUARTERS };
 
 // ---------- helpers ----------
 function ease(t, e = 0.12) {
@@ -440,55 +542,6 @@ function ease(t, e = 0.12) {
   if (t < e) return v * t * t / (2 * e);
   if (t > 1 - e) return 1 - v * (1 - t) * (1 - t) / (2 * e);
   return v * (t - e / 2);
-}
-
-function catmull(ctrl, step = 1.5) {
-  const out = [];
-  const pts = [ctrl[0], ...ctrl, ctrl[ctrl.length - 1]];
-  for (let i = 1; i < pts.length - 2; i++) {
-    const [p0, p1, p2, p3] = [pts[i - 1], pts[i], pts[i + 1], pts[i + 2]];
-    const len = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
-    const n = Math.max(2, Math.ceil(len / step));
-    for (let k = 0; k < n; k++) {
-      const t = k / n, t2 = t * t, t3 = t2 * t;
-      const f = (a, b, c, d) => 0.5 * ((2 * b) + (-a + c) * t + (2 * a - 5 * b + 4 * c - d) * t2 + (-a + 3 * b - 3 * c + d) * t3);
-      out.push([f(p0[0], p1[0], p2[0], p3[0]), f(p0[1], p1[1], p2[1], p3[1])]);
-    }
-  }
-  out.push(ctrl[ctrl.length - 1]);
-  return out;
-}
-
-function prepSlag(s) {
-  const pts = catmull(s.ctrl);
-  const acc = [0];
-  for (let i = 1; i < pts.length; i++) acc.push(acc[i - 1] + Math.hypot(pts[i][0] - pts[i - 1][0], pts[i][1] - pts[i - 1][1]));
-  const reach = s.half + Math.abs(s.y0 - s.y1) / s.shoulder + 1;
-  let x0 = Infinity, z0 = Infinity, x1 = -Infinity, z1 = -Infinity;
-  for (const [x, z] of pts) { x0 = Math.min(x0, x); x1 = Math.max(x1, x); z0 = Math.min(z0, z); z1 = Math.max(z1, z); }
-  return { ...s, pts, acc, len: acc[acc.length - 1], aabb: [x0 - reach, z0 - reach, x1 + reach, z1 + reach] };
-}
-const SLAG_P = prepSlag(SLAG);
-
-function slagHeight(t) {
-  // eased overall descent with a roller wave through the middle
-  const base = SLAG_P.y0 + (SLAG_P.y1 - SLAG_P.y0) * ease(t, 0.1);
-  const win = t < 0.14 || t > 0.86 ? 0 : Math.sin(Math.PI * (t - 0.14) / 0.72);
-  return base + SLAG_P.amp * win * Math.sin((t * SLAG_P.len) * 2 * Math.PI / SLAG_P.wave);
-}
-
-function nearestOnSlag(x, z) {
-  const { pts, acc } = SLAG_P;
-  let best = Infinity, bs = 0;
-  for (let i = 0; i < pts.length - 1; i++) {
-    const ax = pts[i][0], az = pts[i][1], bx = pts[i + 1][0], bz = pts[i + 1][1];
-    const dx = bx - ax, dz = bz - az, l2 = dx * dx + dz * dz;
-    let u = l2 > 0 ? ((x - ax) * dx + (z - az) * dz) / l2 : 0;
-    u = Math.max(0, Math.min(1, u));
-    const px = ax + dx * u, pz = az + dz * u, d = (x - px) ** 2 + (z - pz) ** 2;
-    if (d < best) { best = d; bs = acc[i] + Math.sqrt(l2) * u; }
-  }
-  return { d: Math.sqrt(best), s: bs };
 }
 
 const inRect = (r, x, z) => x >= r.x0 && x < r.x1 && z >= r.z0 && z < r.z1;
@@ -502,7 +555,7 @@ const stairLat = (s, x, z) => s.dir[1] === 'z' ? (x >= s.x0 && x < s.x1) : (z >=
 export function evalSurface(x, z, out = {}) {
   let h = 0, kind = KIND.FLAT, col = 0;
   for (const p of PLATEAUS) if (inRect(p, x, z)) { h = p.y; kind = p.kind; col = p.col; }
-  // bowls carve the floor first so chutes/shoulders can still ride over them
+  // bowls carve the floor first so ramps / quarters can still ride over them
   for (const b of BOWLS) {
     const u = (x - b.cx) / b.rx, v = (z - b.cz) / b.rz, r = Math.sqrt(u * u + v * v);
     if (r < 1) {
@@ -538,6 +591,10 @@ export function evalSurface(x, z, out = {}) {
     h += hb.h * f;
     if (f < 1) { kind = KIND.BANK; col = 25; } else col = 18;   // plain slate deck: no ochre coping band (not grindable)
   }
+  for (const k of KICKERS) if (inRect(k, x, z)) {
+    const t = kickerT(k, x, z);
+    h += k.h * t * t; kind = KIND.BANK; col = t > 0.88 ? 19 : 25;
+  }
   // west-wall vert quarters (additive; the deck behind the coping carries on under the berm, which blends it to RIM_Y)
   for (const q of WALL_QUARTERS) if (x < WQ_TOE + 1 && z >= q.z0 && z < q.z1) {
     const f = wallQuarterTaper(q, z);
@@ -547,7 +604,7 @@ export function evalSurface(x, z, out = {}) {
     if (x >= WQ_LIP) { if (r > 0.01) { kind = KIND.BANK; col = prof > WQ_H - 0.3 ? 19 : 25; } }
     else { kind = KIND.FLAT; col = ((Math.floor(x * 2) + Math.floor(z * 2)) & 3) === 0 ? 20 : 18; }   // hatched deck
   }
-  // dispatch-hub backstop quarters (additive, same profile as the west-wall quarters, any facing)
+  // hub / map-wide vert quarters (additive, same profile as the west-wall quarters, any facing)
   for (const q of HUB_QUARTERS) {
     const { v, a } = hubQuarterLocal(q, x, z);
     if (v < -1 || v >= WQ_RUN + q.deck || a < q.a0 || a >= q.a1) continue;
@@ -565,19 +622,6 @@ export function evalSurface(x, z, out = {}) {
     if (inRect(s, x, z)) {
       h = Math.max(s.bottom ?? h, s.top - 0.5 * (u + 1)); kind = KIND.STAIRS; col = s.dir[1] === 'x' ? 24 : 13;
     } else if (u > -1 && u <= 0 && stairLat(s, x, z) && Math.abs(h - s.top) < 0.02) h = Math.min(h, s.top - 0.5 * (u + 1));
-  }
-  // slag chute + embankment shoulders (only ever raises the ground)
-  const sa = SLAG_P.aabb;
-  if (x >= sa[0] && x <= sa[2] && z >= sa[1] && z <= sa[3]) {
-    const { d, s } = nearestOnSlag(x, z);
-    const t = Math.max(0, Math.min(1, s / SLAG_P.len));
-    const top = slagHeight(t);
-    if (d <= SLAG_P.half) {
-      h = top; kind = KIND.ROLLER; col = d > SLAG_P.half - 1 ? 8 : 10;
-    } else {
-      const sh = top - (d - SLAG_P.half) * SLAG_P.shoulder;
-      if (sh > h) { h = sh; kind = KIND.BANK; col = 9; }
-    }
   }
   // pads (flat terraces): recolour only
   if (kind === KIND.FLAT) {
@@ -724,9 +768,9 @@ export class Terrain {
   }
 
   isRampAt(x, z) { return RAMP_KINDS.has(this.kindAt(x, z)); }
-  /** The dispatch-hub quarter whose transition face covers (x, z) (toe .. just past the coping), or null. */
+  /** The Dispatch backstop quarter whose transition face covers (x, z) (toe .. just past the coping), or null. */
   backstopAt(x, z) {
-    for (const q of HUB_QUARTERS) {
+    for (const q of DISPATCH_BACKSTOPS) {
       const { v, a } = hubQuarterLocal(q, x, z);
       if (v >= 0 && v <= WQ_RUN + 0.35 && a >= q.a0 && a < q.a1) return q;
     }
@@ -764,40 +808,15 @@ export function getTerrain() {
 //   overhangs : height-aware slabs (canopy roofs, kiosk awnings + headers, pipe-rack decks, sign boards) — see
 //               Terrain.overhangTopAt: ride on top, bump into the slab, or skate freely underneath.
 export const SCENERY = {
-  KIOSKS: [
-    { x: 16.9, y: 0, z: 0, ry: FACE_Z }, { x: 31.1, y: 0, z: 0, ry: FACE_Z },                                // harbor plaza, under the overpass deck
-    { x: 112, y: -3, z: -70, ry: FACE_Z },   // bowl yard cliff (x 126 / 140 were buried inside the slag-chute embankment)
-    { x: -40, y: 3, z: -4.5, ry: -FACE_X, s: 0.8 }, { x: -40, y: 3, z: -22, ry: -FACE_X, s: 0.8 },          // scrap terrace, under the deck
-  ],
-  // Kiosks on the tiered skate architecture: y resolved against the sloped ground (lowest point under the bay).
-  SKATE_KIOSKS: [
-    { x: -36, z: 47, ry: FACE_Z, s: 0.78 }, { x: -29, z: 47, ry: FACE_Z, s: 0.78 },     // roll-in terrace, facing the lane
-    { x: -48, z: 110, ry: FACE_Z, s: 1 }, { x: -40, z: 110, ry: FACE_Z, s: 0.85 },        // quarter-bank lip wall, facing the sea
-    { x: -63, z: 9, ry: Math.PI, s: 0.8 },                                                 // scrap-low kiosk terrace, facing the lane
-  ],
-  // Cantilevered transit canopies (column line at the pose, roof cantilevers toward local +Z).
-  CANOPIES: [
-    { x: -70, y: 3, z: 41.2, ry: 0 }, { x: -136, y: 3, z: 41.2, ry: 0 },         // overlook north edge
-    { x: -134, y: 3, z: 108.8, ry: Math.PI }, { x: -118, y: 3, z: 66, ry: 0 },  // overlook promenade + transit stop
-    { x: -8, y: 0.8, z: 117.4, ry: Math.PI }, { x: 46, y: 0.8, z: 117.4, ry: Math.PI }, // quay terraces
-    // plaza west, by the roll-in foot: twin bays roof-to-roof under the roll-in terrace (4.2) — ollie off the terrace
-    // lip onto a 25 m skateable roof, grind the steel coping either way, drop off the fascia into the plaza
-    { x: -30, y: 0, z: 38.6, ry: Math.PI }, { x: -17.4, y: 0, z: 38.6, ry: Math.PI },
-    { x: -41.4, y: 3, z: 20, ry: -FACE_X },                                     // scrap low, along the plaza wall
-  ],
-  // Double-arm dock light masts (arms along local X).
-  LAMPS: [
-    { x: -59.5, y: 3, z: 42.5, ry: FACE_X }, { x: -59.5, y: 3, z: 107.5, ry: FACE_X },       // roll-in gateposts
-    { x: -100, y: 3, z: 43 }, { x: -84, y: 3, z: 107.5 }, { x: -142, y: 3, z: 58, ry: FACE_X },
-    { x: -142, y: 3, z: 82, ry: FACE_X }, { x: -142, y: 3, z: 102, ry: FACE_X },
-    { x: -43.5, y: 3, z: 0.9, ry: FACE_X }, { x: -43.5, y: 3, z: 32, ry: FACE_X }, { x: -43.5, y: 3, z: -22, ry: FACE_X },
-    { x: -126, y: 3, z: 70 }, { x: -110, y: 3, z: 70 },
-    { x: -100, y: 3, z: 10 },
-    { x: -22.5, y: 0, z: 22 }, { x: 18.5, y: 0, z: 22 },                                       // Harbor Steps runout
-    { x: -16, y: 0.8, z: 116.6 }, { x: 0, y: 0.8, z: 116.6 }, { x: 40, y: 0.8, z: 116.6 },     // quays
-    { x: 58.6, y: 0.8, z: 114, ry: FACE_X }, { x: 58.6, y: 0.8, z: 98, ry: FACE_X },
-    { x: 73, y: 0, z: 32, ry: FACE_X }, { x: 73, y: 0, z: 62, ry: FACE_X }, { x: 73, y: 0, z: 104, ry: FACE_X }, // canal seawall
-  ],
+  // The editable lists live in level-layout.json (Level Designer Console, editor.html):
+  //   KIOSKS (explicit y) · SKATE_KIOSKS (kiosks on the tiered skate architecture: y resolved against the sloped ground,
+  //   lowest point under the bay) · CANOPIES (cantilevered transit canopies: column line at the pose, roof cantilevers
+  //   toward local +Z; each carries a long skate bench (CANOPY_BENCH) across its full roof span, `bench: [lx0, lx1]`
+  //   trims it where a lamp stands in the way) · LAMPS (double-arm dock light masts, arms along local X).
+  KIOSKS: LEVEL.scenery.kiosks,
+  SKATE_KIOSKS: LEVEL.scenery.skateKiosks,
+  CANOPIES: LEVEL.scenery.canopies,
+  LAMPS: LEVEL.scenery.lamps,
   // Split-shell induction-ring portals (kit DrydockPortalArch: pylons at local x ±11.5).
   PORTALS: [
     { x: -2, y: 6, z: -3.2, ry: 0, s: 0.85, neon: true },   // frames the Harbor Steps, lintel clears the gate sign
@@ -816,20 +835,48 @@ export const SCENERY = {
     { x: 60, y: -3, z: -45, ry: Math.PI / 2 }, { x: 60, y: -3, z: 5, ry: Math.PI / 2 },   // bowl-yard cliff
   ],
   // Precast wheel stops (kit CurbBumper, 2.0 x 0.32 x 0.16 m, long axis along local X): heads of the plaza's south
-  // loading bays + in front of the plaza kiosks. Low grindable curbs.
-  CURB_STOPS: [
-    ...[25, 31, 37].map(x => ({ x, y: 0, z: 85.4, ry: 0 })),
-    { x: 16.9, y: 0, z: 3.4, ry: 0 }, { x: 31.1, y: 0, z: 3.4, ry: 0 },
-  ],
+  // loading bays + in front of the plaza kiosks. Low grindable curbs. level-layout.json scenery.curbStops (editable
+  // in the Level Designer Console).
+  CURB_STOPS: LEVEL.scenery.curbStops,
 };
 /** Procedural sign boards on two posts (environment.js addWallArt draws them from these). World-space. */
 export const SIGNS = [
   // PLAZA neon at the end of the pier
   // (stands on pilings 1.4 m past the pier-end quarter's deck, board high over its coping, so airs never clip it)
   { id: 'pierPlaza', x: 14, z: 149.4, w: 7, d: 0.3, y0: 6.6, y1: 8.4, neon: 'plaza', posts: [[10.8, 149.4], [17.2, 149.4]], postW: 0.35, postY0: SEABED, postY1: 6.7 },
-  // FLOW over the slag chute start on the upper foundry terrace
-  { id: 'slagFlow', x: 133, z: -84.5, w: 6.2, d: 0.3, y0: 12.4, y1: 14.0, neon: 'flow', posts: [[130.2, -84.6], [135.8, -84.6]], postW: 0.35, postY0: 9.5, postY1: 12.9 },
+  // FLOW gantry over the top of the Foundry Drop (posts stand outside the 16 m lane; the neon stays 5.6 m wide).
+  // face -1: the lit face looks north, readable as riders roll in from the Upper Foundry.
+  { id: 'slagFlow', x: 138, z: -110, w: 17.6, d: 0.3, y0: 12.4, y1: 14.0, neon: 'flow', neonW: 5.6, face: -1, posts: [[129.4, -110.1], [146.6, -110.1]], postW: 0.35, postY0: 9.5, postY1: 12.9 },
+  // NW Drydock Freight Station marquee behind the terminus buffer wall (scrapNorthQuarter): board high over the berm,
+  // posts 3.5 m behind the coping, lit face south down Track 2.
+  { id: 'nwTerminus', x: -105, z: -146, w: 16, d: 0.3, y0: 17.0, y1: 19.2, neon: 'nwTerminus', face: 1, posts: [[-114, -146], [-96, -146]], postW: 0.35, postY0: 6, postY1: 17.1 },
 ];
+/**
+ * DRYDOCK FREIGHT — NORTH TERMINAL · 01: the bespoke freight station wrapped around the Scrap High Dispatch Terminal
+ * (MAP.statics `ledge` i 25, j 14, rot 0: x -110..-100, z -132..-118, deck y +6). One source of truth: environment.js
+ * (addNwFreightStation) draws the train shed, signal cab and buffer stops from it; buildSolids() gives the piers, buffer
+ * stops and cab their collision. Terrain parts (platform terraces, ramp, steps, track paint, the 48 m terminus buffer
+ * wall) live in TERRACES / RAMPS / STAIRS / PAINT / HUB_QUARTERS.
+ *  - shed: 5 bowstring portal arches at `arches` (z) spanning pier `pierW` → `pierE` (x), apex `apexY`; frosted roof
+ *    wings over the outer bays (`roofWings`, x spans) leave an open sky-slot over Track 2 and open sky north of z -132.
+ *  - tracks: Track 2 = the flat dispatch concourse (rider line into the terminal), Track 3 = the freightCar siding.
+ *  - platforms: P1 west (+7.5), P2 east (+6.9); the signal box deck (+9.0) carries the Control Signal Cab (`cab`).
+ *  - buffers: hydraulic buffer stops on the terminus deck past the coping (front face `z1`, outside the ride band).
+ */
+export const NW_STATION = {
+  deckY: 6,
+  arches: [-130, -120, -110, -100, -90],
+  pierW: -127, pierE: -77, pierHalf: 0.7, apexY: 25, springY: 13,
+  roofWings: [[-127, -111], [-99, -77]],
+  track2: NW_TRACK2, track3: NW_TRACK3,
+  platformW: { x0: -124, x1: -112, z0: -128, z1: -86, y: 7.5 },
+  platformE: { x0: -98, x1: -88, z0: -128, z1: -108, y: 6.9 },
+  signalBox: { x0: -124, x1: -118, z0: -98, z1: -90, y: 9.0 },
+  cab: { x0: -123.4, x1: -118.6, z0: -97.2, z1: -90.8, h: 3.6 },
+  buffers: [-118, -105, -92].map((x) => ({ x, w: 3.2, z0: -146, z1: -143.8, h: 1.7 })),
+  portal: { z: -88.5, text: 'DRYDOCK FREIGHT · TRACK 02' },
+  marquee: 'DRYDOCK FREIGHT · NORTH TERMINAL',
+};
 /** Free-standing arrow boards on the Long Climb cheeks (solid slabs standing on the ramp edge). World-space. */
 export const BOARDS = [
   { id: 'climbArrowW', x: 42.4, z: -30, w: 0.2, d: 5.4, y0: 5.85, y1: 7.35, ry: Math.PI / 2 },
@@ -858,6 +905,45 @@ function poseXZ(p, lx, lz) {
   const s = p.s ?? 1, c = Math.cos(p.ry ?? 0), n = Math.sin(p.ry ?? 0);
   return [p.x + (lx * c + lz * n) * s, p.z + (-lx * n + lz * c) * s];
 }
+
+// ---------- skate furniture: long canopy benches + planter wing ledges ----------
+// One list drives the art (environment.js addSkateFurniture), the collision box (buildSolids) and the grind lines
+// (buildSceneryGrinds), so the three can never drift apart.
+/**
+ * Canopy long bench (canopy-local): a poured skate bench in front of the raked column line (columns + footings end at
+ * z 0.7), spanning the whole 12.6 m roof so twin bays chained roof-to-roof weld into one 25 m line. Steel angle coping
+ * along the open front edge (z1) is the grind line; the kit's short waiting bench stays behind it between the columns.
+ */
+export const CANOPY_BENCH = { z0: 1.2, z1: 1.8, top: 0.52 };
+/**
+ * Skate furniture boxes in world space: { id, kind: 'bench' | 'wing', cx, cz, y (ground), ry, len (local x), dep
+ * (local z), top (height over y), front: local z sign of the coping edge, end: local x sign of a wing's free end }.
+ */
+export const SKATE_FURNITURE = [];
+/** Re-derive SKATE_FURNITURE in place from the current CANOPIES / PLANTERS (the level editor calls this after edits). */
+export function rebuildSkateFurniture() {
+  const out = SKATE_FURNITURE;
+  out.length = 0;
+  const box = (id, kind, p, lx0, lx1, lz0, lz1, top, front, end = 0) => {
+    const [cx, cz] = poseXZ(p, (lx0 + lx1) / 2, (lz0 + lz1) / 2);
+    out.push({ id, kind, cx, cz, y: p.y, ry: p.ry ?? 0, len: lx1 - lx0, dep: lz1 - lz0, top, front, end });
+  };
+  const B = CANOPY_BENCH, W = PLANTER_WING;
+  SCENERY.CANOPIES.forEach((c, i) => {
+    const [a, b] = c.bench ?? [-CANOPY_ROOF.hx, CANOPY_ROOF.hx];
+    box(`canopyBench.${i}`, 'bench', c, a, b, B.z0, B.z1, B.top, 1);
+  });
+  PLANTERS.forEach((p, i) => (p.wings ?? []).forEach((w, e) => {
+    if (!(w > 0)) return;
+    const sx = e ? 1 : -1, l0 = PLANTER_HX - W.tuck, l1 = PLANTER_HX + w;
+    for (const sz of [-1, 1]) {
+      box(`planterWing.${i}.${sx}.${sz}`, 'wing', p, sx > 0 ? l0 : -l1, sx > 0 ? l1 : -l0,
+        sz > 0 ? W.zIn : -PLANTER_HZ, sz > 0 ? PLANTER_HZ : -W.zIn, W.top, sz, sx);
+    }
+  }));
+  return out;
+}
+rebuildSkateFurniture();
 
 /** Kiosk ground: lowest terrain under the front of the bay (same rule environment.js uses to seat the kit art). */
 export function kioskGround(terrain, k) {
@@ -928,9 +1014,13 @@ function buildSolids(terrain) {
   const R = CANOPY_ROOF;
   for (const c of SCENERY.CANOPIES) {
     for (const x of [-5, 0, 5]) box(c, x - 0.45, -0.45, x + 0.45, 0.7, 4.95);  // raked columns (lean toward the cantilever)
-    box(c, -4.6, 0.25, -0.4, 0.75, 0.5);                                           // transit bench
+    box(c, -4.6, 0.25, -0.4, 0.75, 0.5);                                           // kit waiting bench (between columns)
     post(c, -5.9, 6.0, 0.9); post(c, 5.9, 6.0, 0.9);                               // bollards at the roof tip
     roof(c, -R.hx, R.z0, R.hx, R.z1, R.plane(R.z0), R.plane(R.z1), 0.6);           // louvre roof (underside ~4.0 at the fascia)
+  }
+  // long canopy benches + planter wing ledges: one solid block each, top flush with the drawn coping
+  for (const f of SKATE_FURNITURE) {
+    out.push({ cx: f.cx, cz: f.cz, ux: Math.cos(f.ry), uz: -Math.sin(f.ry), hu: f.len / 2, hv: Math.max(MIN_HALF, f.dep / 2), top: f.y + f.top });
   }
   for (const l of SCENERY.LAMPS) { box(l, -0.5, -0.5, 0.5, 0.5, 0.5); box(l, -0.2, -0.2, 0.2, 0.2, 9.6); }
   for (const p of RING_PYLONS) {
@@ -976,6 +1066,16 @@ function buildSolids(terrain) {
     oh.push({ cx: s.x, cz: s.z, ux: 1, uz: 0, hu: s.w / 2, hv: Math.max(MIN_HALF, s.d / 2), top: s.y1, gv: 0, thick: s.y1 - s.y0 });
   }
   for (const b of BOARDS) out.push({ cx: b.x, cz: b.z, ux: 1, uz: 0, hu: Math.max(MIN_HALF, b.w / 2), hv: Math.max(MIN_HALF, b.d / 2), top: b.y1 });
+  // NW Drydock Freight Station: shed piers, terminus buffer stops (on the deck past the coping), signal cab
+  { const N = NW_STATION;
+    for (const z of N.arches) for (const x of [N.pierW, N.pierE]) out.push({ cx: x, cz: z, ux: 1, uz: 0, hu: N.pierHalf, hv: N.pierHalf, top: N.apexY });
+    for (const b of N.buffers) {
+      const cz = (b.z0 + b.z1) / 2;
+      out.push({ cx: b.x, cz, ux: 1, uz: 0, hu: b.w / 2, hv: (b.z1 - b.z0) / 2, top: terrain.heightAt(b.x, b.z1) + b.h });
+    }
+    const c = N.cab;
+    out.push({ cx: (c.x0 + c.x1) / 2, cz: (c.z0 + c.z1) / 2, ux: 1, uz: 0, hu: (c.x1 - c.x0) / 2, hv: (c.z1 - c.z0) / 2, top: N.signalBox.y + c.h });
+  }
   // the canal cable mast's north leg standing on the canal-head seawall / bowl-yard floor
   for (const leg of viaductLegs()) {
     evalSurface(leg.cx, leg.cz, o);
@@ -1070,7 +1170,7 @@ function buildSceneryGrinds(terrain) {
   for (const q of HUB_QUARTERS) {
     const pts = [], [lo, hi] = hubCopingSpan(q), n = Math.max(1, Math.ceil((hi - lo) / 1.5));
     for (let i = 0; i <= n; i++) { const { x, z } = hubQuarterWorld(q, WQ_RUN, lo + (hi - lo) * i / n); pts.push([x, H(x, z), z]); }
-    add(`hubQuarter.${q.id}`, 'coping', pts, { name: 'Dispatch Backstop', vert: true });
+    add(`hubQuarter.${q.id}`, 'coping', pts, { name: q.backstop ? 'Dispatch Backstop' : 'Vert Quarter', vert: true });
   }
   // stair handrails (same geometry environment.js draws): grind the steel
   for (const st of STAIRS) for (const lat of st.rail ?? []) {
@@ -1078,7 +1178,19 @@ function buildSceneryGrinds(terrain) {
     add(`stairRail.${st.id}.${lat}`, 'rail', [-0.45, 0, uEnd, uEnd + 0.45].map(u => { const [px, pz] = at(u); return [px, railY(u), pz]; }));
   }
   // kit scenery lips
-  for (const p of PLANTERS) loop(`planter.${p.x},${p.z}`, p, 3.28, 1.28, p.y + PLANTER_RIM);
+  // planter rim caps: a closed loop, or — with wing ledges — both long coping lines run straight on along the wings
+  // (sampled ~1.5 m so the line reads continuous), plus the bare short ends
+  for (const p of PLANTERS) {
+    const id = `planter.${p.x},${p.z}`, y = p.y + PLANTER_RIM, [w0, w1] = p.wings ?? [0, 0];
+    if (!(w0 > 0) && !(w1 > 0)) { loop(id, p, PLANTER_HX, PLANTER_HZ, y); continue; }
+    const a = -PLANTER_HX - w0, b = PLANTER_HX + w1, n = Math.max(1, Math.ceil((b - a) / 1.5));
+    for (const sz of [-1, 1]) {
+      const pts = [];
+      for (let k = 0; k <= n; k++) { const [x, z] = poseXZ(p, a + (b - a) * k / n, sz * PLANTER_HZ); pts.push([x, y, z]); }
+      add(`${id}.${sz > 0 ? 'front' : 'back'}`, 'ledge', pts);
+    }
+    for (const [sx, w] of [[-1, w0], [1, w1]]) if (!(w > 0)) edge(`${id}.end${sx}`, { ...p, y }, sx * PLANTER_HX, -PLANTER_HZ, 0, sx * PLANTER_HX, PLANTER_HZ, 0);
+  }
   for (const p of RING_PYLONS) loop(`pylon.${p.x},${p.z}`, p, 1.7, 1.2, p.y + 0.9);
   const A = KIOSK_AWNING;
   kioskPoses(terrain).forEach((k, i) => {
@@ -1100,8 +1212,14 @@ function buildSceneryGrinds(terrain) {
       seams.add(key);
       edge(`canopySide.${i}.${sx}`, c, sx * R.hx, R.zb, yb, sx * R.hx, R.zf, yf, 'rail');   // sloped side edges
     }
-    edge(`canopyBench.${i}`, c, -4.55, 0.5, 0.51, -0.45, 0.5, 0.51);               // transit bench top
   });
+  // long canopy benches: steel coping along the open front edge, full span (chained bays share end points -> one line)
+  for (const f of SKATE_FURNITURE) if (f.kind === 'bench') {
+    const c = Math.cos(f.ry), n = Math.sin(f.ry), hl = f.len / 2, fz = f.dep / 2;
+    const at = (lx) => [f.cx + lx * c + fz * n, f.y + f.top, f.cz - lx * n + fz * c];
+    const k = Math.max(1, Math.ceil(f.len / 1.5));
+    add(f.id, 'ledge', Array.from({ length: k + 1 }, (_, j) => at(-hl + f.len * j / k)));
+  }
   // pipe racks: the steel service line + the cable-tray lip bar along the top of every bay (chained bays weld end to end)
   SCENERY.PIPE_RACKS.forEach((r, i) => {
     const hl = PIPE_RACK.L / 2;
@@ -1150,6 +1268,7 @@ export const WEAR = [
   [-2, 13, -2, 32, 2.0], [-2, 32, 10, 40, 1.2],             // Harbor Steps runout
   [-53, -30, -53, 38, 1.1], [-53, 5, -46, 5, 1.0],          // scrap low service lane → plaza stairs
   [49, 44, 49, 106, 1.2],                                   // east lane under the Long Climb
+  [138, -108, 138, -40, 1.4],                               // down the Foundry Drop speed lane
 ];
 const WEAR_K = [1, 0.968, 0.94];
 function wearAt(qx, qz) {
@@ -1235,6 +1354,7 @@ export function buildTerrainMeshes(terrain, { groundMat, wallMat, chunk = 80 } =
   const underSkin = (qx, qz) => {
     const X = qx - HALF_W, Z = qz - HALF_H;
     if (X >= WQ_SKIN_X0 && X + 1 <= WQ_TOE && WALL_QUARTERS.some(q => Z >= q.z0 && Z + 1 <= q.z1)) return true;
+    if (KICKERS.some(k => X >= k.x0 && X + 1 <= k.x1 && Z >= k.z0 && Z + 1 <= k.z1)) return true;
     return HUB_QUARTERS.some(q => {
       const p = hubQuarterLocal(q, X + 0.5, Z + 0.5);
       return p.v > 0 && p.v < q.skin && p.a > q.a0 && p.a < q.a1;

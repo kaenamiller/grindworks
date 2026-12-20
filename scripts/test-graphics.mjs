@@ -167,4 +167,18 @@ test('settings: auto step memory is per device fingerprint', () => {
   assert.equal(S.loadAutoStep('gpuB', st).step, 2);
 });
 
+test('settings: uiScale defaults to auto, scales down on small screens, and normalizes cleanly', () => {
+  assert.equal(S.defaultSettings().uiScale, 'auto');
+  assert.equal(S.autoUiScale(740, 390), 0.65);   // phone landscape
+  assert.equal(S.autoUiScale(960, 600), 0.75);   // small tablet / handheld
+  assert.equal(S.autoUiScale(1200, 720), 0.85);  // tablet / 720p laptop
+  assert.equal(S.autoUiScale(1440, 900), 1);     // standard desktop
+  assert.equal(S.autoUiScale(1920, 1080), 1.2);  // large desktop
+  assert.equal(S.autoUiScale(2560, 1440), 1.5);  // 4K / ultrawide
+  assert.equal(S.resolveUiScale('auto', 740, 390), 0.65);
+  assert.equal(S.resolveUiScale(0.75, 1920, 1080), 0.75);
+  assert.equal(S.normalizeSettings({ uiScale: 0.85 }).uiScale, 0.85);
+  assert.equal(S.normalizeSettings({ uiScale: 99 }).uiScale, 'auto');
+});
+
 console.log(`\n${passed} passed`);

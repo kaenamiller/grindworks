@@ -7,7 +7,8 @@ import { toon, celUniforms } from './toon.js';
 import { PostComposer } from './postprocess.js';
 import { getTerrain, buildTerrainMeshes, waterRects, shoreSegments, WATER_Y, SEABED, RIM_Y, PLANTERS, RING_PYLONS, LAYOUT, PADS, WEAR, QUAY_RAILS, QUAY_RAIL_H, QUAY_RAIL_POST_GAP,
   WALL_BAYS, WALL_RAILS, WALL_RAIL_H, SCENERY, SIGNS, BOARDS, VIADUCT, kioskPoses, stairRailPath,
-  WALL_QUARTERS, WQ_SKIN_X0, WQ_LIP, WQ_TOE, WQ_TAPER, WQ_RUN, HUB_QUARTERS, hubQuarterWorld, hubCopingSpan, hubCheeks, COLORS, evalSurface } from '../world/terrain.js';
+  WALL_QUARTERS, WQ_SKIN_X0, WQ_LIP, WQ_TOE, WQ_TAPER, WQ_RUN, HUB_QUARTERS, hubQuarterWorld, hubCopingSpan, hubCheeks, COLORS, evalSurface,
+  SKATE_FURNITURE, KICKERS, kickerT, NW_STATION } from '../world/terrain.js';
 import { graffitiTag, poster, smokePuff, rippleRing, paintTag, drawNeon } from './textures.js';
 
 const _d = new THREE.Object3D();
@@ -445,8 +446,8 @@ function muralRunGeos(terrain, run, seed) {
   return [g];
 }
 
-// Neon atlas (1024×512): glowing tube lettering + solid LED strip swatches.
-const NE_W = 1024, NE_H = 512;
+// Neon atlas (1024×768): glowing tube lettering + solid LED strip swatches (+ two full-width station rows at y 512..768).
+const NE_W = 1024, NE_H = 768;
 const NEON = {
   grindworks: [0, 0, 1024, 128],
   arrows: [0, 128, 512, 128],
@@ -457,6 +458,8 @@ const NEON = {
   stripCoral: [264, 400, 240, 48],
   stripYellow: [520, 400, 240, 48],
   stripLime: [776, 400, 240, 48],
+  nwTerminus: [0, 512, 1024, 128],
+  track02: [0, 640, 1024, 128],
 };
 let _neAtlas = null;
 function neonAtlas() {
@@ -471,6 +474,8 @@ function neonAtlas() {
   n('flow', 'FLOW', PAL.coral);
   n('grind', 'GRIND', PAL.lime);
   n('plaza', 'PLAZA', PAL.cyan);
+  n('nwTerminus', NW_STATION.marquee, PAL.cyan);
+  n('track02', NW_STATION.portal.text, PAL.coral);
   const s = (k, col) => { const [x, y, w, h] = NEON[k]; g.fillStyle = col; g.fillRect(x - 8, y - 16, w + 16, h + 32); };
   s('stripCyan', PAL.cyan); s('stripCoral', PAL.coral); s('stripYellow', PAL.yellow); s('stripLime', PAL.lime);
   _neAtlas = atlasTex(c);
@@ -801,16 +806,17 @@ function addWallArt(scene) {
   const mu = [], ne = [], decor = [];
   const onZ = (x, y, z, w, h, rect, face = 1) => mu.push(atlasPlane(w, h, rect, MU, MU, x, y, z + face * 0.12, face > 0 ? 0 : Math.PI));
   // giant murals on the foundry cliff over the sunken bowl yard, set into charcoal + coral frames
+  // (sat 0.9 m low so the wall bays hanging off the +10 rim clear the frames)
   for (const [x, i] of [[76, 1], [92, 0]]) {
-    onZ(x, 4.6, -70, 12.5, 6.1, muralRect(i));
-    decor.push(vBox(13.3, 0.4, 0.3, x, 7.85, -69.85, G.char), vBox(13.3, 0.4, 0.3, x, 1.35, -69.85, G.char));
-    decor.push(vBox(0.4, 6.9, 0.3, x - 6.45, 4.6, -69.85, G.char), vBox(0.4, 6.9, 0.3, x + 6.45, 4.6, -69.85, G.char));
-    decor.push(vBox(13.3, 0.16, 0.34, x, 1.1, -69.83, G.coral));
+    onZ(x, 3.7, -70, 12.5, 6.1, muralRect(i));
+    decor.push(vBox(13.3, 0.4, 0.3, x, 6.95, -69.85, G.char), vBox(13.3, 0.4, 0.3, x, 0.45, -69.85, G.char));
+    decor.push(vBox(0.4, 6.9, 0.3, x - 6.45, 3.7, -69.85, G.char), vBox(0.4, 6.9, 0.3, x + 6.45, 3.7, -69.85, G.char));
+    decor.push(vBox(13.3, 0.16, 0.34, x, 0.2, -69.83, G.coral));
   }
   const muM = meshOf(mu, toon(0xffffff, { map: muralAtlas(), alphaTest: 0.35, roughness: 0.9, wear: 0, grime: 0 }));
   if (muM) { muM.receiveShadow = true; muM.userData.noOutline = true; scene.add(muM); }
 
-  // arrows up the long climb, FLOW over the slag chute, PLAZA over the pier
+  // arrows up the long climb, FLOW over the Foundry Drop, PLAZA over the pier
   // (the hero GRINDWORKS neon now lives on the Harbor Steps portal lintel, see placeHarborKit)
   // (boards, sign panels and posts come from terrain.js BOARDS / SIGNS, which also give them their collision)
   for (const b of BOARDS) {
@@ -819,9 +825,9 @@ function addWallArt(scene) {
     ne.push(neonPlane('arrows', 4.8, 1.15, b.x + Math.sin(b.ry) * 0.2, cy, b.z, b.ry));
   }
   for (const sg of SIGNS) {
-    const cy = (sg.y0 + sg.y1) / 2, face = sg.z > 0 ? -1 : 1;      // neon faces back toward the map
+    const cy = (sg.y0 + sg.y1) / 2, face = sg.face ?? (sg.z > 0 ? -1 : 1);   // explicit face, else back toward the map
     decor.push(vBox(sg.w, sg.y1 - sg.y0, sg.d, sg.x, cy, sg.z, G.char));
-    ne.push(neonPlane(sg.neon, sg.w - 0.6, sg.y1 - sg.y0 - 0.3, sg.x, cy, sg.z + face * 0.2, face < 0 ? Math.PI : 0));
+    ne.push(neonPlane(sg.neon, sg.neonW ?? sg.w - 0.6, sg.y1 - sg.y0 - 0.3, sg.x, cy, sg.z + face * 0.2, face < 0 ? Math.PI : 0));
     for (const [px, pz] of sg.posts) decor.push(vBox(sg.postW, sg.postY1 - sg.postY0, sg.postW, px, (sg.postY0 + sg.postY1) / 2, pz, G.slateM));
   }
   add(scene, neonMesh(ne));
@@ -976,6 +982,104 @@ function addWallQuarters(scene) {
   if (body) { body.castShadow = true; body.receiveShadow = true; body.name = 'wallQuarterCoping'; scene.add(body); }
 }
 
+// ---------- skate furniture: long canopy benches, planter wing ledges, launch kickers ----------
+// Everything is drawn from terrain.js SKATE_FURNITURE / KICKERS, the same lists that give the collision blocks, the
+// kicker heightfield and the grind lines, so the art, the physics and the coping can never drift apart.
+const STEEL_LIP = '#aeb6c6';
+function addSkateFurniture(scene) {
+  const body = buildSkateFurnitureMesh();
+  if (body) scene.add(body);
+}
+/** Skate furniture + kicker art as one merged mesh, built from the current SKATE_FURNITURE / KICKERS (null if empty). */
+export function buildSkateFurnitureMesh() {
+  const parts = [];
+  for (const f of SKATE_FURNITURE) {
+    const c = Math.cos(f.ry), n = Math.sin(f.ry), L = f.len, D = f.dep, T = f.top, fz = f.front * D / 2;
+    // local (ox, oz) box -> world, rotated with the furniture
+    const B = (w, h, d, ox, y, oz, color) => parts.push(vBox(w, h, d, f.cx + ox * c + oz * n, f.y + y, f.cz - ox * n + oz * c, color, false, f.ry));
+    if (f.kind === 'bench') {
+      // poured transit-platform skate bench: charcoal kick plate, warm concrete body, cream slab top slightly proud,
+      // ochre end caps, coral paint stripe along the back, steel angle coping on the open front edge (the grind line)
+      B(L, 0.1, D - 0.04, 0, 0.05, 0, G.char);
+      B(L - 0.02, T - 0.18, D - 0.08, 0, 0.1 + (T - 0.18) / 2, 0, G.conc);
+      B(L, 0.08, D + 0.04, 0, T - 0.04, 0, G.cream);
+      for (const sx of [-1, 1]) B(0.14, T - 0.1, D - 0.02, sx * (L / 2 - 0.07), 0.1 + (T - 0.1) / 2 - 0.005, 0, G.ochre);
+      B(L - 0.3, 0.012, 0.1, 0, T + 0.004, -fz * 0.72, G.coral);
+      B(L, 0.06, 0.06, 0, T - 0.025, fz + f.front * 0.01, STEEL_LIP);
+      // every 4 m a slate seat divider (low, sits behind the coping, never on the grind line)
+      for (let x = -L / 2 + 2; x < L / 2 - 1; x += 4) B(0.08, 0.05, D * 0.42, x, T + 0.025, -fz * 0.45, G.slateM);
+    } else {
+      // planter wing ledge: same build-up as the kit planter (slate kick plate, concrete body, coral inlay band,
+      // cream rim cap) so it reads as one long sculpted planter, plus steel angle on the outer coping line
+      B(L, 0.12, D - 0.04, 0, 0.06, 0, G.slateM);
+      B(L, 0.5, D - 0.06, 0, 0.37, 0, G.conc);
+      B(L + 0.004, 0.06, D - 0.02, 0, 0.47, 0, G.coral);
+      B(L, 0.12, D + 0.02, 0, T - 0.06, 0, G.cream);
+      B(L, 0.05, 0.05, 0, T - 0.02, fz + f.front * 0.012, STEEL_LIP);
+      // charcoal end cap on the free end (away from the planter)
+      B(0.08, T - 0.14, D - 0.03, f.end * (L / 2 - 0.035), 0.12 + (T - 0.14) / 2 - 0.005, 0, G.char);
+    }
+  }
+  // kickers: smooth skin sampled straight from the physics surface (+1 cm), sheer sides + back, hazard band at the lip
+  const o = {}, lift = 0.012;
+  const face = [], band = [], sides = [], trim = [], steel = [];
+  for (const k of KICKERS) {
+    const alongX = k.high[1] === 'x', sgn = k.high[0] === '+' ? 1 : -1;
+    const u0 = alongX ? (sgn > 0 ? k.x0 : k.x1) : (sgn > 0 ? k.z0 : k.z1), run = alongX ? k.x1 - k.x0 : k.z1 - k.z0;
+    const a0 = alongX ? k.z0 : k.x0, a1 = alongX ? k.z1 : k.x1;
+    const W = (u, a) => { const along = u0 + sgn * Math.min(Math.max(u, 0.002), run - 0.002); return alongX ? [along, a] : [a, along]; };
+    const base = evalSurface(...(alongX ? [u0 - sgn * 0.6, (a0 + a1) / 2] : [(a0 + a1) / 2, u0 - sgn * 0.6]), o);
+    const S = (u, a) => { const [x, z] = W(u, Math.min(Math.max(a, Math.min(a0, a1) + 0.002), Math.max(a0, a1) - 0.002)); return evalSurface(x, z, o) + lift; };
+    const N = 20, us = Array.from({ length: N + 1 }, (_, i) => run * i / N);
+    const nrm = (u) => { const t = u / run, g = 2 * k.h * t / run; const d = alongX ? [-sgn * g, 1, 0] : [0, 1, -sgn * g]; const l = Math.hypot(...d); return d.map(v => v / l); };
+    const pos = (u, a, y) => { const [x, z] = W(u, a); return [x, y, z]; };
+    const tri = (arr, P, Nn) => { for (const i of [0, 1, 2, 2, 1, 3]) arr.push([P[i], Nn[i]]); };
+    for (let i = 0; i < N; i++) {
+      const ua = us[i], ub = us[i + 1], tgt = kickerT(k, ...W((ua + ub) / 2, (a0 + a1) / 2)) > 0.88 ? band : face;
+      const P = [pos(ua, a0, S(ua, a0)), pos(ub, a0, S(ub, a0)), pos(ua, a1, S(ua, a1)), pos(ub, a1, S(ub, a1))];
+      tri(tgt, P, [nrm(ua), nrm(ub), nrm(ua), nrm(ub)]);
+      // coral edge trim along both face edges (2 mm over the skin)
+      if (tgt === face) for (const [a, b] of [[a0, a0 + Math.sign(a1 - a0) * 0.14], [a1, a1 - Math.sign(a1 - a0) * 0.14]]) {
+        tri(trim, [pos(ua, a, S(ua, a) + 0.003), pos(ub, a, S(ub, a) + 0.003), pos(ua, b, S(ua, b) + 0.003), pos(ub, b, S(ub, b) + 0.003)], [nrm(ua), nrm(ub), nrm(ua), nrm(ub)]);
+      }
+      // side cheeks, pushed 1.5 cm out past the footprint (the sunk terrain walls hide inside)
+      for (const [a, out] of [[a0, -1], [a1, 1]]) {
+        const sgnA = (a1 > a0 ? 1 : -1) * out, ap = a + sgnA * 0.015;
+        const Q = [pos(ua, ap, base), pos(ub, ap, base), pos(ua, ap, S(ua, a) + 0.002), pos(ub, ap, S(ub, a) + 0.002)];
+        const sn = alongX ? [0, 0, sgnA] : [sgnA, 0, 0];
+        tri(sides, Q, [sn, sn, sn, sn]);
+      }
+    }
+    // sheer back under the lip
+    const ul = run + 0.015, top = S(run, a0);
+    const bn = alongX ? [sgn, 0, 0] : [0, 0, sgn];
+    tri(sides, [pos(ul, a0, base), pos(ul, a1, base), pos(ul, a0, top), pos(ul, a1, top)], [bn, bn, bn, bn]);
+    // steel lip angle along the drop edge + charcoal end blocks
+    const V3 = (p) => new THREE.Vector3(...p);
+    steel.push(vc(rodGeo(V3(pos(run - 0.03, a0, top - 0.035)), V3(pos(run - 0.03, a1, top - 0.035)), 0.05, 8), STEEL_LIP));
+    for (const a of [a0, a1]) { const [x, y, z] = pos(run - 0.06, a, top - 0.06); steel.push(vBox(0.14, 0.14, 0.14, x, y, z, G.char)); }
+  }
+  const toGeo = (list, color) => {
+    if (!list.length) return null;
+    const g = new THREE.BufferGeometry(), P = [], Nn = [];
+    // fix winding so every triangle faces along its normal
+    for (let i = 0; i < list.length; i += 3) {
+      const [a, b, c2] = [list[i], list[i + 1], list[i + 2]];
+      const e1 = [b[0][0] - a[0][0], b[0][1] - a[0][1], b[0][2] - a[0][2]], e2 = [c2[0][0] - a[0][0], c2[0][1] - a[0][1], c2[0][2] - a[0][2]];
+      const cr = [e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2], e1[0] * e2[1] - e1[1] * e2[0]];
+      const fwd = cr[0] * a[1][0] + cr[1] * a[1][1] + cr[2] * a[1][2] >= 0;
+      for (const v of fwd ? [a, b, c2] : [a, c2, b]) { P.push(...v[0]); Nn.push(...v[1]); }
+    }
+    g.setAttribute('position', new THREE.Float32BufferAttribute(P, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(Nn, 3));
+    return vc(g, color);
+  };
+  parts.push(toGeo(face, G.cream2), toGeo(band, G.ochre), toGeo(trim, G.coral), toGeo(sides, G.slateM), ...steel);
+  const body = meshOf(parts, vcToonMat());
+  if (body) { body.castShadow = true; body.receiveShadow = true; body.name = 'skateFurniture'; }
+  return body;
+}
+
 // ---------- lived-in ground: multiply-blended grime decals + painted directional chevrons ----------
 // Grime atlas (1024×512, linear multiply factors, white = untouched): 8 cells of 256².
 const GR = { rect: 0, lpatch: 1, strip: 2, round: 3, oil: 4, crack: 5, scuff: 6, white: 7 };
@@ -1094,9 +1198,8 @@ function multiplyMat(map) {
 }
 
 /** Geometry builder for ground-hugging decals (heights sampled from the terrain per vertex). */
-function decalBuilder(terrain) {
+function decalBuilder(terrain, lift = 0.018) {
   const pos = [], uv = [], col = [];
-  const lift = 0.018;
   const H = (x, z) => terrain.heightAt(x, z) + lift;
   /** Oriented rect: centre, along-axis yaw (0 = +x), length l (along), width w, atlas uv rect [u0,v0,u1,v1], subdivisions. */
   function rect(cx, cz, yaw, l, w, uvr, shade = 1, nu = 1, nv = 1) {
@@ -1139,6 +1242,331 @@ const CHEVRONS = [
   // overlook launch apron, pointing into the roll-in
   [-62, 81, 0, 2.2, 3.0, 1],
 ];
+
+// Painted shipping lanes into the two fixed Dispatch Terminals (DISPATCH_HUBS): [lane start x, z, travel dir (dx, dz),
+// length]. Each lane gets a "DISPATCH" stencil (read from the approach), cyan/cream chevrons pointing at the terminal
+// and dashed cyan lane edges. Purely visual (no collision); both run over flat decks clear of the pier hump.
+const DISPATCH_LANES = [
+  { name: 'harborPier', x: 13, z: 105.5, dx: 0, dz: 1, len: 16 },     // y 0: south off the plaza apron, through the portal
+  { name: 'scrapHigh', x: -105, z: -82, dx: 0, dz: -1, len: 36 },    // y +6: north up Track 2 into the terminal mouth (z -118)
+];
+let _laneTex = null;
+function dispatchLaneTex() {
+  if (_laneTex) return _laneTex;
+  const c = document.createElement('canvas');
+  c.width = 1024; c.height = 768;
+  const g = c.getContext('2d'), r = rand(7311);
+  g.clearRect(0, 0, 1024, 768);
+  // row 0 (y 0..256): "DISPATCH" stencil, cyan fill + heavy ink outline, stencil bridges cut through the letters
+  g.font = '900 196px Impact, "Arial Black", sans-serif';
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.lineJoin = 'round'; g.lineWidth = 26; g.strokeStyle = G.char; g.strokeText('DISPATCH', 512, 132, 980);
+  g.fillStyle = G.turq; g.fillText('DISPATCH', 512, 132, 980);
+  g.fillStyle = G.char;
+  for (let x = 70; x < 1000; x += 118) g.fillRect(x, 40, 6, 184);           // stencil bridges
+  // row 1 (y 256..512): left half cyan double chevron, right half cream double chevron; pointing +u
+  [[G.turq, 0], [G.white, 512]].forEach(([col, x00]) => {
+    for (const x0 of [x00 + 40, x00 + 250]) {
+      const y0 = 256;
+      g.beginPath(); g.moveTo(x0, y0 + 24); g.lineTo(x0 + 110, y0 + 24); g.lineTo(x0 + 220, y0 + 128); g.lineTo(x0 + 110, y0 + 232);
+      g.lineTo(x0, y0 + 232); g.lineTo(x0 + 110, y0 + 128); g.closePath();
+      g.lineWidth = 14; g.strokeStyle = G.char; g.stroke(); g.fillStyle = col; g.fill();
+    }
+  });
+  // row 2 (y 512..768): dashed cyan lane edge (4 dashes across u)
+  for (let k = 0; k < 4; k++) { g.fillStyle = G.char; g.fillRect(k * 256 + 20, 560, 176, 160); g.fillStyle = G.turq; g.fillRect(k * 256 + 30, 572, 156, 136); }
+  // light wheel wear everywhere
+  g.globalCompositeOperation = 'destination-out';
+  for (let i = 0; i < 900; i++) { g.fillStyle = `rgba(0,0,0,${0.5 + r() * 0.5})`; g.fillRect(r() * 1024, r() * 768, 2 + r() * 6, 2 + r() * 2); }
+  g.globalCompositeOperation = 'source-over';
+  _laneTex = atlasTex(c);
+  return _laneTex;
+}
+/** Deck paint for the two dispatch lanes (opaque cut-out cel paint, lifted + polygon-offset above every other decal). */
+function addDispatchLanes(scene, terrain) {
+  const b = decalBuilder(terrain, 0.03);
+  // oriented quad on the deck: centre, travel dir t, `along` length (u or v axis per `uAlong`), `across` width, uv rect.
+  // uAlong: texture u runs along travel (chevrons / stripes); otherwise u runs across (stencil text read from the approach).
+  const piece = (cx, cz, tx, tz, along, across, [u0, v0, u1, v1], uAlong, nA = 4, nC = 6) => {
+    const rx = -tz, rz = tx;   // rider's right
+    const P = (a, c) => {      // a in [0,1] along travel (near -> far), c in [0,1] across (left -> right)
+      const x = cx + tx * (a - 0.5) * along + rx * (c - 0.5) * across, z = cz + tz * (a - 0.5) * along + rz * (c - 0.5) * across;
+      return uAlong ? [x, z, u0 + (u1 - u0) * a, v0 + (v1 - v0) * c, 1] : [x, z, u0 + (u1 - u0) * c, v0 + (v1 - v0) * a, 1];
+    };
+    for (let i = 0; i < nA; i++) for (let j = 0; j < nC; j++) {
+      const q = [P(i / nA, j / nC), P((i + 1) / nA, j / nC), P((i + 1) / nA, (j + 1) / nC), P(i / nA, (j + 1) / nC)];
+      // decalBuilder.quad emits (0,2,1)(0,3,2): flip the corner order when it would face down
+      const cr = (q[1][0] - q[0][0]) * (q[3][1] - q[0][1]) - (q[1][1] - q[0][1]) * (q[3][0] - q[0][0]);
+      b.quad(cr > 0 ? q : [q[0], q[3], q[2], q[1]]);
+    }
+  };
+  const ROW = (k) => [0, 1 - (k + 1) / 3, 1, 1 - k / 3];
+  for (const L of DISPATCH_LANES) {
+    const at = (s) => [L.x + L.dx * s, L.z + L.dz * s];
+    // stencil first (closest to the approach), then chevrons stepping into the terminal mouth
+    const [sx, sz] = at(2.2);
+    piece(sx, sz, L.dx, L.dz, 3.0, 7.6, ROW(0), false, 2, 8);
+    let k = 0;
+    for (let s = 6.4; s <= L.len - 1.2; s += 3.4, k++) {
+      const [x, z] = at(s), half = k % 2 ? [0.5, 1 - 2 / 3, 1, 1 - 1 / 3] : [0, 1 - 2 / 3, 0.5, 1 - 1 / 3];
+      piece(x, z, L.dx, L.dz, 2.4, 3.6, half, true);
+    }
+    // dashed edges at +-3.4 m across the lane (one 4-dash texture repeat per ~16 m so long lanes keep the dash rhythm)
+    const nSeg = Math.max(1, Math.round(L.len / 16)), segL = L.len / nSeg;
+    for (const off of [-3.4, 3.4]) for (let i = 0; i < nSeg; i++) {
+      const rx = -L.dz, rz = L.dx, [mx, mz] = at((i + 0.5) * segL);
+      piece(mx + rx * off, mz + rz * off, L.dx, L.dz, segL, 0.28, ROW(2), true, Math.max(8, Math.ceil(segL)), 1);
+    }
+  }
+  const geo = b.geo();
+  if (!geo) return null;
+  const m = toon(0xffffff, { map: dispatchLaneTex(), alphaTest: 0.5, roughness: 0.85, wear: 0, grime: 0, noCache: true });
+  m.polygonOffset = true; m.polygonOffsetFactor = -4; m.polygonOffsetUnits = -8;
+  const mesh = new THREE.Mesh(geo, m);
+  mesh.name = 'dispatchLanes'; mesh.userData.noOutline = true; mesh.renderOrder = 0; mesh.receiveShadow = true;
+  scene.add(mesh);
+  return mesh;
+}
+
+// ---------------------------------------------------------------------------------------------
+// DRYDOCK FREIGHT — NORTH TERMINAL: monumental riveted train shed over the Scrap High Dispatch Terminal.
+// Pure art: the piers, buffer stops and signal cab get their collision from terrain.js buildSolids (NW_STATION).
+// Clearance rule: between x -125.5 and -78.5 nothing hangs below y 16 (riders + the ~15.8 m dispatch gantry),
+// apart from the piers themselves and the signal cab on its deck.
+// ---------------------------------------------------------------------------------------------
+const NW_RED = '#e2363c', NW_CYAN_GLASS = '#8fe9f5', NW_AMBER = new THREE.Color(2.6, 1.35, 0.2), NW_AMBER_OFF = new THREE.Color(0.32, 0.17, 0.04);
+/** Box member from point a to point b ([x, y, z]); `t` is the cross-section along local x, `d` along local z. */
+function nwMember(list, a, b, t, d, color, ext = 0) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], dz = b[2] - a[2], L = Math.hypot(dx, dy, dz);
+  if (L < 1e-4) return;
+  const g = new THREE.BoxGeometry(t, L + ext, d);
+  g.applyQuaternion(_q.setFromUnitVectors(_Y, new THREE.Vector3(dx / L, dy / L, dz / L)));
+  g.translate((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2);
+  list.push(vc(g, color));
+}
+/** Flat x-y polygon (outline [[x, y], ...]) extruded `depth` along z, centred on zc. */
+function nwPlate(list, pts, zc, depth, color) {
+  const sh = new THREE.Shape(pts.map(([x, y]) => new THREE.Vector2(x, y)));
+  const g = new THREE.ExtrudeGeometry(sh, { depth, bevelEnabled: false, curveSegments: 1 });
+  g.translate(0, 0, zc - depth / 2);
+  list.push(vc(g, color));
+}
+function addNwFreightStation(scene, terrain) {
+  const S = NW_STATION;
+  const steel = [], glow = [], glass = [], cabGlass = [], ne = [];
+  // ---- arch geometry: elliptical bowstring truss (tangent vertical at the spring so the legs hug the piers) ----
+  const cx = (S.pierW + S.pierE) / 2, a = (S.pierE - S.pierW) / 2, b = S.apexY - S.springY;
+  const aIn = a - 1.2, yIn0 = S.springY + 3, bIn = S.apexY - 1.3 - yIn0;   // inner chord springs at y 16, x ±23.8
+  const outer = (p) => [cx - a * Math.cos(p), S.springY + b * Math.sin(p)];
+  const inner = (p) => [cx - aIn * Math.cos(p), yIn0 + bIn * Math.sin(p)];
+  const nrm = (p, A, B) => { const nx = -Math.cos(p) / A, ny = Math.sin(p) / B, l = Math.hypot(nx, ny); return [nx / l, ny / l]; };
+  const off = (pt, n, k) => [pt[0] + n[0] * k, pt[1] + n[1] * k];
+  const N = 20, phi = (k) => (k / N) * Math.PI;
+  const z0 = S.arches[0], z1 = S.arches[S.arches.length - 1];
+  const zA = Math.min(z0, z1), zB = Math.max(z0, z1);
+  const RIB_T = 0.55, RIB_D = 0.7;
+
+  for (const z of S.arches) {
+    // piers (footprint ±pierHalf, deck → spring) with plinth, coral head band and charcoal cap
+    for (const px of [S.pierW, S.pierE]) {
+      const w = S.pierHalf * 2, gy = Math.max(S.deckY - 4, Math.min(S.deckY, terrain.heightAt(px, z))) - 0.3;
+      steel.push(vBox(w, 0.9, w, px, gy + 0.45, z, G.conc));
+      steel.push(vBox(w, S.springY - gy - 0.9, w, px, (gy + 0.9 + S.springY) / 2, z, G.slateM));
+      steel.push(vBox(w + 0.08, 0.45, w + 0.08, px, S.springY - 0.75, z, G.coral));
+      steel.push(vBox(w + 0.08, 0.14, w + 0.08, px, S.springY - 1.25, z, G.coral));
+      steel.push(vBox(w + 0.16, 0.3, w + 0.16, px, S.springY - 0.15, z, G.char));
+    }
+    for (let k = 0; k < N; k++) {
+      const p0 = phi(k), p1 = phi(k + 1);
+      const o0 = outer(p0), o1 = outer(p1), i0 = inner(p0), i1 = inner(p1);
+      // matte white outer rib + charcoal-navy inner chord (segments overlap a touch so the curve reads continuous)
+      nwMember(steel, [o0[0], o0[1], z], [o1[0], o1[1], z], RIB_T, RIB_D, G.white, 0.3);
+      nwMember(steel, [i0[0], i0[1], z], [i1[0], i1[1], z], 0.4, 0.5, G.char, 0.2);
+      // truss web: radial posts + Pratt diagonals (mirrored about the apex)
+      if (k > 0) nwMember(steel, [o0[0], o0[1], z], [i0[0], i0[1], z], 0.18, 0.3, G.slate);
+      const [da, db] = k < N / 2 ? [o0, i1] : [o1, i0];
+      nwMember(steel, [da[0], da[1], z], [db[0], db[1], z], 0.14, 0.26, G.slate);
+      // rivet rows on both faces of the rib
+      const n = nrm((p0 + p1) / 2, a, b), m = [(o0[0] + o1[0]) / 2, (o0[1] + o1[1]) / 2];
+      for (const s of [-0.16, 0.16]) for (const f of [-1, 1]) {
+        const r = off(m, n, s);
+        steel.push(vBox(0.09, 0.09, 0.06, r[0], r[1], z + f * (RIB_D / 2 + 0.02), G.slateL));
+      }
+      // gusset plates at the outer nodes
+      if (k > 0) for (const f of [-1, 1]) {
+        const g = vBox(0.7, 0.7, 0.04, o0[0], o0[1], z + f * (RIB_D / 2 + 0.03), G.slateB);
+        steel.push(g);
+      }
+    }
+    // riveted haunch plates fill the truss between rib and chord over each pier head (all x < -125.5 / > -78.5)
+    const h1 = phi(1);
+    for (const mir of [false, true]) {
+      const pts = [outer(0), outer(h1 * 0.5), outer(h1), inner(h1), inner(0)];
+      const P = mir ? pts.map(([x, y]) => [2 * cx - x, y]).reverse() : pts;
+      nwPlate(steel, P, z, 0.36, G.char);
+      const top = mir ? 2 * cx - outer(0)[0] : outer(0)[0];
+      steel.push(vBox(0.9, 0.22, 0.8, top, S.springY + 0.11, z, G.coral));
+    }
+    // cyan LED strips under the inner chord, spring → ~2/3 up each haunch
+    const LED0 = 0.04, LED1 = 1.05, nL = 8;
+    for (const mir of [false, true]) for (let k = 0; k < nL; k++) {
+      const p0 = LED0 + (LED1 - LED0) * (k / nL), p1 = LED0 + (LED1 - LED0) * ((k + 1) / nL);
+      const q0 = off(inner(p0), nrm(p0, aIn, bIn), -0.24), q1 = off(inner(p1), nrm(p1, aIn, bIn), -0.24);
+      const A = mir ? [2 * cx - q0[0], q0[1]] : q0, B = mir ? [2 * cx - q1[0], q1[1]] : q1;
+      nwMember(glow, [A[0], A[1], z], [B[0], B[1], z], 0.08, 0.34, PAL.cyan, 0.04);
+    }
+  }
+
+  // ---- longitudinal ties: eave beams over the piers, purlins on the rib backs, apex bottom-chord tie ----
+  const zLo = zA - RIB_D / 2, zHi = zB + RIB_D / 2;
+  for (const px of [S.pierW, S.pierE]) {
+    steel.push(vBox(0.8, 0.55, zHi - zLo, px, S.springY + 0.25, (zLo + zHi) / 2, G.char));
+    steel.push(vBox(0.84, 0.12, zHi - zLo, px, S.springY - 0.04, (zLo + zHi) / 2, G.coral));
+  }
+  const PURLIN_K = [2, 4, 6, 8, 10, 12, 14, 16, 18];
+  for (const k of PURLIN_K) {
+    const p = phi(k), q = off(outer(p), nrm(p, a, b), 0.45);
+    nwMember(steel, [q[0], q[1], zLo], [q[0], q[1], zHi], 0.3, 0.4, k === 10 ? G.white : G.slateM);
+  }
+  { const q = inner(Math.PI / 2); nwMember(steel, [q[0], q[1] - 0.1, zLo], [q[0], q[1] - 0.1, zHi], 0.3, 0.3, G.char); }
+  // X wind bracing in each bay's crown (well above the clearance line)
+  for (let i = 0; i + 1 < S.arches.length; i++) {
+    const za = S.arches[i], zb = S.arches[i + 1];
+    for (const [ka, kb] of [[7, 9], [11, 13]]) {
+      const A = off(outer(phi(ka)), nrm(phi(ka), a, b), 0.3), B = off(outer(phi(kb)), nrm(phi(kb), a, b), 0.3);
+      nwMember(steel, [A[0], A[1], za], [B[0], B[1], zb], 0.1, 0.1, G.slate);
+      nwMember(steel, [B[0], B[1], za], [A[0], A[1], zb], 0.1, 0.1, G.slate);
+    }
+  }
+
+  // ---- frosted cyan skylight wings over the outer bays (sky-slot over Track 2 left open) ----
+  const GL_OFF = 0.68, nW = 12;
+  for (const [wx0, wx1] of S.roofWings) {
+    const cl = (v) => Math.max(-1, Math.min(1, v));
+    const pA = Math.acos(cl((cx - wx0) / a)), pB = Math.acos(cl((cx - wx1) / a));
+    const pts = [];
+    for (let k = 0; k <= nW; k++) { const p = pA + (pB - pA) * (k / nW); pts.push(off(outer(p), nrm(p, a, b), GL_OFF)); }
+    const pos = [], nor = [];
+    for (let k = 0; k < nW; k++) {
+      const [x0, y0] = pts[k], [x1, y1] = pts[k + 1];
+      const ex = x1 - x0, ey = y1 - y0, l = Math.hypot(ex, ey) || 1, nx = -ey / l, ny = ex / l;
+      const s = ny < 0 ? -1 : 1;   // normal pointing up/out
+      const quad = [[x0, y0, zLo], [x1, y1, zLo], [x1, y1, zHi], [x0, y0, zLo], [x1, y1, zHi], [x0, y0, zHi]];
+      for (const v of quad) { pos.push(...v); nor.push(nx * s, ny * s, 0); }
+    }
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('normal', new THREE.Float32BufferAttribute(nor, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(new Float32Array(pos.length / 3 * 2), 2));
+    glass.push(g);
+    // white glazing bars along z + gutters on the wing edges, and curved transoms mid-bay
+    for (let k = 0; k <= nW; k += 2) {
+      const [x, y] = pts[k];
+      nwMember(steel, [x, y + 0.05, zLo], [x, y + 0.05, zHi], k === 0 || k === nW ? 0.28 : 0.1, k === 0 || k === nW ? 0.22 : 0.1, G.white);
+    }
+    for (let i = 0; i + 1 < S.arches.length; i++) {
+      const zm = (S.arches[i] + S.arches[i + 1]) / 2;
+      for (let k = 0; k < nW; k++) nwMember(steel, [pts[k][0], pts[k][1] + 0.05, zm], [pts[k + 1][0], pts[k + 1][1] + 0.05, zm], 0.1, 0.1, G.white, 0.05);
+    }
+  }
+
+  // ---- south portal header fascia on the z -90 arch: charcoal band (bottom y 17.2) + TRACK 02 neon facing south ----
+  {
+    const zf = S.portal.z, FD = 0.5, yb = 17.2, yt = 20.4;
+    const xIn = (y) => aIn * Math.cos(Math.asin(Math.max(0, Math.min(1, (y - yIn0) / bIn))));   // inner-chord half width at y
+    const left = [], right = [];
+    for (let k = 0; k <= 6; k++) { const y = yb + (yt - yb) * (k / 6), hw = xIn(y) - 0.15; left.push([cx - hw, y]); right.push([cx + hw, y]); }
+    nwPlate(steel, [...right, ...left.reverse()], zf, FD, G.char);
+    const hwb = xIn(yb) - 0.15, hwt = xIn(yt) - 0.15;
+    steel.push(vBox(2 * hwb - 0.4, 0.22, 0.12, cx, yb + 0.16, zf + FD / 2 + 0.06, G.coral));
+    steel.push(vBox(2 * hwt - 0.4, 0.14, 0.12, cx, yt - 0.12, zf + FD / 2 + 0.06, G.white));
+    // raking hangers from the fascia's top edge back up into the arch's inner chord
+    const zArch = S.arches.reduce((m, z) => (Math.abs(z - zf) < Math.abs(m - zf) ? z : m), S.arches[0]);
+    for (const dx of [-16, -8, 0, 8, 16]) {
+      const yc = yIn0 + bIn * Math.sqrt(Math.max(0, 1 - (dx / aIn) ** 2)) - 0.2;
+      nwMember(steel, [cx + dx, yt - 0.2, zf - FD / 2], [cx + dx, yc, zArch], 0.22, 0.22, G.slate);
+    }
+    ne.push(neonPlane('track02', Math.min(26, 2 * hwt - 3), 2.2, cx, (yb + yt) / 2 + 0.05, zf + FD / 2 + 0.08, 0));
+  }
+
+  // ---- Control Signal Cab on the signal box deck ----
+  let beaconM = null;
+  {
+    const C = S.cab, y0 = S.signalBox.y, H = C.h, w = C.x1 - C.x0, d = C.z1 - C.z0, mx = (C.x0 + C.x1) / 2, mz = (C.z0 + C.z1) / 2;
+    const yG0 = y0 + 1.0, yG1 = y0 + 2.9, yF1 = y0 + 3.2, yTop = y0 + H;
+    steel.push(vBox(w, yG0 - y0, d, mx, (y0 + yG0) / 2, mz, G.ochre));                     // ochre base
+    steel.push(vBox(w + 0.06, 0.16, d + 0.06, mx, yG0 - 0.08, mz, G.char));                 // sill
+    steel.push(vBox(w, yF1 - yG1, d, mx, (yG1 + yF1) / 2, mz, G.ochre));                    // head frame
+    const pH = yG1 - yG0, py = (yG0 + yG1) / 2;
+    for (const [x, z] of [[C.x0, C.z0], [C.x1, C.z0], [C.x0, C.z1], [C.x1, C.z1]]) steel.push(vBox(0.26, pH, 0.26, x + (x < mx ? 0.13 : -0.13), py, z + (z < mz ? 0.13 : -0.13), G.ochre));
+    for (const z of [C.z0 + d / 4, mz, C.z0 + 3 * d / 4]) for (const x of [C.x0 + 0.05, C.x1 - 0.05]) steel.push(vBox(0.1, pH, 0.12, x, py, z, G.ochre));
+    for (const z of [C.z0 + 0.05, C.z1 - 0.05]) steel.push(vBox(0.12, pH, 0.1, mx, py, z, G.ochre));
+    cabGlass.push(vc(xfBox(w - 0.1, pH, d - 0.1, mx, py, mz), '#ffffff'));
+    // charcoal roof with overhang + coral fascia trim
+    steel.push(vBox(w + 0.9, yTop - yF1, d + 0.9, mx, (yF1 + yTop) / 2, mz, G.char));
+    steel.push(vBox(w + 0.94, 0.08, d + 0.94, mx, yF1 + 0.06, mz, G.coral));
+    // lever frame along the west window: frame bed + a rank of coloured levers, block shelf over it
+    steel.push(vBox(0.7, 0.55, d - 1.6, C.x0 + 0.9, yG0 + 0.275, mz, G.char));
+    const LEV = [NW_RED, NW_RED, G.ochre, G.white, PAL.cobalt, NW_RED, G.white, G.ochre, NW_RED, PAL.cobalt];
+    for (let i = 0; i < LEV.length; i++) {
+      const z = C.z0 + 1.0 + (i + 0.5) * ((d - 2.0) / LEV.length), tilt = (i % 3 === 1) ? 0.45 : -0.15;
+      nwMember(steel, [C.x0 + 0.9, yG0 + 0.55, z], [C.x0 + 0.9 + Math.sin(tilt) * 0.9, yG0 + 0.55 + Math.cos(tilt) * 0.9, z], 0.07, 0.07, LEV[i]);
+      steel.push(vBox(0.1, 0.12, 0.1, C.x0 + 0.9 + Math.sin(tilt) * 0.9, yG0 + 0.55 + Math.cos(tilt) * 0.9, z, LEV[i]));
+    }
+    steel.push(vBox(0.35, 0.45, d - 1.6, C.x0 + 0.3, yG1 - 0.45, mz, G.slateM));          // block-instrument shelf
+    // roof beacon: base + blinking amber lens
+    steel.push(vBox(0.6, 0.12, 0.6, mx, yTop + 0.06, mz, G.slate));
+    const lensG = new THREE.CylinderGeometry(0.2, 0.24, 0.38, 10).translate(mx, yTop + 0.31, mz);
+    const capG = new THREE.CylinderGeometry(0.12, 0.2, 0.08, 10).translate(mx, yTop + 0.54, mz);
+    steel.push(vc(capG, G.char));
+    const beaconMat = new THREE.MeshBasicMaterial({ color: NW_AMBER.clone(), toneMapped: false, fog: true });
+    beaconM = new THREE.Mesh(lensG, beaconMat);
+    beaconM.name = 'nwCabBeacon'; beaconM.userData.noOutline = true;
+    beaconM.onBeforeRender = () => {
+      const t = (typeof performance !== 'undefined' ? performance.now() : Date.now()) / 1000;
+      beaconMat.color.copy((t % 1.1) < 0.45 ? NW_AMBER : NW_AMBER_OFF);
+    };
+  }
+
+  // ---- hydraulic buffer stops on the terminus deck (front faces at z1, seated on the local ground) ----
+  for (const B of S.buffers) {
+    const gy = terrain.heightAt(B.x, B.z1 - 0.05), top = gy + B.h, dep = B.z1 - B.z0;
+    const zHead = B.z1, yBuf = gy + 1.05, zStock0 = zHead - 1.48, zStock1 = zHead - 0.98;
+    steel.push(vBox(B.w, 0.35, dep, B.x, gy + 0.175 - 0.05, (B.z0 + B.z1) / 2 - 0.1, G.char));        // base sill (back buried)
+    // red/white striped headstock beam
+    const nS = 8, sw = B.w / nS;
+    for (let i = 0; i < nS; i++) steel.push(vBox(sw, 0.7, zStock1 - zStock0, B.x - B.w / 2 + (i + 0.5) * sw, gy + 1.1, (zStock0 + zStock1) / 2, i % 2 ? G.white : NW_RED));
+    steel.push(vBox(B.w + 0.1, 0.1, zStock1 - zStock0 + 0.1, B.x, gy + 1.5, (zStock0 + zStock1) / 2, G.char));
+    // twin hydraulic buffers: body, chrome plunger, round head
+    for (const s of [-1, 1]) {
+      const bx = B.x + s * 0.95;
+      steel.push(vc(new THREE.CylinderGeometry(0.22, 0.22, 0.6, 12).rotateX(Math.PI / 2).translate(bx, yBuf, zHead - 0.68), G.char));
+      steel.push(vc(new THREE.CylinderGeometry(0.14, 0.14, 0.3, 10).rotateX(Math.PI / 2).translate(bx, yBuf, zHead - 0.23), PAL.silver));
+      steel.push(vc(new THREE.CylinderGeometry(0.34, 0.34, 0.08, 16).rotateX(Math.PI / 2).translate(bx, yBuf, zHead - 0.04), G.ochre));
+      // raking strut from the headstock back down to the sill
+      nwMember(steel, [bx, gy + 1.3, zStock0], [bx, gy + 0.2, B.z0 + 0.15], 0.24, 0.24, G.slateM);
+    }
+    // rear posts + red stop lamp on top (reaches the full h)
+    for (const s of [-1, 1]) steel.push(vBox(0.24, top - gy - 0.2, 0.24, B.x + s * (B.w / 2 - 0.15), (gy + top - 0.2) / 2, zStock0 - 0.12, G.slateM));
+    steel.push(vBox(0.5, 0.2, 0.3, B.x, top - 0.1, (zStock0 + zStock1) / 2, G.char));
+    glow.push(vBox(0.3, 0.12, 0.06, B.x, top - 0.1, (zStock0 + zStock1) / 2 + 0.17, NW_RED));
+  }
+
+  // ---- meshes: steel (one draw), LED glow, frosted skylight glass, cab glass, beacon, TRACK 02 neon ----
+  const steelM = meshOf(steel, vcToonMat());
+  if (steelM) { steelM.name = 'nwStationSteel'; steelM.castShadow = true; steelM.receiveShadow = true; scene.add(steelM); }
+  const glowM = meshOf(glow, kitGlowMat());
+  if (glowM) { glowM.name = 'nwStationLed'; glowM.userData.noOutline = true; scene.add(glowM); }
+  const roofMat = toon(NW_CYAN_GLASS, { transparent: true, opacity: 0.35, depthWrite: false, side: THREE.DoubleSide, roughness: 0.25, metalness: 0.1, emissive: 0x1e7f92, emissiveIntensity: 0.35, wear: 0, grime: 0, noCache: true });
+  const roofM = meshOf(glass, roofMat);
+  if (roofM) { roofM.name = 'nwStationSkylight'; roofM.userData.noOutline = true; roofM.renderOrder = 1; scene.add(roofM); }
+  const cabMat = toon(0xffffff, { vertexColors: true, transparent: true, opacity: 0.55, depthWrite: false, roughness: 0.15, metalness: 0.3, emissive: 0x2a5fa8, emissiveIntensity: 0.45, wear: 0, grime: 0, noCache: true });
+  cabMat.color.set(PAL.glass);
+  const cabM = meshOf(cabGlass, cabMat);
+  if (cabM) { cabM.name = 'nwCabGlass'; cabM.userData.noOutline = true; cabM.renderOrder = 1; scene.add(cabM); }
+  if (beaconM) scene.add(beaconM);
+  add(scene, neonMesh(ne));
+}
 
 // Worn ochre safety stripes painted along both edges of the Harbor Steps ramp: [x, z0, z1]
 const RAMP_EDGES = [[-9.3, 0.3, 11.8], [5.3, 0.3, 11.8]];   // inboard of the cheek cells (heightAt goes stepped there)
@@ -1387,8 +1815,12 @@ function buildViaduct(scene) {
   const deckM = new THREE.Mesh(merge(body), vcToonMat());
   deckM.name = 'harborViaduct';
   deckM.castShadow = true; deckM.receiveShadow = true;
+  // 1.56 km of line: one huge bounding sphere centred far from the camera; never let culling drop it.
+  deckM.geometry.computeBoundingSphere();
+  deckM.frustumCulled = false;
   const glowM = new THREE.Mesh(merge(glow), kitGlowMat());
   glowM.userData.noOutline = true;
+  glowM.frustumCulled = false;
   deckM.add(glowM);
   scene.add(deckM);
 
@@ -1422,9 +1854,11 @@ function buildViaduct(scene) {
   pgl.push(vBox(18.6, 0.14, 0.1, px, VIA_Y + 6.1, pz + 0.2, PAL.cyan));
   const portal = meshOf(pg, vcToonMat());
   portal.castShadow = true; portal.receiveShadow = true;
+  portal.frustumCulled = false;
   scene.add(portal);
   const pglM = meshOf(pgl, kitGlowMat());
   pglM.userData.noOutline = true;
+  pglM.frustumCulled = false;
   scene.add(pglM);
   return deckM;
 }
@@ -1600,7 +2034,7 @@ const poseMatrix = (p, m = new THREE.Matrix4()) => {
 };
 
 /** Instance every primitive of a kit asset at `poses`. Returns the created meshes. */
-function placeAsset(group, kit, name, poses, { shadows = false, receive = shadows } = {}) {
+function placeAsset(group, kit, name, poses, { shadows = false, receive = shadows, noCull = false } = {}) {
   const prims = kit.get(name);
   if (!prims || !poses.length) return [];
   return prims.map(({ geo, glow }) => {
@@ -1613,6 +2047,7 @@ function placeAsset(group, kit, name, poses, { shadows = false, receive = shadow
     mesh.castShadow = !glow && shadows;
     mesh.receiveShadow = !glow && receive;
     if (glow) mesh.userData.noOutline = true;
+    if (noCull) mesh.frustumCulled = false;
     group.add(mesh);
     return mesh;
   });
@@ -1735,6 +2170,9 @@ function skylineLayout() {
   return { podiums, towers };
 }
 
+// Level Designer Console (src/editor) hooks: it re-instances the editable kit scenery from the live layout lists.
+export { placeAsset as placeKitAsset, poseMatrix as kitPoseMatrix };
+
 /** Drop the kit into the scene (called once the GLB resolves). */
 function placeHarborKit(scene, kit, trains) {
   const group = new THREE.Group();
@@ -1761,8 +2199,8 @@ function placeHarborKit(scene, kit, trains) {
   for (const k of TOWER_KINDS) placeAsset(group, kit, k, sky.towers.filter(q => q.kind === k));
   // harbor viaduct: cable-stayed masts + T-piers in the water
   const vp = viaductPoses();
-  placeAsset(group, kit, 'CableBridgePylon', vp.masts, { shadows: true });
-  placeAsset(group, kit, 'MonorailPylon', vp.piers);
+  placeAsset(group, kit, 'CableBridgePylon', vp.masts, { shadows: true, noCull: true });
+  placeAsset(group, kit, 'MonorailPylon', vp.piers, { noCull: true });
   // skyway: T-piers every ~48 m, the A-frame cable-stayed tower where it crosses the bay
   const piers = [], p = {};
   for (let s = 20; s < TRACK.len; s += 48) {
@@ -1922,6 +2360,10 @@ function makeRipples(scene, spots) {
   });
   const mesh = new THREE.InstancedMesh(geo, mat, RIPPLE_N);
   mesh.userData.noOutline = true;
+  // Instances are re-scaled every frame, but an InstancedMesh caches its bounding sphere from the first
+  // frame it renders. Stale bounds culled the whole set of rain rings near the viewport edges, so the
+  // circles popped in and out. They are a single cheap draw — never cull.
+  mesh.frustumCulled = false;
   scene.add(mesh);
   const phases = new Float32Array(RIPPLE_N);
   for (let i = 0; i < RIPPLE_N; i++) phases[i] = i / RIPPLE_N;
@@ -2225,7 +2667,10 @@ export function buildEnvironment(scene) {
   addWallArt(scene);
   addSkateDressing(scene, floor.terrain);
   addWallQuarters(scene);
+  addSkateFurniture(scene);
   addGroundDecals(scene, floor.terrain);
+  addDispatchLanes(scene, floor.terrain);
+  addNwFreightStation(scene, floor.terrain);
   addVista(scene);
   const smoke = makePuffs(scene, 'smoke', SMOKE_N);
   const steam = makePuffs(scene, 'steam', 18);
@@ -2378,20 +2823,9 @@ export function buildEnvironment(scene) {
     // keep the build pads unobstructed from the overview camera
     viaduct.visible = !buildView;
   }
-  // Aerial framing: the low viaduct deck is a hero element from street level, but from a camera hovering
-  // well above it (district overviews, crane-style shots) a near-field deck slab just cuts across the frame.
-  // The cable masts stay; the deck, stays and tram drop out while the camera is high over the line.
-  const _cp = new THREE.Vector3();
-  const prevSceneBR = scene.onBeforeRender;
-  scene.onBeforeRender = function (renderer, sc, camera, target) {
-    prevSceneBR?.call(this, renderer, sc, camera, target);
-    if (!camera?.isPerspectiveCamera) return;
-    _cp.setFromMatrixPosition(camera.matrixWorld);
-    const across = Math.abs((_cp.x - VIA.x0) * VIA.nx + (_cp.z - VIA.z0) * VIA.nz);
-    const aerial = _cp.y > VIA_Y + 14 && across < 110;
-    viaduct.visible = !buildView && !aerial;
-    if (aerial) tram.group.visible = false;
-  };
+  // (The old "aerial framing" onBeforeRender hook that hid the deck, stays and tram whenever the camera rose
+  // 14 m above the guideway near the line is gone: cinematic / broadcast / big-air cameras crossed that
+  // threshold mid-shot and the whole bridge popped in and out. The viaduct now always renders.)
 
   function updateWeather(dt) {
     if (weatherMode === 'auto') {

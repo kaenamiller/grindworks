@@ -11,7 +11,8 @@
 //   1. build mode                         -> no skate tags; bottleneck badges on stuck machines
 //   2. bag holds X, a built machine takes X with input room   -> DROP n X   (best machine, 25% hysteresis)
 //   3. bag holds finished goods / contract ship items         -> SHIP n X   (dispatch)
-//   4. a machine has output waiting, bag has room             -> PICK UP n X (secondary)
+//   4. a machine has output waiting, bag has room             -> PICK UP n X at its side OUTPUT BAY
+//                                                                 (secondary, or primary when nothing else)
 //   5. machine starved on trick energy the player is carrying -> FEED HEAT  (secondary, or primary if free)
 //   6. bag empty, nothing ready           -> nearest raw source the active contract needs: an ore seam
 //                                            (GRIND ORE) or a trick-gated MAP.resources node
@@ -69,11 +70,13 @@ export function createGuideState() {
 
 function setSlot(s, kind, piece, item, n, verb, name, x, y, z, dist) {
   s.active = true; s.kind = kind; s.piece = piece; s.item = item; s.n = n; s.verb = verb; s.name = name;
-  s.x = x; s.y = y; s.z = z; s.dist = dist;
+  s.x = x; s.y = y; s.z = z; s.dist = dist; s.ringR = undefined;
 }
 function clearSlot(s) { s.active = false; s.piece = null; s.kind = ''; s.item = ''; }
 
 const anchorY = (p) => (p.y0 ?? 0) + (p.def?.labelY ?? 4.8) + 1.9;
+const BAY_TAG_Y = 3.0;    // world tag height over a side Output Bay pad
+const INTAKE_TAG_Y = 3.4; // world tag height over a hall's front intake mouth
 
 /** Refresh the contract-derived scratch sets (wanted ship items + raw seam types). */
 function readContracts(progression, st) {
@@ -129,7 +132,11 @@ export function resolveGuide(game, st) {
       if (!s || !(s.seconds >= BNECK_MIN_SECONDS)) continue;
       const b = st.bneck[st.bneckN++];
       b.piece = p; b.x = p.cx; b.y = anchorY(p) - 1.2; b.z = p.cz;
-      if (s.kind === 'output') { b.text = 'OUTPUT FULL'; b.tone = 'out'; }
+      if (s.kind === 'output') {
+        b.text = 'OUTPUT BAY FULL'; b.tone = 'out';
+        const bay = world.outputBayCenter?.(p);
+        if (bay) { b.x = bay.x; b.y = bay.y + BAY_TAG_Y; b.z = bay.z; }
+      }
       else if (s.kind === 'input') { b.text = `NEEDS ${s.items.map(upper).join(' + ')}`; b.tone = 'in'; }
       else { b.text = `NEEDS ${s.flavors.map((f) => ENERGY_LABEL[f] ?? upper(f)).join(' + ')}`; b.tone = 'energy'; }
     }
@@ -189,21 +196,28 @@ export function resolveGuide(game, st) {
   const P = st.primary, S = st.secondary;
   if (bestP) {
     const n = counts[bestItem];
+    // Drops point at the hall's front intake mouth; ships at the Dispatch Terminal itself.
+    const at = bestKind === 'drop' ? world.intakePoint?.(bestP) : null;
+    const tx = at?.x ?? bestP.cx, tz = at?.z ?? bestP.cz;
     setSlot(P, bestKind, bestP, bestItem, n, bestKind === 'ship' ? 'SHIP' : 'DROP', bestKind === 'ship' ? 'DISPATCH' : upper(MACHINE_NAME[bestP.machine.kind] ?? bestP.type),
-      bestP.cx, anchorY(bestP), bestP.cz, Math.hypot(bestP.cx - sx, bestP.cz - sz));
+      tx, at ? at.y + INTAKE_TAG_Y : anchorY(bestP), tz, Math.hypot(tx - sx, tz - sz));
   } else clearSlot(P);
 
   // ---- secondary: pick up waiting output, else feed starved energy ----
   clearSlot(S);
   if (used < cap) {
-    let sp = null, sd = Infinity;
+    // Finished goods wait on the hall's side Output Bay: point straight at the pad, not the hall.
+    let sp = null, sd = Infinity, sx2 = 0, sy2 = 0, sz2 = 0;
     for (const p of world.machinePieces) {
       const m = p.machine;
       if (!m?.recipe || p === P.piece || !(m.outBuf > 0)) continue;
-      const d = Math.hypot(p.cx - sx, p.cz - sz);
-      if (d < sd) { sd = d; sp = p; }
+      const bay = world.outputBayCenter?.(p);
+      const bx = bay?.x ?? p.cx, bz = bay?.z ?? p.cz;
+      const d = Math.hypot(bx - sx, bz - sz);
+      if (d < sd) { sd = d; sp = p; sx2 = bx; sz2 = bz; sy2 = bay ? bay.y + BAY_TAG_Y : anchorY(p); }
     }
-    if (sp) setSlot(S, 'pickup', sp, sp.machine.recipe.output, Math.min(sp.machine.outBuf, cap - used), 'PICK UP', upper(MACHINE_NAME[sp.machine.kind] ?? sp.type), sp.cx, anchorY(sp), sp.cz, sd);
+    // Nothing to drop or ship: the pickup becomes the primary target (ground chevrons + world tag on the bay).
+    if (sp) setSlot(P.active ? S : P, 'pickup', sp, sp.machine.recipe.output, Math.min(sp.machine.outBuf, cap - used), 'PICK UP', `${upper(MACHINE_NAME[sp.machine.kind] ?? sp.type)} OUTPUT BAY`, sx2, sy2, sz2, sd);
   }
   if (!S.active || !P.active) {
     let ep = null, ed = Infinity, ef = '';
@@ -216,7 +230,7 @@ export function resolveGuide(game, st) {
       const d = Math.hypot(p.cx - sx, p.cz - sz);
       if (d < ed) { ed = d; ep = p; ef = f; }
     }
-    if (ep) setSlot(P.active ? S : P, 'energy', ep, ef, 0, 'FEED', upper(MACHINE_NAME[ep.machine.kind] ?? ep.type), ep.cx, anchorY(ep), ep.cz, ed);
+    if (ep && !(P.active && S.active)) setSlot(P.active ? S : P, 'energy', ep, ef, 0, 'FEED', upper(MACHINE_NAME[ep.machine.kind] ?? ep.type), ep.cx, anchorY(ep), ep.cz, ed);
   }
 
   // 6. empty bag, nothing ready: the nearest raw source the active contract needs
@@ -242,8 +256,14 @@ export function resolveGuide(game, st) {
       setSlot(P, 'node', null, node.type, 0, RESOURCE_PROMPT[node.type] ?? 'HARVEST', `${upper(ITEMS[node.type]?.label ?? node.type)} ${node.type === 'carbon' ? 'GRATES' : node.type === 'copper' ? 'CONDUIT' : 'PODS'}`,
         c.x, c.y + 2.4, c.z, Math.hypot(c.x - sx, c.z - sz));
     } else if (best >= 0) {
-      const i = best % GRID_W, j = (best - i) / GRID_W, cx = -HALF_W + (i + 0.5) * CELL, cz = -HALF_H + (j + 0.5) * CELL;
+      let i = best % GRID_W, j = (best - i) / GRID_W, cx = -HALF_W + (i + 0.5) * CELL, cz = -HALF_H + (j + 0.5) * CELL;
+      // Anchor on the whole excavation, not the nearest 2 m cell: the nearest cell changes every couple of metres
+      // as you skate past a pit, which made the pulsing HDR ground ring / beacon / marker hop from cell to cell
+      // over the pit ("circles popping in and out" whenever the pit was off to the side of the screen).
+      const pit = world.orePits?.find((p) => cx >= p.x0 && cx <= p.x1 && cz >= p.z0 && cz <= p.z1);
+      if (pit) { cx = pit.cx; cz = pit.cz; }
       setSlot(P, 'seam', null, bt, 0, 'GRIND', `${upper(ITEMS[bt]?.label ?? bt)} SEAM`, cx, world.baseHeightAt(cx, cz) + 2.4, cz, Math.hypot(cx - sx, cz - sz));
+      if (pit) P.ringR = Math.hypot(pit.x1 - pit.x0, pit.z1 - pit.z0) / 2 + 0.8;   // one steady ring round the opening
     }
   }
 

@@ -268,7 +268,7 @@ export class Minimap {
     }
     ctx.setLineDash([]);
 
-    // Fixed Dispatch Terminals (3-Hub Triangle): a bold gold footprint + rail stripe, dimmed behind a locked gate.
+    // Fixed Dispatch Terminals (Harbor Pier + NW Freight Station): a bold gold footprint + rail stripe, dimmed behind a locked gate.
     for (const p of this.world.machinePieces) {
       if (!p.static || p.machine?.kind !== 'ship') continue;
       const open = this.world.isZoneUnlockedAt(p.cx, p.cz);

@@ -1,5 +1,6 @@
 // Recipes + machine simulation. Machines are fed by actors (player OR ghosts) passing through their zone:
-// they deposit matching cargo, donate trick energy from the current combo, and pick up finished goods.
+// they deposit matching cargo and donate trick energy in the hall's intake / trick zone, and pick up finished goods
+// on the hall's separate side Output Bay (ctx.mode 'in' / 'out'; no mode = legacy single-zone behaviour).
 import { BAG_CAP, ECONOMY, ITEMS } from '../config.js';
 
 export const IN_CAP = 12, OUT_CAP = 12, ENERGY_CAP = 60;
@@ -322,6 +323,7 @@ function chargeBowl(m, actor, trick, ctx) {
 export function machineTouch(m, actor, stats, trickArg = false, ctx = null) {
   const pops = [];
   const trick = touchTrick(trickArg);
+  const mode = ctx?.mode ?? null; // 'in' = intake / trick zone only · 'out' = side Output Bay only · null = legacy (both)
   if (m.kind === 'stash') return stashTouch(m, actor, trick.grinding, pops);
   if (m.kind === 'ship') {
     if (actor.bag.length === 0) return pops;
@@ -339,6 +341,7 @@ export function machineTouch(m, actor, stats, trickArg = false, ctx = null) {
   normalizeMachine(m);
   const r = m.recipe;
   if (!r) return pops;
+  if (mode === 'out') return pickupOutput(m, actor, r, pops);
   const need = r.depositTrick ?? null;
   const combo = need === 'combo';
   let chargeCue = false;
@@ -394,6 +397,7 @@ export function machineTouch(m, actor, stats, trickArg = false, ctx = null) {
       actor.tally[f] = Math.max(0, amt - use);
       if (actor.tally[f] < 1e-6) actor.tally[f] = 0;
       gaveEnergy = true;
+      m.lastStoke = sf; m.lastFeedGhost = !!actor.isGhost; m.lastFeedMult = actor.mult || 1;
       pops.push({ text: `+${give.toFixed(give % 1 ? 1 : 0)} ${f.toUpperCase()}`, flavor: f });
       actor.onTallyChanged?.();
     }
@@ -435,6 +439,21 @@ export function machineTouch(m, actor, stats, trickArg = false, ctx = null) {
     }
   }
 
+  // Split flow: the intake / trick zone never hands out finished goods — they wait on the side Output Bay.
+  let got = 0;
+  if (mode === 'in') {
+    if (m.outBuf > 0 && actor.bag.length < (actor.bagCap ?? BAG_CAP)) {
+      teach(m, actor, stats, { ...ctx, pieceId: `${ctx?.pieceId ?? 'm'}:bay` }, `${r.output.toUpperCase()} READY · ROLL THE SIDE OUTPUT BAY`, BAY_HINT_COLOR, pops, 4);
+    }
+  } else got = takeOutput(m, actor, r, pops);
+  if (dep || got) { actor.onBagChanged?.(); m.pulse = 1; }
+  if (dep || got || gaveEnergy) actor.noteActivity?.(dep || gaveEnergy ? 'deposit' : 'pickup');
+  return pops;
+}
+
+const BAY_HINT_COLOR = '#5cffd0';
+/** Move finished goods (Masterwork first) from the machine's output buffer into the bag. Returns the count. */
+function takeOutput(m, actor, r, pops) {
   let got = 0, gotMw = 0;
   const cap = actor.bagCap ?? BAG_CAP;
   while (m.outBuf > 0 && actor.bag.length < cap) {
@@ -443,10 +462,29 @@ export function machineTouch(m, actor, stats, trickArg = false, ctx = null) {
     m.outBuf--; actor.bag.push(r.output); got++;
   }
   if (gotMw) addMasterwork(actor, r.output, gotMw);
-  if (got) pops.push({ text: `+${got} ${r.output.toUpperCase()}${gotMw ? ` ✦${gotMw}` : ''}`, item: r.output });
-  if (dep || got) { actor.onBagChanged?.(); m.pulse = 1; }
-  if (dep || got || gaveEnergy) actor.noteActivity?.(dep || gaveEnergy ? 'deposit' : 'pickup');
+  if (got) { pops.push({ text: `+${got} ${r.output.toUpperCase()}${gotMw ? ` ✦${gotMw}` : ''}`, item: r.output, pickup: true }); m.bayPulse = 1; }
+  return got;
+}
+/** Side Output Bay touch: free pass-through pickup (no trick), never deposits or takes energy. */
+function pickupOutput(m, actor, r, pops) {
+  const got = takeOutput(m, actor, r, pops);
+  if (got) { actor.onBagChanged?.(); m.pulse = 1; actor.noteActivity?.('pickup'); }
   return pops;
+}
+
+/**
+ * Live operating readout for the hall marquee: craft speed, overclock tier, trick-energy charge (0..1 of the next
+ * craft's energy) and the stoke factor of the last feed (how hard the last skater / Ghost combo pumped energy in).
+ */
+export function machineEfficiency(m, stats) {
+  if (!m?.recipe) return { speed: 1, tier: 0, tierName: '', charge: 0, stoke: 1, ghost: false, circuit: 0, rush: false };
+  let charge = 1;
+  for (const [f, need] of Object.entries(m.recipe.energy || {})) charge = Math.min(charge, (m.energy?.[f] || 0) / Math.max(1e-6, need));
+  return {
+    speed: machineSpeedMul(m, stats), tier: m.overclockTier || 0, tierName: OVERCLOCK_NAMES[m.overclockTier || 0] || '',
+    charge: Math.max(0, Math.min(1, charge)), stoke: Number.isFinite(m.lastStoke) ? m.lastStoke : 1, ghost: !!m.lastFeedGhost,
+    circuit: m.circuitBonus || 0, rush: !!stats?.isRushActive?.(),
+  };
 }
 
 export function canStart(m) {
@@ -463,6 +501,7 @@ export function machineUpdate(m, dt, stats) {
   if (m.kind === 'ship' || m.kind === 'stash') return false;
   normalizeMachine(m);
   m.pulse = Math.max(0, m.pulse - dt * 2);
+  if (m.bayPulse) m.bayPulse = Math.max(0, m.bayPulse - dt * 1.6);
   if (m.bowlCharge != null) {
     // Assembly Bowl: charge holds while someone is skating it, then bleeds off gently after 6 s idle.
     m.bowlIdle = (m.bowlIdle || 0) + dt;
@@ -491,6 +530,7 @@ export function machineUpdate(m, dt, stats) {
       m.progress = 0;
       m.outBuf++;
       m.made++;
+      m.bayPulse = 1; m.dropPulse = 1;
       stats?.craft?.(r.output);
       // REDLINE: 25% chance of a free bonus item (never overfills).
       if (m.overclockTier === 2 && Math.random() < 0.25 && m.outBuf < OUT_CAP - 1) {
@@ -541,7 +581,7 @@ export function machineStatus(m) {
     if (m.masterworkPending) tags.push('✦');
     return tags.length ? `Working… · ${tags.join(' · ')}` : 'Working…';
   }
-  if (m.outBuf >= OUT_CAP) return 'Output full — come pick it up';
+  if (m.outBuf >= OUT_CAP) return 'Output full — roll the side Output Bay';
   const missIn = missingInputs(m);
   if (missIn.length) {
     const how = { grind: 'grind', manual: 'manual', flip: 'flip/spin', grab: 'grab', combo: 'combo ×3' }[m.recipe?.depositTrick];

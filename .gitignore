@@ -13,3 +13,5 @@ vo-audition.html
 adlibs-preview.html
 art/
 scripts/__pycache__/
+.env
+.env.*

@@ -252,6 +252,22 @@
       </div>
     </div>
 
+    <div id="rider-modal" class="hidden" role="dialog" aria-modal="true" aria-label="Choose Your Skater">
+      <div id="rider-card" class="glass">
+        <div class="sv-head">
+          <span class="sv-tag">NEW RUN</span>
+          <span class="sv-title">CHOOSE YOUR SKATER</span>
+          <span id="rd-sub">Pick your drydock rider before dropping in</span>
+          <button type="button" class="sv-x" data-rd="close" title="Cancel">CANCEL <kbd data-kb="Esc" data-pad="B">Esc</kbd></button>
+        </div>
+        <div id="rd-grid"></div>
+        <div class="rd-foot">
+          <span class="rd-hint">Click or use <b>←/→</b> to choose · <b>Enter</b> / pad <b>A</b> to drop in · <b>Esc</b> / pad <b>B</b> cancels</span>
+          <button type="button" class="rd-go" id="rd-confirm" data-rd="go">DROP IN</button>
+        </div>
+      </div>
+    </div>
+
     <div id="save-modal" class="hidden" role="dialog" aria-modal="true" aria-label="Save / Load">
       <div id="save-card" class="glass">
         <div class="sv-head">
@@ -259,6 +275,10 @@
           <span class="sv-title" id="sv-title">LOAD GAME</span>
           <span id="sv-sub"></span>
           <button type="button" class="sv-x" data-sv="close" title="Close">CLOSE <kbd data-kb="Esc" data-pad="B">Esc</kbd></button>
+        </div>
+        <div id="sv-create" class="sv-create hidden">
+          <input id="sv-new-name" class="sv-label sv-new-input" type="text" maxlength="32" spellcheck="false" autocomplete="off" placeholder="Enter save name..." aria-label="Save name">
+          <button type="button" class="sv-go" id="sv-new-go" data-sv="save-new">SAVE</button>
         </div>
         <div id="sv-list"></div>
         <div class="sv-foot" id="sv-foot"></div>
@@ -277,6 +297,7 @@
           <button type="button" data-tab="graphics" class="on">GRAPHICS</button>
           <button type="button" data-tab="audio">AUDIO</button>
           <button type="button" data-tab="gameplay">GAMEPLAY</button>
+          <button type="button" data-tab="dev" id="st-tab-dev">DEV</button>
           <span class="st-tabhint"><kbd data-kb="Q" data-pad="LB">Q</kbd><kbd data-kb="E" data-pad="RB">E</kbd> tabs · <kbd data-kb="←→" data-pad="◀▶">←→</kbd> change</span>
         </div>
         <div id="st-body"></div>
@@ -319,7 +340,7 @@
             <div class="card c4">
               <h3>PAD</h3>
               <p><b>A</b> ollie / wallie / plant · <b>X</b> flip · <b>B</b> grab · <b>Y</b> grind / wallride · <b>LT/RT</b> switch / revert · stick <b>Up-Down</b> manual</p>
-              <p><b>START</b> record · <b>SELECT</b> build</p>
+              <p><b>START</b> pause menu · <b>LS+RS</b> record · <b>SELECT</b> build</p>
               <p>Build: stick cursor · <b>A</b> place · <b>B</b> delete · <b>Y</b> rotate · <b>X</b> snap · <b>LB/RB</b> piece · <b>LS</b> category</p>
             </div>
           </div>

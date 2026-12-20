@@ -40,6 +40,19 @@ export const PHYS = {
   sketchySpeed: 0.8,    // speed multiplier on a sketchy save
 };
 
+// THPS Boneless: while charging an Ollie, double-tap Up (D-pad / W / ArrowUp / stick flick) then release Ollie
+export const BONELESS = {
+  tapWindow: 0.32,      // max seconds between the two Up presses
+  armWindow: 0.5,       // the double-tap stays armed this long while Ollie is held
+  ollieGrace: 0.12,     // Ollie pressed this soon after the double-tap still counts as "held"
+  popMult: 1.34,        // vertical pop x a normal ollie at the same charge
+  minCharge: 0.5,       // charge floor, so a quick crouch still gets a real Boneless
+  lipMult: 1.34,        // lip pop (PHYS.lipBonus part) x this off a ramp / quarter lip
+  lipExtra: 0.22,       // plus this x ollieVel on top at the lip
+  points: 250,
+  poseTime: 0.3,        // brief grab-style tuck after the pop
+};
+
 export const REVERT = {
   window: 0.25,        // trigger timing either side of vert touchdown
   duration: 0.24,      // stance pivot animation
@@ -124,6 +137,14 @@ export const FLAVORS = {
   spin: { label: 'SPIN', icon: '🌀', color: '#3a9aab', desc: 'flips + spins' },
   lift: { label: 'LIFT', icon: '⬆', color: '#8a9a3a', desc: 'grabs + air' },
   pressure: { label: 'PRESS', icon: '🔩', color: '#b85a7a', desc: 'manuals' },
+};
+
+/** HUD trick-energy accents + 24×24 SVG icon paths (shared by the DOM HUD tally and the in-world hall marquees). */
+export const FLAVOR_HUD = {
+  heat: { color: '#ff7a3d', trick: 'GRINDS', path: 'M12 2c1 4 6 6 6 12a6 6 0 0 1-12 0c0-3 2-5 3-7 0 3 1 4 2 4 0-4-1-6 1-9z' },
+  spin: { color: '#3ae8b0', trick: 'FLIPS', path: 'M12 3a9 9 0 1 1-8.5 6h3.2A6 6 0 1 0 12 6V3zm0 6a3 3 0 1 1 0 6 3 3 0 0 1 0-6z' },
+  lift: { color: '#36e2ff', trick: 'GRABS', path: 'M12 3 4 12h5v9h6v-9h5z' },
+  pressure: { color: '#a77bff', trick: 'MANUALS', path: 'M4 3h16v4h-6v5h4l-6 7-6-7h4V7H4zM3 20h18v2H3z' },
 };
 
 export const ITEMS = {

@@ -79,8 +79,10 @@ export class TouchControls {
         <p class="t-legend">Drag to pan · pinch to zoom · tap to place</p>
         <div class="t-util">
           ${btn('data-pulse="menu"', 'PAUSE')}
+          ${btn('data-pulse="rotate"', '↻ ROTATE')}
           ${btn('data-pulse="rotCamL"', '↺ TURN')}
           ${btn('data-pulse="rotCamR"', 'TURN ↻')}
+          ${btn('data-cancel-rail="1" data-role="cancel-rail" hidden', '✕ RAIL')}
           ${btn('data-pulse="undo"', 'UNDO')}
           ${btn('data-pulse="mode"', 'SKATE')}
         </div>
@@ -97,6 +99,8 @@ export class TouchControls {
     this.pro = q('.t-pro');
     this.tip = q('.t-tip');
     this.buildBar = q('.t-build');
+    this.buildLegend = q('.t-legend');
+    this.cancelRailBtn = q('[data-role="cancel-rail"]');
     this.specialBtn = q('[data-role="special"]');
     this.recBtn = q('[data-role="rec"]');
 
@@ -128,6 +132,19 @@ export class TouchControls {
     for (const el of [this.zone, this.jumpZone, this.top]) el.hidden = build;
     this.pro.hidden = build || cruise;
     this.buildBar.hidden = !build;
+    if (build && this.buildLegend) {
+      const b = game.build;
+      const pending = !!b?.touchRailPending;
+      if (this.cancelRailBtn) this.cancelRailBtn.hidden = !pending;
+      const msg = pending
+        ? 'Rail start set — drag to pan · tap end point'
+        : b?.tool === 'rail'
+          ? 'Drag to pan · pinch to zoom · tap start & end to lay rail'
+          : b?.tool === 'delete'
+            ? 'Drag to pan · pinch to zoom · tap a piece to delete'
+            : 'Drag to pan · pinch to zoom · tap to place';
+      if (this.buildLegend.textContent !== msg) this.buildLegend.textContent = msg;
+    }
     if (!build) {
       const w = this.top.offsetWidth;
       if (w && w !== this._topW) { this._topW = w; document.body.style.setProperty('--top-w', `${w + 10}px`); }
@@ -171,6 +188,11 @@ export class TouchControls {
     if (b.dataset.special) {
       if (this.input.specialArmed()) this.input.disarmSpecial();
       else this.input.armSpecial();
+      b.classList.add('is-down');
+      return;
+    }
+    if (b.dataset.cancelRail) {
+      this.game?.build?.cancelTouchRail?.();
       b.classList.add('is-down');
       return;
     }

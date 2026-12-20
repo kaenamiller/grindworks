@@ -165,13 +165,15 @@ export class Recorder {
     let k = 0;
     for (let i = this.checkpoints.length - 1; i >= 0; i--) if (this.checkpoints[i].t <= this.t - minBack) { k = i; break; }
     const cp = this.checkpoints[k];
+    // bails in the erased stretch never happened: hand their spilled bags back
+    const spills = this.events.slice(cp.eventLen).filter((e) => e.type === 'bail' && e.spill).map((e) => e.spill);
     this.frames.length = cp.frameLen;
     this.events.length = cp.eventLen;
     this.t = cp.t; this.acc = 0; this._lastCpT = cp.t;
     this.armed = false; this._prev = null; // re-arm after leaving the ring again
     this.checkpoints.length = k + 1;
     this.rewindsLeft--;
-    return { state: cp.state, t: cp.t, rewindsLeft: this.rewindsLeft };
+    return { state: cp.state, t: cp.t, rewindsLeft: this.rewindsLeft, spills };
   }
 
   /** Restart the take from its original start point, keeping the retake link. */
@@ -231,7 +233,7 @@ export class Recorder {
       fr[o] += ex * w; fr[o + 1] += ey * w; fr[o + 2] += ez * w;
       fr[o + F.flags] = fr[o + F.flags] | FLAG.blend;
     }
-    return { frames: fr, events: this.events.slice(), duration: n / RECORD_HZ };
+    return { frames: fr, events: this.events.map(({ spill, ...e }) => e), duration: n / RECORD_HZ };
   }
 
   cancel() { this.active = false; this.frames = []; this.events = []; this.checkpoints = []; }
@@ -429,10 +431,21 @@ export class Ghost {
     else if (e.type === 'mult') { a.mult = e.m; }
     else if (e.type === 'comboEnd') { a.resetTally(); a.mult = 1; }
     else if (e.type === 'special') { a.special = !!e.on; }
+    else if (e.type === 'maglift') {
+      // Recorded Mag-Lift launch: the frames already carry the flight and the 'gain' event the LIFT; show the kick.
+      if (this._fx && this.model?.root.visible) { const p = this.model.root.position; this._fx.sparks(p.x, p.y + 0.3, p.z, 0x28d8ff, 14, 6); }
+    }
+    else if (e.type === 'bail') {
+      const n = a.bag.length;
+      a.spillBag();
+      a.resetTally(); a.mult = 1;
+      if (n && this._fx && this.model?.root.visible) { const p = this.model.root.position; this._fx.pop(p.x, p.y + 2.2, p.z, `SPILLED -${n}`, '#ff5a3b', true); }
+    }
   }
 
   update(dt, world, stats, fx, now) {
     if (!this.enabled) { this.model.root.visible = false; return; }
+    this._fx = fx;
     let s;
     this.phase = Math.max(0, this.phase - dt);
     this.mat.uniforms.phase.value = this.phase / PHASE_TIME; this.mat.uniforms.clock.value = now;
@@ -513,6 +526,7 @@ export class Ghost {
     const a = this.actor;
     if (this.broken >= 0) return { status: 'broken', label: 'BROKEN — path blocked' };
     if (!this.enabled) return { status: 'off', label: 'PAUSED' };
+    if (this.events.some((e) => e.type === 'bail')) return { status: 'bails', label: 'BAILS — spills its bag every loop, re-record it' };
     if (a.bag.length >= (a.bagCap ?? 6) && this.loops - this.lastInteractLoop >= 1) return { status: 'jammed', label: 'BAG JAMMED — nowhere to drop' };
     if (this.loops >= 2 && (a.interactions || 0) === 0) return { status: 'idle', label: 'NO CONTACT — misses gates' };
     return { status: 'ok', label: `OK · ×${this.peakMult}` };

@@ -8,9 +8,7 @@
 //     clamped above terrain / solids / pieces, ending exactly on the live chase-cam pose (zero-pop handoff);
 //   · UI: the #broadcast overlay (letterbox, skip pill, GRIND FM radio card, timed subtitles) via HUD helpers.
 //
-// The clock is always our own frame clock, gently pulled toward audio.currentTime while the clip plays, so a muted
-// game, a blocked autoplay, a failed load or a headless browser all fall back to a timer-driven cutscene that
-// still ends on time and never hangs.
+// A bounded pause in the cutscene clock gives the voice a chance to start or recover before the camera moves on.
 import * as THREE from 'three';
 
 /** Pirate-radio voice chain, applied live over the clean clips. */
@@ -30,8 +28,19 @@ const WET_MAKEUP = 1.18;
 const COMP_ATTACK = 0.004;
 const COMP_RELEASE = 0.14;
 const SKIP_DEBOUNCE = 0.35;  // s: the press that started a New Game can't skip frame 1
+const VO_WAIT_MS = 2400;
+const BUFFER_TIMEOUT_MS = 3000;
+const fallbackUrl = (url) => url.replace(/\.m4a$/, '.mp3');
 const DEFAULT_FOV = 56;
 const CAM_CLEAR = 1.2;       // m above terrain / solids / pieces (same margin as the chase cam)
+
+// New Game music drop. LYRIC_START_S was measured on music/I Mine Ore at the Factory.m4a (mid/side vocal-band energy +
+// spectrogram: steady synth pads until the first formant-rich, pitch-bending sung syllable at 10.55 s; the 0.0–0.35 s
+// centre blip is a synth stab, not a voice). The Automator's last word ("noise!") decays out at ~48.50 s of the 48.86 s
+// intro clip, so the track is cued at 48.86 − 10.55 = 38.31 s and its first lyric lands right after his last word.
+export const INTRO_TRACK = 'I Mine Ore at the Factory.m4a';
+export const LYRIC_START_S = 10.55;
+const CUE_FIX_TOL = 0.12;    // s: re-seek the cued track if it drifts this far off the broadcast clock
 
 // ---------------------------------------------------------------------------------------------------------------
 // Clips. `dur` = measured clip length (ffprobe); `tail` = extra seconds of camera after the last word so the flight
@@ -44,6 +53,9 @@ const CAM_CLEAR = 1.2;       // m above terrain / solids / pieces (same margin a
 export const CLIPS = {
   intro: {
     src: '/audio/vo/intro.m4a', dur: 48.86, tail: 0, tag: 'DRYDOCK INTRO',
+    // DJ-timed New Game drop (play('intro', { music: true })): the track starts at dur − lyricAt under a low bed,
+    // lifts a touch for the final line, then swells to full on the last word so the vocals hit the post at `dur`.
+    music: { track: INTRO_TRACK, lyricAt: LYRIC_START_S, bed: 0.14, bedTau: 0.9, lift: [43.35, 0.26, 1.1], lastWord: 48.45, swellTau: 0.11 },
     subs: [
       [0.1, 4.4, 'Yo, check the dial — you\'re locked onto [a:GRIND FM]!'],
       [4.45, 10.9, 'This is [a:The Automator], broadcasting live from the top crane of Skyway Drydock Seven!'],
@@ -58,24 +70,45 @@ export const CLIPS = {
       [43.35, 46.1, 'Board\'s under your feet, plaza\'s all yours...'],
       [46.1, 48.86, 'drop in and make some [a:noise]!'],
     ],
-    // beats follow the actual read: crane 0–10.9 · harbor + Iron Ore seam 10.9–26.4 · build plaza 26.4–34.2 ·
-    // skyline panorama 34.2–43.2 · down behind the skater 43.2–end
+    // Beat-matched tour, one shot per line of the read:
+    //   0–10.9 crane + bay · 10.9–14.7 dormant waterfront / seawall / locked gates · 14.7–18.7 Iron Ore pit swoop ·
+    //   18.7–26.6 roll-in skate line + quay · 26.6–34.2 ore pit → build plaza → Harbor Pier (Dispatch Terminal,
+    //   pier-end quarter) · 34.2–43.3 skyline panorama (Bowl Yard → Overpass Deck / Upper Foundry → Scrap Terraces) ·
+    //   43.3–end dive behind the skater on the Spawn Overlook, landing on CHASE as the music drops.
+    // Clearances (probed against the live scene): the gantry crane (legs x -8 / 36 at z 126 / 138, boom y 19–21) is only
+    // passed alongside its legs below y 8 or above it at y > 24; the Drydock portal arch (x 3–25, z 115–118, y 14) and
+    // the Dispatch Terminal (x 8–18, z 122–136, y 15) are tracked from x 29; the lighthouse (58, 152) stays > 10 m off; the viaduct
+    // (deck y 23, soffit 20.45) is crossed below the deck (y < 11) or above it at x ~7, clear of the stay-cable fans
+    // that run from each 75 m mast out to x ~8 (east) / x ~-65 (west); sea / bowl-yard keys sit over water or -3 floor.
     cam: [
-      { t: 0, p: [96, 52, 214], l: [20, 16, 132], fov: 50 },        // high over the turquoise bay, crane in frame
-      { t: 4.6, p: [56, 40, 178], l: [14, 18, 128], fov: 52 },
-      { t: 8.0, p: [30, 31, 146], l: [2, 2, 96], fov: 54 },         // 10 m over the gantry boom (y 21)
-      { t: 10.9, p: [12, 11, 104], l: [-2, 0.6, 81] },             // sunlit Harbor Plaza, seam ahead
-      { t: 14.6, p: [12, 8.5, 96], l: [-2, 0.6, 80] },             // low orbit around the magenta Iron Ore seam
-      { t: 18.6, p: [-16, 8.5, 98], l: [-2, 0.6, 80] },            // (wide + high enough to clear the DOCK LEDGE sign)
-      { t: 22.6, p: [-21, 8, 72], l: [-2, 0.6, 80] },
-      { t: 26.4, p: [0, 8, 62], l: [-2, 0.6, 80] },
-      { t: 29.8, p: [14, 7, 56], l: [18, 1, 116] },                // tracking glide: waterfront pier
-      { t: 32.0, p: [32, 8, 48], l: [10, 4, 4] },                  // swing to the Harbor Steps portal
-      { t: 34.2, p: [22, 11, 20], l: [-2, 6, -6] },
-      { t: 37.2, p: [26, 30, 22], l: [100, -2, -12], fov: 58 },    // rise: Sunken Bowl Yard (east)
-      { t: 40.2, p: [6, 42, 44], l: [30, 8, -110], fov: 58 },      // Upper Foundry + Overpass Deck (north)
-      { t: 43.2, p: [-40, 42, 50], l: [-110, 6, -50], fov: 58 },   // Scrap Terraces (west)
-      { t: 46.2, rel: [24, 10] },                                   // glide down behind the skater
+      // "locked onto GRIND FM... top crane of Skyway Drydock Seven": high sunlit sweep over the turquoise bay
+      { t: 0, p: [-46, 50, 218], l: [14, 16, 132], fov: 50 },
+      { t: 3.8, p: [-14, 38, 190], l: [14, 18, 132], fov: 52 },
+      { t: 7.4, p: [30, 29, 166], l: [14, 19, 132], fov: 54 },     // past the gantry crane, 8 m over its boom
+      { t: 10.9, p: [74, 18, 128], l: [44, 2, 78], fov: 56 },      // swing east over the sea, inside the lighthouse
+      // "The suits shut this harbor down and killed the grid": wide over the dead waterfront, canal seawall,
+      // the raised DRAWBRIDGE and the LONG CLIMB gate beyond
+      { t: 12.9, p: [84, 15, 100], l: [52, 2, 48], fov: 58 },
+      { t: 14.7, p: [56, 12, 66], l: [8, 1, 82], fov: 58 },
+      // "heavy steel rigs and raw ore": punchy swoop right over the magenta Iron Ore pit
+      { t: 16.6, p: [6, 6.5, 88], l: [-4, 0, 79], fov: 62 },
+      { t: 18.7, p: [-18, 7, 70], l: [-48, 3, 78], fov: 60 },     // out the far side, looking up the roll-in
+      // "kinetic machines... sparks, speed, and style": skate-line sweep up the roll-in, across the lane, down the quay
+      { t: 20.9, p: [-48, 10, 60], l: [-26, 1, 90], fov: 60 },     // north flank, down-lane over the hips
+      { t: 23.2, p: [-44, 8, 104], l: [-12, 1, 108], fov: 60 },    // across the lane to the south quarter bank
+      { t: 25.0, p: [-22, 6, 98], l: [2, 1, 108], fov: 58 },       // down along the waterfront quay
+      // "Lay a rail across the seams... ship it off the dock": ore pit → build plaza → out along the Harbor Pier
+      { t: 26.6, p: [-6, 8, 88], l: [12, 1, 124], fov: 56 },
+      { t: 29.0, p: [26, 8, 100], l: [13, 3, 130], fov: 56 },     // the terminal framed in the Drydock portal arch
+      { t: 31.2, p: [29, 6.5, 120], l: [13, 5, 132], fov: 54 },   // tracking down the pier's east side (arch x <= 25,
+      { t: 33.4, p: [29, 7, 140], l: [14, 2, 147], fov: 54 },     //   terminal x <= 18, crane legs x 36): pier-end quarter
+      // "Land a clean loop... Wake up the whole bay": rising panorama, east → north → west
+      { t: 35.8, p: [30, 24, 152], l: [96, -3, 60], fov: 56 },    // up out over the water, behind the crane
+      { t: 38.2, p: [34, 34, 96], l: [100, -3, 30], fov: 58 },     // Sunken Bowl Yard: Cooling Pond + bowls
+      { t: 40.6, p: [-6, 40, 34], l: [14, 8, -70], fov: 58 },      // Overpass Deck + Skyline Spine, Upper Foundry
+      { t: 43.3, p: [-30, 36, 36], l: [-104, 5, -48], fov: 58 },   // Scrap Terraces
+      // "Board's under your feet... drop in and make some noise!": dive down behind the skater on the overlook
+      { t: 46.1, rel: [22, 9] },
       { t: 'END', p: 'CHASE' },
     ],
   },
@@ -192,9 +225,8 @@ export class BroadcastController {
     this.t = 0;
     this.total = 0;
     this.elapsed = 0;         // real seconds since play() (skip debounce)
-    this.audio = null;
-    this.audioOk = false;     // clip is actually playing through the chain
-    this.ctx = null;
+    this.audioOk = false;     // clip is playing through the Web Audio chain
+    this._buffers = new Map();
     this.nodes = null;
     this.analyser = null;
     this.freq = null;
@@ -207,21 +239,38 @@ export class BroadcastController {
 
   /** Settings: radio voice level (intro / unlock broadcasts and between-song drops share this chain). */
   setVoiceVolume(v) {
-    this.voiceVolume = Math.max(0, Math.min(1, v));
-    if (this.nodes && this.ctx) this.nodes.master.gain.setTargetAtTime(this.voiceVolume, this.ctx.currentTime, 0.04);
+    this.voiceVolume = Number.isFinite(v) ? Math.max(0, Math.min(1, v)) : 1;
+    this._syncVolume();
+  }
+
+  _syncVolume() {
+    const volume = this._muted() ? 0 : (this.voiceVolume ?? 1);
+    if (volume === this._appliedVolume) return;
+    this._appliedVolume = volume;
+    if (this.nodes) {
+      const gain = this.nodes.master.gain, t = this.ctx.currentTime;
+      gain.cancelScheduledValues(t);
+      if (this.ctx.state === 'running') gain.setTargetAtTime(volume, t, 0.04);
+      else gain.setValueAtTime(volume, t);
+    }
+    this._syncMediaVolume(this._voice?.media);
+    if (!volume) this._hideAudioButton();
+    else if (this._voice?.mediaError === 'NotAllowedError') this._showAudioButton();
+  }
+
+  _syncMediaVolume(media) {
+    if (!media) return;
+    media.volume = this._appliedVolume;
+    media.muted = this._appliedVolume === 0;
   }
 
   // ---------------- audio graph ----------------
+  get ctx() { return this.game.sfx?.ctx ?? null; }
+
   _ensureGraph() {
-    if (this.nodes) {
-      if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
-      return true;
-    }
-    try {
-      this.ctx = this.game.sfx?.ctx || new (window.AudioContext || window.webkitAudioContext)();
-    } catch { return false; }
-    if (this.ctx.state === 'suspended') this.ctx.resume().catch(() => {});
-    const c = this.ctx;
+    const c = this.game.sfx?.ensureContext();
+    if (!c || c.state === 'closed') return false;
+    if (this.nodes) return true;
     try {
       const n = {};
       n.input = c.createGain();                       // per-clip media source lands here
@@ -237,19 +286,17 @@ export class BroadcastController {
       n.analyser.minDecibels = -92;
       n.analyser.maxDecibels = -18;
       n.master = c.createGain();
-      n.master.gain.value = this.voiceVolume ?? 1;
-      // dry: src -> dryGain -> analyser -> master -> out
-      n.input.connect(n.dry); n.dry.connect(n.analyser);
-      // wet FM: src -> HP -> presence peak -> LP -> compressor -> wetGain -> analyser -> master -> out
-      n.input.connect(n.hp); n.hp.connect(n.mid); n.mid.connect(n.lp); n.lp.connect(n.comp); n.comp.connect(n.wet); n.wet.connect(n.analyser);
-      n.analyser.connect(n.master); n.master.connect(c.destination);
+      n.master.gain.value = this._muted() ? 0 : (this.voiceVolume ?? 1);
+      n.input.connect(n.dry); n.dry.connect(n.master);
+      n.input.connect(n.hp); n.hp.connect(n.mid); n.mid.connect(n.lp); n.lp.connect(n.comp); n.comp.connect(n.wet); n.wet.connect(n.master);
+      n.master.connect(n.analyser); n.analyser.connect(c.destination);
       this.nodes = n;
       this.analyser = n.analyser;
       this.freq = new Uint8Array(n.analyser.frequencyBinCount);
       this._applyEq(true);
       return true;
     } catch (err) {
-      console.warn('[GW broadcast] radio chain unavailable — timer-driven cutscene', err);
+      console.warn('[GW broadcast] radio chain unavailable', err);
       this.nodes = null;
       return false;
     }
@@ -287,7 +334,7 @@ export class BroadcastController {
   /** Radio squelch: band-limited static burst (~90 ms key-up, ~45 ms crisp click-out). */
   _squelch(out = false) {
     const n = this.nodes, c = this.ctx;
-    if (!n || !c || c.state !== 'running' || this._muted()) return;
+    if (!n || !c || c.state !== 'running' || !this._appliedVolume) return;
     try {
       const len = out ? 0.045 : 0.09;
       const sr = c.sampleRate, N = Math.max(1, Math.floor(sr * len));
@@ -305,7 +352,7 @@ export class BroadcastController {
       bp.type = 'bandpass'; bp.frequency.value = out ? 2600 : 1500; bp.Q.value = 0.9;
       const g = c.createGain();
       g.gain.value = out ? 0.2 : 0.26;
-      src.connect(bp); bp.connect(g); g.connect(n.analyser);
+      src.connect(bp); bp.connect(g); g.connect(n.master);
       const t = c.currentTime;
       src.start(t);
       src.stop(t + len + 0.02);
@@ -313,49 +360,290 @@ export class BroadcastController {
       const o = c.createOscillator(), og = c.createGain();
       o.type = 'square'; o.frequency.value = out ? 1900 : 1250;
       og.gain.setValueAtTime(0.06, t); og.gain.exponentialRampToValueAtTime(0.0001, t + 0.012);
-      o.connect(og); og.connect(n.analyser);
+      o.connect(og); og.connect(n.master);
       o.start(t); o.stop(t + 0.02);
     } catch { /* closed context */ }
   }
 
-  _startAudio(clip) {
-    this.audioOk = false;
-    if (this._muted()) return;                         // silent: timer-driven, subtitles + camera still run
-    if (!this._ensureGraph()) return;
-    try {
-      const a = new Audio(clip.src);
-      a.crossOrigin = 'anonymous';
-      a.preload = 'auto';
-      this.audio = a;
-      const src = this.ctx.createMediaElementSource(a);
-      const vg = this.ctx.createGain();                 // per-clip fader (click-out without a hard cut)
-      src.connect(vg); vg.connect(this.nodes.input);
-      this._clipNodes = { src, vg };
-      a.addEventListener('error', () => { if (this.audio === a) this.audioOk = false; }, { once: true });
-      const p = a.play();
-      const ok = () => { if (this.audio === a) this.audioOk = true; };
-      if (p?.then) p.then(ok).catch((err) => {
-        if (this.audio === a) { this.audioOk = false; console.info('[GW broadcast] audio blocked/failed — timer-driven cutscene', err?.name || err); }
+  async _decode(url, cache) {
+    const c = this.ctx;
+    const abort = new AbortController();
+    let timer;
+    const timeout = new Promise((_, reject) => {
+      timer = setTimeout(() => {
+        reject(new Error('fetch/decode timed out'));
+        abort.abort();
+      }, BUFFER_TIMEOUT_MS);
+    });
+    const load = async () => {
+      const response = await fetch(url, { cache, signal: abort.signal });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      const data = await response.arrayBuffer();
+      // Use both completion APIs. Older Safari returns undefined and only invokes callbacks.
+      return new Promise((resolve, reject) => {
+        const result = c.decodeAudioData(data, resolve, (err) => reject(err || new Error('decodeAudioData failed')));
+        result?.then(resolve, reject);
       });
-      else ok();
-    } catch (err) {
-      console.warn('[GW broadcast] audio start failed — timer-driven cutscene', err);
-      this.audioOk = false;
+    };
+    try {
+      const buffer = await Promise.race([load(), timeout]);
+      if (!(buffer?.duration > 0)) throw new Error('empty decoded buffer');
+      return buffer;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
-  _stopAudio() {
-    const a = this.audio, cn = this._clipNodes;
-    this.audio = null;
+  /** Share in-flight work and cache successful decodes. Playback can retry a failed prewarm. */
+  loadBuffer(url, alternate) {
+    if (!this.ctx || this.ctx.state === 'closed') return Promise.reject(new Error('no usable audio context'));
+    let pending = this._buffers.get(url);
+    if (!pending) {
+      pending = this._decode(url, 'default').catch((err) => {
+        const retry = err?.name === 'EncodingError' && alternate ? alternate : url;
+        console.warn('[GW radio] voice load failed; retrying', { url, retry, error: err });
+        return this._decode(retry, 'reload').catch((retryErr) => {
+          if (!alternate || retry === alternate) throw retryErr;
+          console.warn('[GW radio] retry failed; decoding MP3', { url, error: retryErr });
+          return this._decode(alternate, 'default');
+        });
+      });
+      this._buffers.set(url, pending);
+      pending.catch(() => { if (this._buffers.get(url) === pending) this._buffers.delete(url); });
+    }
+    return pending;
+  }
+
+  prewarm(...ids) {
+    if (!this._ensureGraph()) return;
+    for (const id of ids.length ? ids : ['intro', 'east_bay']) {
+      const { src } = CLIPS[id];
+      this.loadBuffer(src, fallbackUrl(src)).catch((err) => this._voiceWarning(id, 'prewarm failed', err));
+    }
+  }
+
+  /** A canceled or paused ad-lib must release its listener even if resume() never settles. */
+  whenRunning(signal) {
+    const c = this.ctx;
+    if (signal.aborted || !c || c.state === 'closed') return Promise.resolve(false);
+    if (c.state === 'running') return Promise.resolve(true);
+    return new Promise((resolve) => {
+      const finish = () => {
+        clearTimeout(timer);
+        c.removeEventListener('statechange', check);
+        signal.removeEventListener('abort', finish);
+        resolve(!signal.aborted && c.state === 'running');
+      };
+      const check = () => {
+        if (c.state === 'running' || c.state === 'closed') finish();
+      };
+      const timer = setTimeout(finish, VO_WAIT_MS);
+      c.addEventListener('statechange', check);
+      signal.addEventListener('abort', finish, { once: true });
+      this.game.sfx.wake();
+    });
+  }
+
+  _voiceWarning(id, reason, error) {
+    console.warn('[GW broadcast] ' + reason, { clip: id, state: this.ctx?.state ?? 'unavailable', error });
+  }
+
+  _startAudio(clip) {
+    const voice = { id: this.clipId, url: clip.src, buffer: null, wait: 0 };
+    this._voice = voice;
+    this._syncVolume();
+    if (!this._ensureGraph()) {
+      voice.graphFailed = true;
+      return;
+    }
+    this.game.sfx.wake();
+    this.loadBuffer(voice.url, fallbackUrl(voice.url)).then((buf) => {
+      if (this._voice !== voice) return;
+      voice.buffer = buf;
+      this._tryBuffer(voice);
+    }).catch((err) => {
+      if (this._voice !== voice) return;
+      voice.graphFailed = true;
+      this._voiceWarning(voice.id, 'buffer load/decode failed', err);
+    });
+  }
+
+  _tryBuffer(voice) {
+    if (document.hidden || !voice.buffer || this._clipNodes || voice.finished || this.ctx.state !== 'running') return;
+    if (Number.isFinite(this._audioPosition()) && voice.media?.currentTime > 0 && !voice.mediaFailed) return;
+    const offset = this.t;
+    if (offset >= Math.min(voice.buffer.duration, this.clip.dur)) return;
+    this._releaseMedia(voice);
+    const c = this.ctx;
+    let src, vg;
+    try {
+      src = c.createBufferSource();
+      vg = c.createGain();
+      const cn = { src, vg, startedAt: c.currentTime - offset };
+      src.buffer = voice.buffer;
+      src.connect(vg); vg.connect(this.nodes.input);
+      src.onended = () => {
+        if (this._clipNodes !== cn) return;
+        this._clipNodes = null;
+        this.audioOk = false;
+        voice.finished = true;
+        src.disconnect();
+        vg.disconnect();
+      };
+      src.start(0, offset);
+      this._clipNodes = cn;
+      this.audioOk = true;
+      this._hideAudioButton();
+      this._squelch(false);
+    } catch (err) {
+      src?.disconnect();
+      vg?.disconnect();
+      voice.graphFailed = true;
+      voice.buffer = null;
+      this._voiceWarning(voice.id, 'buffer start failed', err);
+    }
+  }
+
+  _startMedia(voice) {
+    if (!voice.media) {
+      const reason = voice.graphFailed ? 'Web Audio unavailable' :
+        this.ctx?.state === 'running' ? 'buffer startup delayed' : 'context did not resume';
+      this._voiceWarning(voice.id, reason + '; trying native MP3');
+      voice.media = new Audio(fallbackUrl(voice.url));
+      this._syncMediaVolume(voice.media);
+      voice.media.onended = () => { voice.finished = true; };
+      voice.media.onplaying = () => {
+        voice.mediaError = null;
+        this._hideAudioButton();
+      };
+      voice.media.onerror = () => {
+        voice.mediaFailed = true;
+        this._voiceWarning(voice.id, 'native MP3 failed', voice.media?.error);
+      };
+    }
+    const media = voice.media;
+    if (!media.paused || voice.mediaFailed || this.t >= this.clip.dur) return;
+    // Set the default playback start even if metadata has yet to arrive.
+    media.currentTime = this.t;
+    media.play().catch((err) => {
+      if (this._voice !== voice || voice.media !== media || err.name === 'AbortError') return;
+      if (voice.mediaError === err.name) return;
+      voice.mediaError = err.name;
+      this._voiceWarning(voice.id, 'native voice playback blocked or unavailable', err);
+      if (err.name === 'NotAllowedError' && this._appliedVolume) this._showAudioButton();
+    });
+  }
+
+  _showAudioButton() {
+    const card = document.querySelector('#bc-card .bc-main');
+    if (!card || this._audioButton) return;
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'bc-tag';
+    button.textContent = 'Enable radio audio';
+    button.style.pointerEvents = 'auto';
+    button.addEventListener('click', (event) => {
+      event.stopPropagation();
+      this.game.sfx.wake({ gesture: event.isTrusted });
+      this.wakeAudio();
+    });
+    button.addEventListener('keydown', (event) => {
+      if (event.code === 'Space' || event.code === 'Enter') event.stopPropagation();
+    });
+    card.append(button);
+    this._audioButton = button;
+  }
+
+  _hideAudioButton() {
+    this._audioButton?.remove();
+    this._audioButton = null;
+  }
+
+  wakeAudio({ foreground = false } = {}) {
+    const voice = this._voice;
+    if (!voice || voice.finished) return;
+    if (foreground) this._clockAt = performance.now();
+    this._tryBuffer(voice);
+    if (voice.media) this._startMedia(voice);
+  }
+
+  holdAudio() {
+    if (!this._voice) return;
+    this._stopBuffer(false);
+    this._voice.media?.pause();
+  }
+
+  _audioPosition() {
+    const cn = this._clipNodes;
+    if (cn && this.ctx.state === 'running') return this.ctx.currentTime - cn.startedAt;
+    const media = this._voice?.media;
+    if (media && !media.paused && !media.ended && !media.seeking && media.readyState >= 3) return media.currentTime;
+    return NaN;
+  }
+
+  _tickAudio(wallMs) {
+    const voice = this._voice;
+    this._syncVolume();
+    if (!voice || voice.finished || this.t >= this.clip.dur) return false;
+    this._tryBuffer(voice);
+    if (Number.isFinite(this._audioPosition()) || !this._appliedVolume) return false;
+    if (this.ctx && this.ctx.state !== 'running' && this.ctx.state !== 'closed') this.game.sfx.wake();
+    voice.wait += wallMs;
+    const useMedia = voice.graphFailed || this.ctx?.state === 'closed' || voice.wait >= VO_WAIT_MS - 900;
+    if (useMedia && !voice.media) {
+      this._stopBuffer(false);
+      this._startMedia(voice);
+    }
+    if (voice.wait < VO_WAIT_MS) return true;
+    if (!voice.reported) {
+      voice.reported = true;
+      this._voiceWarning(voice.id, 'voice still unavailable; continuing cutscene', voice.mediaError);
+    }
+    return false;
+  }
+
+  _releaseMedia(voice) {
+    const media = voice?.media;
+    if (!media) return;
+    voice.media = null;
+    media.onended = media.onerror = media.onplaying = null;
+    media.pause();
+    media.removeAttribute('src');
+    media.load();
+  }
+
+  _stopBuffer(fade) {
+    this._finishFade?.();
+    const cn = this._clipNodes;
     this._clipNodes = null;
     this.audioOk = false;
-    if (!a) return;
+    if (!cn) return;
+    const { src, vg } = cn;
     const c = this.ctx;
-    try { cn?.vg.gain.setTargetAtTime(0, c.currentTime, 0.02); } catch { /* */ }
-    setTimeout(() => {
-      try { a.pause(); a.removeAttribute('src'); a.load(); } catch { /* */ }
-      try { cn?.src.disconnect(); cn?.vg.disconnect(); } catch { /* */ }
-    }, 140);
+    const stop = () => {
+      try { src.stop(); } catch { /* already stopped */ }
+      src.disconnect();
+      vg.disconnect();
+    };
+    src.onended = null;
+    if (fade && c.state === 'running') {
+      vg.gain.setTargetAtTime(0, c.currentTime, 0.02);
+      const finish = () => {
+        clearTimeout(timer);
+        this._finishFade = null;
+        stop();
+      };
+      const timer = setTimeout(finish, 140);
+      this._finishFade = finish;
+    } else stop();
+  }
+
+  _stopAudio(fade) {
+    const voice = this._voice;
+    this._voice = null;
+    this._hideAudioButton();
+    this._releaseMedia(voice);
+    this._stopBuffer(fade);
   }
 
   // ---------------- camera ----------------
@@ -439,15 +727,19 @@ export class BroadcastController {
 
   // ---------------- lifecycle ----------------
   /** Start a broadcast. Returns false if the clip is unknown. Any running broadcast is cut first. */
-  play(id, { onEnd } = {}) {
+  play(id, { onEnd, music = false } = {}) {
     const clip = CLIPS[id];
     if (!clip) return false;
     if (this.active) this._finish(true, { silent: true });
+    if (this.active) return true; // An onEnd callback started its own replacement.
+    this._finishFade?.();
     this.clipId = id;
     this.clip = clip;
     this.t = 0;
     this.elapsed = 0;
     this._t0 = performance.now();
+    this._clockAt = this._t0;
+    this._clockElapsed = 0;
     this.total = clip.dur + clip.tail;
     this.onEnd = onEnd ?? null;
     this._sub = -1;
@@ -457,8 +749,9 @@ export class BroadcastController {
     this._poseAt(0);
     this.game.radio?.cancel?.();   // a between-song drop never talks over a broadcast
     this.game.bgm?.setDuck?.(this.eq.bgmDuck);
+    this._cue = music && clip.music ? { ...clip.music, at: clip.dur - clip.music.lyricAt, started: false, phase: 0, fixes: 0, fixAt: 0 } : null;
+    if (this._cue) this.game.bgm?.prime?.(this._cue.track);
     this._startAudio(clip);
-    this._squelch(false);
     this.game.hud?.broadcastShow?.({ tag: clip.tag, device: this.game.hud?.device || this.game.input?.lastDevice });
     document.body.classList.add('cutscene-active');
     return true;
@@ -478,8 +771,16 @@ export class BroadcastController {
     const id = this.clipId;
     this.active = false;
     if (!silent) this._squelch(true);
-    this._stopAudio();
-    this.game.bgm?.setDuck?.(1);
+    this._stopAudio(!silent);
+    // New Game always opens on the cue track: a skip before the drop starts it clean from the top at full volume;
+    // a skip during the pre-roll keeps it rolling and just brings it up.
+    const cue = this._cue;
+    this._cue = null;
+    if (cue && !cue.started) {
+      this.game.bgm?.setDuck?.(1, 0.01);
+      this.game.bgm?.playFirst?.(cue.track, skipped ? 0 : Math.max(0, this.t - cue.at));
+    }
+    this.game.bgm?.setDuck?.(1, cue ? 0.12 : 0.18);
     this.game.hud?.broadcastHide?.();
     document.body.classList.remove('cutscene-active');
     const g = this.game;
@@ -501,16 +802,22 @@ export class BroadcastController {
   /** Per frame while active: clock, camera, subtitles, EQ bars. */
   update(dt) {
     if (!this.active) return;
-    this.elapsed = (performance.now() - this._t0) / 1000;
+    const now = performance.now();
+    this.elapsed = (now - this._t0) / 1000;
+    const wallMs = now - this._clockAt;
+    this._clockAt = now;
+    if (document.hidden || this._tickAudio(wallMs)) return;
+    this._clockElapsed += wallMs / 1000;
     this.t += dt;
     // follow the audio clock when it is genuinely running (smooth correction, never a jump backwards in a stall)
-    const a = this.audio;
-    if (this.audioOk && a && !a.paused && a.readyState >= 3 && Number.isFinite(a.currentTime)) {
-      const drift = a.currentTime - this.t;
+    const at = this._audioPosition();
+    if (Number.isFinite(at) && at >= 0 && at <= this.clip.dur) {
+      const drift = at - this.t;
       if (drift > 0.08 || drift < -0.25) this.t += drift * Math.min(1, dt * 4);
     }
     // real-time floor: low frame rates (dt is clamped at 1/30) never stretch a cutscene past ~1.6x its length
-    this.t = Math.max(this.t, this.elapsed / 1.6);
+    this.t = Math.max(this.t, this._clockElapsed / 1.6);
+    this._tickCue();
     if (this.t >= this.total) {
       this.t = this.total;
       this._poseAt(this.total);
@@ -519,6 +826,38 @@ export class BroadcastController {
     }
     this._poseAt(this.t);
     this._tickUi(dt);
+  }
+
+  /** DJ cue for the New Game drop: start on the pre-roll mark, ride the bed, swell on the last word, hold sync. */
+  _tickCue() {
+    const c = this._cue, bgm = this.game.bgm;
+    if (!c || !bgm) return;
+    // where the cued track should be right now: off the VO's own audio clock when it is playing (sample-accurate, no
+    // frame lag), else the cutscene clock
+    const at = this._audioPosition();
+    const now = Number.isFinite(at) && at >= 0 && at <= this.clip.dur + 0.05 ? at : this.t;
+    const rel = now - c.at;
+    if (!c.started) {
+      if (rel < 0) return;
+      c.started = true;
+      c.phase = 1;
+      bgm.setDuck(0, 0.01);                            // in from silence...
+      bgm.playFirst(c.track, rel);
+      bgm.setDuck(c.bed, c.bedTau);                    // ...to a low bed under the voice
+      c.fixAt = now + 0.6;
+      return;
+    }
+    if (c.phase === 1 && now >= c.lift[0]) { c.phase = 2; bgm.setDuck(c.lift[1], c.lift[2]); }
+    if (c.phase < 3 && now >= c.lastWord) { c.phase = 3; bgm.setDuck(1, c.swellTau); }
+    // keep the first lyric on the post: re-seek if load latency / a stall pulled the track off the broadcast clock
+    const pos = bgm.position;
+    if (c.fixes < 4 && now >= c.fixAt && now < c.at + c.lyricAt - 0.6 && Number.isFinite(pos) && pos > 0.05 && !bgm.audio?.paused) {
+      if (Math.abs(pos - rel) > CUE_FIX_TOL) {
+        bgm.seek(rel + 0.02);
+        c.fixes++;
+        c.fixAt = now + 0.8;
+      }
+    }
   }
 
   _tickUi(dt) {

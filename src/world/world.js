@@ -12,6 +12,7 @@ import { grindOverlay, scrapCollapse } from './effects.js';
 import { getTerrain, OVERHANG_REACH, OVERHANG_BODY } from './terrain.js';
 import { LabelSprite, roundRect } from '../render/labels.js';
 import { createMachineState, normalizeMachine, machineUpdate, machineLabelInfo } from '../game/machines.js';
+import { updateHallReadout } from './pieces/factory-kit.js';
 import { material, concrete, chainLink, stencil, plywood, hazardStripes } from '../render/textures.js';
 import { FRAME_SIZE, F, FLAG } from '../game/frame.js';
 import {
@@ -22,7 +23,7 @@ import {
 const WALL_H = 99;
 const GRIND_JOIN = 0.35, GRIND_BUCKET = CELL * 2;
 const PIECE_BUCKET = 4;
-const SCRAP_REFILL = 180, SCRAP_RETRY = 10;
+const SCRAP_RETRY = 10; // seconds between attempts to place a still-stocked scrap site that a build is blocking
 const WALL_SUPPORT_H = .8;
 const WALL_SUPPORT_PROBES = [.35, .75, 1].flatMap(r => Array.from({ length: 16 }, (_, k) => {
   const a = k * Math.PI / 8; return [Math.sin(a) * r, Math.cos(a) * r];
@@ -74,6 +75,10 @@ function fenceBoardTexture() {
   return fenceBoard;
 }
 
+/** Edge-adjacent cells (works for sub-cell offsets that share the same fractional part, e.g. 72.5 -> 73.5). */
+const cellAdjacent = (a, b) => Math.abs(Math.abs(a.i - b.i) + Math.abs(a.j - b.j) - 1) < 1e-6
+  && (Math.abs(a.i - b.i) < 1e-6 || Math.abs(a.j - b.j) < 1e-6);
+
 export class World {
   constructor(scene) {
     this.scene = scene;
@@ -111,7 +116,8 @@ export class World {
     this.root.add(this.zoneFxGroup);
     this.zoneFalls = [];
     this.scrapEffects = [];
-    this.scrapRefills = new Map();
+    this.scrapDepleted = new Map(); // site key -> { site, ghostSupport }: collected for good, never respawns
+    this.scrapPending = new Map(); // site key -> { site, readyAt, remaining }: still-stocked sites waiting for clear ground
     this.grindOverlayGroup = new THREE.Group();
     this.root.add(this.grindOverlayGroup);
     this.grindOverlayOn = false;
@@ -134,7 +140,9 @@ export class World {
   emitChange() { for (const f of this.listeners) f(); }
 
   // ---------- grid ----------
-  idx(i, j) { return i + j * GRID_W; }
+  // Editor-authored statics / starter pieces may sit at fractional cells (e.g. 72.5 = 1 m off the 2 m grid): every
+  // cell lookup floors to the integer cell containing that corner.
+  idx(i, j) { return Math.floor(i) + Math.floor(j) * GRID_W; }
   inGrid(i, j) { return i >= 0 && j >= 0 && i < GRID_W && j < GRID_H; }
   cellCenter(i, j) { return { x: -HALF_W + (i + 0.5) * CELL, z: -HALF_H + (j + 0.5) * CELL }; }
   cellOf(x, z) { return { i: Math.floor((x + HALF_W) / CELL), j: Math.floor((z + HALF_H) / CELL) }; }
@@ -188,7 +196,7 @@ export class World {
   zoneAtCell(i, j) {
     if (!this.inGrid(i, j)) return null;
     if (!this._zoneGrid) this._buildZoneGrid();
-    const k = this._zoneGrid[i + j * GRID_W];
+    const k = this._zoneGrid[Math.floor(i) + Math.floor(j) * GRID_W];
     return k ? this.zones[k - 1] : null;
   }
   /** Districts are unions of cell rects (`rect` + optional `rects`); first zone listed wins. */
@@ -257,10 +265,12 @@ export class World {
     const d = PIECES[type];
     return rot % 2 === 0 ? { W: d.fw, D: d.fd } : { W: d.fd, D: d.fw };
   }
+  /** Integer cells covered by a piece whose min corner sits at (i, j); i / j may be fractional (sub-cell offsets). */
   footprint(type, i, j, rot) {
     const { W, D } = this.dims(type, rot);
     const cells = [];
-    for (let a = 0; a < W; a++) for (let b = 0; b < D; b++) cells.push({ i: i + a, j: j + b });
+    const i0 = Math.floor(i), j0 = Math.floor(j), i1 = Math.ceil(i + W - 1e-9) - 1, j1 = Math.ceil(j + D - 1e-9) - 1;
+    for (let a = i0; a <= i1; a++) for (let b = j0; b <= j1; b++) cells.push({ i: a, j: b });
     return cells;
   }
   pieceCenter(type, i, j, rot) {
@@ -366,7 +376,8 @@ export class World {
       if (!this.inBounds(pt.x, pt.z)) {
         return { ok: false, reason: 'bounds', y0: 0, minH: 0, maxH: 0, range: 0, needsPlinth: false, obb };
       }
-      if (!opts.ignoreZones && !this.isZoneUnlockedAt(pt.x, pt.z)) {
+      // ignoreLock (authored starter kit): skip only the locked-district test; water / solids / slope / overlap still apply
+      if (!opts.ignoreZones && !opts.ignoreLock && !this.isZoneUnlockedAt(pt.x, pt.z)) {
         return { ok: false, reason: 'locked', y0: 0, minH: 0, maxH: 0, range: 0, needsPlinth: false, obb };
       }
       if (!opts.ignoreZones && this.isWaterAt(pt.x, pt.z)) {
@@ -424,16 +435,21 @@ export class World {
 
   canPlace(type, i, j, rot = 0) { return this._canPlace(type, i, j, rot, false); }
 
-  _canPlace(type, i, j, rot, ignoreZones) {
-    if (!PIECES[type] || !Number.isInteger(i) || !Number.isInteger(j)) return false;
+  _canPlace(type, i, j, rot, ignoreZones, ignoreLock = false) {
+    if (!PIECES[type] || !Number.isFinite(i) || !Number.isFinite(j)) return false;
+    // Whole-cell placements (player build mode) keep the strict cell-occupancy test. A sub-cell placement (editor
+    // statics / starter at 1 m, 0.5 m, 0.25 m or free offsets) shares border cells with flush neighbours, so cells held
+    // by / wanted by a fractional piece defer to the OBB overlap test below (same as placeFree).
+    const frac = !Number.isInteger(i) || !Number.isInteger(j);
     for (const c of this.footprint(type, i, j, rot)) {
       if (!this.inGrid(c.i, c.j)) return false;
-      if (!ignoreZones && !this.zoneAtCell(c.i, c.j)?.unlocked) return false;
-      if (this.occ.has(this.idx(c.i, c.j))) return false;
+      if (!ignoreZones && !ignoreLock && !this.zoneAtCell(c.i, c.j)?.unlocked) return false;
+      const occId = this.occ.get(this.idx(c.i, c.j));
+      if (occId !== undefined && !frac && !this.pieces.get(occId)?.frac) return false;
     }
     const { x: cx, z: cz } = this.pieceCenter(type, i, j, rot);
     const yaw = (rot * Math.PI) / 2;
-    return this.evaluatePlacement(type, cx, cz, yaw, { ignoreZones, ignoreSlope: ignoreZones }).ok;
+    return this.evaluatePlacement(type, cx, cz, yaw, { ignoreZones, ignoreSlope: ignoreZones, ignoreLock }).ok;
   }
 
   _setupPieceVisuals(p, def, opts = {}) {
@@ -456,7 +472,8 @@ export class World {
     if (def.machine) {
       p.machine = normalizeMachine(opts.machine ?? createMachineState(def.machine));
       def.updateContents?.(p.mesh, p.machine.items ?? []);
-      if (def.machine !== 'ship') {
+      // Crafting halls carry their own overhead marquee (factory-kit buildMarquee) — no floating sign above them.
+      if (def.machine !== 'ship' && !def.outputZone) {
         p.label = new LabelSprite(512, 224, def.labelW ?? 3.9);
         p.label.sprite.position.set(p.cx, p.y0 + (def.labelY ?? 4.8), p.cz);
         this.root.add(p.label.sprite);
@@ -470,19 +487,26 @@ export class World {
     // `fixed` defs (the Dispatch Terminal) are world-owned when placed from MAP.statics; legacy saves may still hold
     // player-placed copies, which load as ordinary (deletable) pieces.
     const ignoreZones = (!!def?.static || !!def?.fixed) && !!opts.static;
-    if (!def || (def.static && !opts.static) || !this._canPlace(type, i, j, rot, ignoreZones)) return null;
+    const ignoreLock = !!opts.ignoreLock;
+    if (!def || (def.static && !opts.static) || !this._canPlace(type, i, j, rot, ignoreZones, ignoreLock)) return null;
     const id = opts.id ?? this.nextId++;
     if (this.pieces.has(id)) return null;
     this.nextId = Math.max(this.nextId, id + 1);
     const { x: cx, z: cz } = this.pieceCenter(type, i, j, rot);
     const yaw = (rot * Math.PI) / 2;
-    const ev = this.evaluatePlacement(type, cx, cz, yaw, { ignoreZones, ignoreSlope: ignoreZones, y0: opts.y0 });
+    const ev = this.evaluatePlacement(type, cx, cz, yaw, { ignoreZones, ignoreSlope: ignoreZones, ignoreLock, y0: opts.y0 });
     const p = {
       id, type, i, j, rot, cx, cz, yaw, y0: ev.y0, minH: ev.minH, needsPlinth: ev.needsPlinth,
       free: false, def, static: !!def.static || ignoreZones, links: new Set(), axis: opts.axis ?? (rot % 2 === 0 ? 'z' : 'x'),
     };
+    const frac = !Number.isInteger(i) || !Number.isInteger(j);
+    if (frac) p.frac = true;
     if (def.scrapCapacity) p.scrapRemaining = opts.scrapRemaining ?? def.scrapCapacity;
-    for (const c of this.footprint(type, i, j, rot)) this.occ.set(this.idx(c.i, c.j), id);
+    // a sub-cell piece only claims border cells nobody holds (whole-cell pieces own their cells outright)
+    for (const c of this.footprint(type, i, j, rot)) {
+      const k = this.idx(c.i, c.j);
+      if (!frac || !this.occ.has(k)) this.occ.set(k, id);
+    }
     this.pieces.set(id, p);
     this._indexPiece(p);
     this._setupPieceVisuals(p, def, opts);
@@ -496,7 +520,7 @@ export class World {
     const def = PIECES[type];
     if (!def || type === 'rail' || (def.static && !opts.static)) return null;
     const ignoreZones = !!def.static && !!opts.static;
-    const ev = this.evaluatePlacement(type, x, z, yaw, { ignoreZones, y0: opts.y0 });
+    const ev = this.evaluatePlacement(type, x, z, yaw, { ignoreZones, ignoreLock: !!opts.ignoreLock, y0: opts.y0 });
     if (!ev.ok) return null;
     const id = opts.id ?? this.nextId++;
     if (this.pieces.has(id)) return null;
@@ -565,32 +589,30 @@ export class World {
   _restoreScrapSite(site, savedScrap) {
     const key = scrapSiteKey(site), saved = savedScrap[key];
     const { type, i, j, rot } = site, capacity = PIECES[type].scrapCapacity;
+    // Collected sites are gone for good. Older saves stored a refill timer instead of a flag; a timer with no or zero
+    // (or a rewritten-to-full) stock also meant the site had been ground out.
+    const depleted = saved?.depleted === true || (Number.isFinite(saved?.refillIn) && saved.depleted !== false
+      && (saved.remaining == null || saved.remaining === 0 || saved.remaining === capacity));
+    if (depleted) { this._markScrapDepleted(site); return; }
     const remaining = Number.isInteger(saved?.remaining) ? Math.max(1, Math.min(capacity, saved.remaining)) : capacity;
-    if (Number.isFinite(saved?.refillIn)) {
-      // Older saves could rewrite a depleted site's missing stock as full while keeping its timer.
-      const depleted = saved.depleted ?? (saved.remaining == null || saved.remaining === 0 || saved.remaining === capacity);
-      this._queueScrapRefill(site, Math.max(0, saved.refillIn), depleted ? 0 : remaining);
-      return;
-    }
     if (!this.placeStatic(type, i, j, rot, remaining)) {
-      this._queueScrapRefill(site, SCRAP_RETRY, remaining);
+      this.scrapPending.set(key, { site, readyAt: this.time + SCRAP_RETRY, remaining });
     }
   }
 
-  _queueScrapRefill(site, delay, remaining, y0) {
-    const refill = { site, readyAt: this.time + delay, remaining };
-    if (remaining === 0) {
-      const { type, i, j, rot } = site, { x: cx, z: cz } = this.pieceCenter(type, i, j, rot);
-      const yaw = pieceYaw(site), def = PIECES[type];
-      y0 ??= this.evaluatePlacement(type, cx, cz, yaw, { ignoreZones: true, ignoreSlope: true }).y0;
-      const piece = { ...site, cx, cz, yaw, y0, def };
-      const grinds = def.grind.map(path => ({
-        kind: path.kind ?? 'ledge',
-        pts: path.pts.map(([u, v, y]) => ({ ...this.toWorld(piece, u, v), y: y0 + y })),
-      }));
-      refill.ghostSupport = { piece, grinds };
-    }
-    this.scrapRefills.set(scrapSiteKey(site), refill);
+  /** Record a site as permanently collected; ghosts keep a phantom of it so recorded runs over it still replay. */
+  _markScrapDepleted(site, y0) {
+    const { type, i, j, rot } = site, { x: cx, z: cz } = this.pieceCenter(type, i, j, rot);
+    const yaw = pieceYaw(site), def = PIECES[type];
+    y0 ??= this.evaluatePlacement(type, cx, cz, yaw, { ignoreZones: true, ignoreSlope: true }).y0;
+    const piece = { ...site, cx, cz, yaw, y0, def };
+    const grinds = def.grind.map(path => ({
+      kind: path.kind ?? 'ledge',
+      pts: path.pts.map(([u, v, y]) => ({ ...this.toWorld(piece, u, v), y: y0 + y })),
+    }));
+    const key = scrapSiteKey(site);
+    this.scrapPending.delete(key);
+    this.scrapDepleted.set(key, { site: { type, i, j, rot }, ghostSupport: { piece, grinds } });
   }
 
   /** Spend only the stock an actor actually fit in their bag. */
@@ -598,7 +620,7 @@ export class World {
     p.scrapRemaining -= amount;
     if (p.scrapRemaining === 0) {
       const { type, i, j, rot, mesh, y0 } = p;
-      this._queueScrapRefill({ type, i, j, rot }, SCRAP_REFILL, 0, y0);
+      this._markScrapDepleted({ type, i, j, rot }, y0);
       p.mesh = null; // hand the live mesh to the effect before removing collision and grind paths
       this.scrapEffects.push(scrapCollapse(mesh));
       this._remove(p.id, true, true);
@@ -617,21 +639,43 @@ export class World {
   }
 
   /** Lay a path of rail cells (from a drag), linking consecutive cells. */
-  placeRailPath(cells) {
+  /**
+   * Seed the skate-only starter kit (MAP.starter, level-layout.json `starter`). Rails go down as connected paths: list
+   * order, split into runs wherever the next rail isn't edge-adjacent (a lone rail keeps its own `rot` axis); every
+   * other piece is a normal placement. The kit is authored across every district, so it bypasses the locked-zone test
+   * (ignoreLock) while keeping the grid / water / solid / slope / overlap checks. Returns the pieces it placed.
+   */
+  placeStarter(list = MAP.starter) {
+    const before = new Set(this.pieces.keys());
+    let run = [];
+    const flush = () => { if (run.length) this.placeRailPath(run, { ignoreLock: true }); run = []; };
+    for (const p of list) {
+      if (p.type !== 'rail') continue;
+      const prev = run[run.length - 1];
+      if (prev && !cellAdjacent(prev, p)) flush();
+      run.push({ i: p.i, j: p.j, axis: p.rot % 2 ? 'x' : 'z' });
+    }
+    flush();
+    for (const p of list) if (p.type !== 'rail') this.place(p.type, p.i, p.j, p.rot, { ignoreLock: true });
+    return [...this.pieces.values()].filter((p) => !before.has(p.id));
+  }
+
+  placeRailPath(cells, opts = {}) {
     let prev = null, placed = 0;
     for (let k = 0; k < cells.length; k++) {
       const c = cells[k];
       if (!this.inGrid(c.i, c.j)) { prev = null; continue; }
-      const ci = this.idx(c.i, c.j);
+      // sub-cell rails (editor starter kit) never merge into whatever holds the integer cell under their corner
+      const whole = Number.isInteger(c.i) && Number.isInteger(c.j);
       let p = null;
-      const existing = this.occ.get(ci);
+      const existing = whole ? this.occ.get(this.idx(c.i, c.j)) : undefined;
       if (existing !== undefined) {
         const ep = this.pieces.get(existing);
         if (ep.type === 'rail') p = ep;
       } else {
         const next = cells[k + 1] ?? cells[k - 1];
         const axis = next ? (next.i !== c.i ? 'x' : 'z') : c.axis ?? 'z';
-        p = this.place('rail', c.i, c.j, axis === 'x' ? 1 : 0, { axis, silent: true });
+        p = this.place('rail', c.i, c.j, axis === 'x' ? 1 : 0, { axis, silent: true, ignoreLock: !!opts.ignoreLock });
         if (p) placed++;
       }
       if (p && prev) this.linkRails(prev, p);
@@ -640,6 +684,7 @@ export class World {
     // auto-join path ends to existing open rail ends that line up
     if (cells.length) {
       for (const end of [cells[0], cells[cells.length - 1]]) {
+        if (!Number.isInteger(end.i) || !Number.isInteger(end.j)) continue;
         const p = this.pieceAtCell(end.i, end.j);
         if (!p || p.type !== 'rail' || p.links.size >= 2) continue;
         for (const [di, dj] of [[1, 0], [-1, 0], [0, 1], [0, -1]]) {
@@ -659,7 +704,7 @@ export class World {
 
   linkRails(a, b) {
     if (a === b) return;
-    if (Math.abs(a.i - b.i) + Math.abs(a.j - b.j) !== 1) return;
+    if (!cellAdjacent(a, b)) return;
     a.links.add(b.id); b.links.add(a.id); this._dirtyRails = true;
   }
 
@@ -735,7 +780,8 @@ export class World {
     for (const effect of [...this.zoneFalls, ...this.scrapEffects]) { effect.root.removeFromParent(); disposeTree(effect.root); }
     this.zoneFalls.length = 0;
     this.scrapEffects.length = 0;
-    this.scrapRefills.clear();
+    this.scrapDepleted.clear();
+    this.scrapPending.clear();
     this.clearGrindOverlay();
     for (const id of [...this.pieces.keys()]) this._remove(id, true, true);
     this._pieceBuckets.clear();
@@ -762,9 +808,6 @@ export class World {
     // solid scenery (kiosk piers, canopy columns, planter bodies, lamp masts, ring pylons, rails, rack legs...)
     const sh = this.terrain?.solidTopAt?.(x, z);
     if (sh > h) h = sh;
-    for (const b of this.oreBarriers ?? []) {
-      if (x >= b.x0 && x <= b.x1 && z >= b.z0 && z <= b.z1 && b.top > h) h = b.top;
-    }
     if (y !== undefined) {
       const oh = this.terrain?.overhangTopAt?.(x, z, y);
       if (oh > h) h = oh;
@@ -817,6 +860,54 @@ export class World {
     return h;
   }
 
+  /** Crafting halls whose side Output Bay (def.outputZone, outside the footprint on the u < 0 flank) contains (x, y, z). */
+  outputBaysAt(x, y, z) {
+    const out = [];
+    for (const m of this.machinePieces) {
+      const zn = m.def.outputZone;
+      // 13 m reach: the Truck Assembly bay's far edge sits ~11.3 m from its hall centre.
+      if (!zn || Math.abs(m.cx - x) > 13 || Math.abs(m.cz - z) > 13) continue;
+      const { u, v } = this.toLocal(m, x, z);
+      const ly = y - (m.y0 ?? 0);
+      if (u >= zn.u0 && u <= zn.u1 && v >= zn.v0 && v <= zn.v1 && ly >= zn.y0 && ly <= zn.y1) out.push(m);
+    }
+    return out;
+  }
+
+  /** World-space centre of a hall's side Output Bay pad (null for machines without one). */
+  outputBayCenter(p) {
+    const zn = p?.def?.outputZone;
+    if (!zn) return null;
+    const w = this.toWorld(p, (zn.u0 + zn.u1) / 2, (zn.v0 + zn.v1) / 2);
+    return { x: w.x, y: (p.y0 ?? 0) + .1, z: w.z };
+  }
+
+  /** World-space point just outside a hall's front intake mouth (v = 0, on the trick lane). */
+  intakePoint(p) {
+    const def = p?.def;
+    if (!def?.outputZone) return null;
+    const w = this.toWorld(p, def.intakeU ?? def.fw * CELL / 2, -1.2);
+    return { x: w.x, y: (p.y0 ?? 0) + .1, z: w.z };
+  }
+
+  /**
+   * Build-mode check for a hall pose: is the side Output Bay pad clear (open ground near the hall's floor height,
+   * no other piece on it)? Returns '' when clear, else a short reason.
+   */
+  outputBayIssue(type, x, z, yaw, y0, ignoreId = null) {
+    const def = PIECES[type], zn = def?.outputZone;
+    if (!zn) return '';
+    const cand = { type, cx: x, cz: z, yaw, rot: ((Math.round(yaw / (Math.PI / 2)) % 4) + 4) % 4 };
+    for (const fu of [.1, .5, .9]) for (const fv of [.1, .5, .9]) {
+      const w = this.toWorld(cand, zn.u0 + (zn.u1 - zn.u0) * fu, zn.v0 + (zn.v1 - zn.v0) * fv);
+      if (!this.inBounds(w.x, w.z) || !this.isZoneUnlockedAt(w.x, w.z)) return 'Output Bay off the map';
+      const other = this.pieceAt(w.x, w.z);
+      if (other && other.id !== ignoreId && other.type !== 'rail') return `Output Bay blocked by ${other.def?.name ?? other.type}`;
+      if (Math.abs(this.baseHeightAt(w.x, w.z) - (y0 ?? 0)) > .6) return 'Output Bay on uneven ground';
+    }
+    return '';
+  }
+
   machinesAt(x, y, z) {
     const out = [];
     const p = this.pieceAt(x, z);
@@ -851,10 +942,10 @@ export class World {
       if (endpoint) ends.push({ id, owner });
       return id;
     };
-    const addEdge = (a, b, kind, piece) => {
+    const addEdge = (a, b, kind, piece, extra = null) => {
       if (a === undefined || b === undefined || a === b) return;
       const len = nodes[a].p.distanceTo(nodes[b].p);
-      if (len > 0.001) edges.push({ a, b, kind, piece, len });
+      if (len > 0.001) edges.push(extra ? { a, b, kind, piece, len, ...extra } : { a, b, kind, piece, len });
     };
     const rails = available.filter(p => p.type === 'rail');
     const gridRails = rails.filter(p => !p.pts);
@@ -891,7 +982,7 @@ export class World {
         for (let k = 0; k < path.pts.length; k++) {
           const [u, v, y] = path.pts[k], w = this.toWorld(p, u, v);
           const n = addNode(w.x, y0 + y, w.z, this.cellIndexAt(w.x, w.z), p.id, k === 0 || k === path.pts.length - 1);
-          if (prev !== undefined) addEdge(prev, n, path.kind ?? 'ledge', p);
+          if (prev !== undefined) addEdge(prev, n, path.kind ?? 'ledge', p, path.harpNote !== undefined ? { harpNote: path.harpNote } : null);
           prev = n;
         }
       }
@@ -1000,8 +1091,9 @@ export class World {
   }
 
   // ---------- visuals ----------
-  setGrindOverlay(on) {
+  setGrindOverlay(on, opts) {
     this.grindOverlayOn = !!on;
+    if (opts !== undefined) this.grindOverlayOpts = opts;
     this.ensureGraph();
     if (this.grindOverlayOn) this.rebuildGrindOverlay(); else this.clearGrindOverlay();
   }
@@ -1010,7 +1102,7 @@ export class World {
   }
   rebuildGrindOverlay() {
     this.clearGrindOverlay();
-    if (this.graph.edges.length) this.grindOverlayGroup.add(grindOverlay(this.graph));
+    if (this.graph.edges.length) this.grindOverlayGroup.add(grindOverlay(this.graph, this.grindOverlayOpts));
   }
 
   buildRailMesh(rails, edges, nodes) {
@@ -1122,7 +1214,6 @@ export class World {
     const built = buildOreVisualsFor(this.ore, (x, z) => this.baseHeightAt(x, z), (i, j) => this.cellCenter(i, j), this.oreGroup, { blocked });
     this.orePits = built.orePits ?? [];
     this.oreRimGrinds = built.oreRimGrinds ?? [];
-    this.oreBarriers = built.oreBarriers ?? [];
     this._dirtyRails = true;
     this._resourceFx = buildResourceVisuals(this.resources, (x, z) => this.baseHeightAt(x, z), this.resourceGroup);
   }
@@ -1131,11 +1222,12 @@ export class World {
     this.time += dt;
     this.oreGroup.userData.oreGlow?.update(this.time, this);
     this._resourceFx?.update(this.time, dt, (r) => this.isResourceOpen(r));
-    for (const [key, refill] of this.scrapRefills) {
-      if (this.time < refill.readyAt) continue;
-      const { type, i, j, rot } = refill.site;
-      if (this.placeStatic(type, i, j, rot, refill.remaining || undefined)) this.scrapRefills.delete(key);
-      else refill.readyAt = this.time + SCRAP_RETRY; // a player build may be using the cleared space
+    // Only never-collected sites that were blocked at load are placed here; depleted sites never come back.
+    for (const [key, pending] of this.scrapPending) {
+      if (this.time < pending.readyAt) continue;
+      const { type, i, j, rot } = pending.site;
+      if (this.placeStatic(type, i, j, rot, pending.remaining)) this.scrapPending.delete(key);
+      else pending.readyAt = this.time + SCRAP_RETRY; // a player build is using the space
     }
     this.bakeStatics();
     this.ensureGraph();
@@ -1148,8 +1240,9 @@ export class World {
     }
     for (const p of this.machinePieces) {
       const m = p.machine;
-      if (machineUpdate(m, dt, stats)) fx?.craftBurst(p);
+      if (machineUpdate(m, dt, stats)) fx?.craftBurst(p, this.outputBayCenter(p));
       p.def.updateContents?.(p.mesh, m.items ?? []);
+      if (p.def.outputZone) updateHallReadout(p.mesh, p.def, m, dt, this.time, stats);
       if (m.kind === 'ship') m.pulse = Math.max(0, (m.pulse ?? 0) - dt * 2);
       const running = m.busy || (m.kind === 'ship' && m.pulse > .05);
       for (const part of p.animations ?? []) {
@@ -1159,7 +1252,9 @@ export class World {
         if (motion.kind === 'glow') {
           // `p.guideHighlight = { boost, color? }` is set externally by the guidance system.
           const gh = p.guideHighlight, mat = part.material, boost = gh?.boost > 0 ? gh.boost : 0;
-          mat.emissiveIntensity = motion.idle + (running ? motion.busy * (.8 + .2 * Math.sin(this.time * 9)) : 0) + (m.pulse ?? 0) * .5 + boost;
+          // Cooking reads hotter as the craft nears completion; a finished drop flashes the whole hall.
+          const cook = running && m.recipe ? .35 * (m.progress || 0) : 0;
+          mat.emissiveIntensity = motion.idle + (running ? motion.busy * (.8 + .2 * Math.sin(this.time * 9)) + cook : 0) + (m.pulse ?? 0) * .5 + (m.bayPulse ?? 0) * .8 + boost;
           if (boost && gh.color != null) {
             const base = part.userData._baseEmissive ??= mat.emissive.clone();
             mat.emissive.copy(base).lerp(guideTint.set(gh.color), .65);
@@ -1271,7 +1366,7 @@ export class World {
 
   /** Ghosts can replay their recorded contact with a depleted prop, which is absent from the live graph. */
   _matchesDepletedScrap(x, y, z, flags) {
-    for (const { ghostSupport } of this.scrapRefills.values()) {
+    for (const { ghostSupport } of this.scrapDepleted.values()) {
       if (!ghostSupport) continue;
       const { piece, grinds } = ghostSupport;
       if (!this.zoneAtCell(piece.i, piece.j)?.unlocked) continue;
@@ -1301,9 +1396,8 @@ export class World {
     for (const p of this.pieces.values()) if (p.def.scrapCapacity && p.scrapRemaining < p.def.scrapCapacity) {
       scrap[scrapSiteKey(p)] = { remaining: p.scrapRemaining };
     }
-    for (const [key, refill] of this.scrapRefills) {
-      scrap[key] = { refillIn: Math.max(0, refill.readyAt - this.time), remaining: refill.remaining, depleted: refill.remaining === 0 };
-    }
+    for (const [key, pending] of this.scrapPending) scrap[key] = { remaining: pending.remaining };
+    for (const key of this.scrapDepleted.keys()) scrap[key] = { depleted: true };
     return {
       mapVersion: MAP_VERSION,
       scrap,
@@ -1356,11 +1450,13 @@ export class World {
         this.placeFreeRail(s.pts, { id: s.id, silent: true });
         continue;
       }
+      // saved pieces were legal when saved (incl. the starter kit seeded across still-locked districts): reload them
+      // past the locked-zone test (ignoreLock), keeping every other fit check
       if (s.free && Number.isFinite(s.cx) && Number.isFinite(s.cz)) {
-        if (!this.placeFree(s.type, s.cx, s.cz, s.yaw ?? 0, { id: s.id, y0: s.y0, machine, silent: true })) retry.push({ s, machine });
+        if (!this.placeFree(s.type, s.cx, s.cz, s.yaw ?? 0, { id: s.id, y0: s.y0, machine, silent: true, ignoreLock: true })) retry.push({ s, machine });
         continue;
       }
-      const p = this.place(s.type, s.i, s.j, s.rot, { id: s.id, axis: s.axis, y0: s.y0, machine, silent: true });
+      const p = this.place(s.type, s.i, s.j, s.rot, { id: s.id, axis: s.axis, y0: s.y0, machine, silent: true, ignoreLock: true });
       if (p) p._links = s.links;
       else retry.push({ s, machine });
     }
@@ -1373,8 +1469,8 @@ export class World {
       if (s.type !== 'rail' && PIECES[s.type]) {
         for (const [di, dj] of NUDGES) {
           p = s.free
-            ? this.placeFree(s.type, s.cx + di * CELL, s.cz + dj * CELL, s.yaw ?? 0, { id: s.id, machine, silent: true })
-            : this.place(s.type, s.i + di, s.j + dj, s.rot, { id: s.id, axis: s.axis, machine, silent: true });
+            ? this.placeFree(s.type, s.cx + di * CELL, s.cz + dj * CELL, s.yaw ?? 0, { id: s.id, machine, silent: true, ignoreLock: true })
+            : this.place(s.type, s.i + di, s.j + dj, s.rot, { id: s.id, axis: s.axis, machine, silent: true, ignoreLock: true });
           if (p) break;
         }
       }
@@ -1439,6 +1535,7 @@ export function disposeTree(o) {
     if ((c.isMesh || c.isLine || c.isPoints) && (!c.userData.isOutline || c.userData.ownedGeometry)) c.geometry?.dispose?.();
     if (c.isInstancedMesh) c.dispose();
     if (c.userData.ownedMaterial) materials.add(c.material);
+    if (c.name === 'marquee') c.traverse((q) => { if (!q.material?.userData?.shared) q.material?.map?.dispose?.(); });
   });
   for (const m of materials) m?.dispose?.();
 }

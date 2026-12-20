@@ -351,4 +351,4 @@ function haloSprite() {
 // Registered in FACTORY_PIECES (factory.js).
 export const winderHall = machine('Motor & Coil Plant', 'winder', 6, 5, '#8fbf4a', winderTerrain, winderGrind,
   { u0: -.25, u1: WI_W + .25, v0: -.25, v1: WI_D + .25, y0: -.2, y1: 9.0 }, buildWinder,
-  { vert: true, ramp: true, blurb: '12×10 m Giant Motor Housing: GRAB out of the 3.2 m vert quarter-pipe through the halo to deposit WIRE + GEAR → MOTOR.', labelY: 12.0, labelW: 5.4 });
+  { vert: true, ramp: true, intakeU: (WI_QU0 + WI_QU1) / 2, blurb: '12×10 m Giant Motor Housing: GRAB out of the 3.2 m vert quarter-pipe through the halo to deposit WIRE + GEAR → MOTOR.', labelY: 12.0, labelW: 5.4 });

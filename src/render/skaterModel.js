@@ -31,7 +31,25 @@ const IDENTITY = new THREE.Matrix4();
 const textures = new Map();
 /** Ghost spray shader bone palette size (ghosts.js declares `uniform mat4 bones[GHOST_PALETTE]`). */
 export const GHOST_PALETTE = 32;
-export const RIDER_URL = 'models/skater.glb';
+/** Selectable Tripo skater roster (extensible for future unlockable riders via `unlocked: false`). */
+export const RIDERS = [
+  { id: 'welder',  name: 'DRYDOCK WELDER',      tagline: 'Amber shipyard vest · full amber visor',    url: 'models/skater_welder.glb',  thumb: 'models/riders/welder.webp',  accent: '#f2b430', unlocked: true },
+  { id: 'magrail', name: 'MAG-RAIL ENGINEER',   tagline: 'White tech parka · twin-fin cyan visor',    url: 'models/skater_magrail.glb', thumb: 'models/riders/magrail.webp', accent: '#24c8f0', unlocked: true },
+  { id: 'foundry', name: 'FOUNDRY SLAG-RUNNER', tagline: 'Coral foundry helmet · quilted heat-shield', url: 'models/skater_foundry.glb', thumb: 'models/riders/foundry.webp', accent: '#f06438', unlocked: true },
+  { id: 'signal',  name: 'SKYWAY SIGNAL-TECH',  tagline: 'Avionics screen visor · slate/lime bomber',  url: 'models/skater_signal.glb',  thumb: 'models/riders/signal.webp',  accent: '#b6f04a', unlocked: true },
+];
+export const DEFAULT_RIDER_ID = 'welder';
+const RIDER_MAP = new Map(RIDERS.map(r => [r.id, r]));
+function initialRiderId() {
+  if (typeof window === 'undefined') return DEFAULT_RIDER_ID;
+  const q = new URLSearchParams(window.location.search).get('rider');
+  if (q === 'tripo') return 'welder';
+  return RIDER_MAP.has(q) ? q : DEFAULT_RIDER_ID;
+}
+let activeRiderId = initialRiderId();
+export function getRiderId() { return activeRiderId; }
+export function getRiderMeta(id = activeRiderId) { return RIDER_MAP.get(id) ?? RIDER_MAP.get(DEFAULT_RIDER_ID); }
+export const RIDER_URL = getRiderMeta(activeRiderId).url;
 
 function texture(kind) {
   if (textures.has(kind)) return textures.get(kind);
@@ -244,10 +262,14 @@ function buildRiderAsset(gltf) {
       const uv = new Float32Array(n * 2);
       for (let i = 0; i < n; i++) { uv[i * 2] = (pos[i * 3] + 0.16) / 0.32; uv[i * 2 + 1] = (pos[i * 3 + 2] + 0.54) / 1.08; }
       geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    } else if (A.uv && o.material?.map) {
+      geo.setAttribute('uv', A.uv.clone());
     }
+    const map = o.material?.map || null;
+    if (map) { map.colorSpace = THREE.SRGBColorSpace; map.anisotropy = 4; }
     geo.setIndex(g.index ? Array.from(g.index.array) : null);
     geo.boundingSphere = new THREE.Sphere(new THREE.Vector3(0, 1, 0), 1.7);
-    prims.push({ kind, geo, zone, ao, tris: (g.index ? g.index.count : n) / 3 });
+    prims.push({ kind, geo, zone, ao, map, tris: (g.index ? g.index.count : n) / 3 });
   });
   if (!prims.length) throw new Error('skater.glb: no skinned meshes');
   prims.sort((a, b) => (a.kind === 'Body' ? -1 : 1) - (b.kind === 'Body' ? -1 : 1));
@@ -264,16 +286,48 @@ function buildRiderAsset(gltf) {
     stats: { tris: prims.reduce((s, p) => s + p.tris, 0), bones: SKIN_BONES.length, primitives: prims.length } };
 }
 
-/** Load (url) or parse (ArrayBuffer) the authored rider once; every skater upgrades lazily on its next pose. */
-export function loadRiderAsset(src = (typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL || '/') + RIDER_URL) {
-  if (riderAsset) return Promise.resolve(riderAsset);
-  return riderLoad ??= (async () => {
+const riderAssets = new Map();
+const riderLoads = new Map();
+/** Load (id / url / ArrayBuffer) an authored rider once; every skater upgrades lazily on its next pose. */
+export function loadRiderAsset(srcOrId = activeRiderId) {
+  const meta = typeof srcOrId === 'string' && RIDER_MAP.has(srcOrId) ? RIDER_MAP.get(srcOrId) : null;
+  const key = meta ? meta.id : (typeof srcOrId === 'string' ? srcOrId : '__buf__');
+  if (riderAssets.has(key)) {
+    const asset = riderAssets.get(key);
+    if (!meta || meta.id === activeRiderId) riderAsset = asset;
+    return Promise.resolve(asset);
+  }
+  if (riderLoads.has(key)) return riderLoads.get(key);
+  const url = meta
+    ? ((typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) || '/') + meta.url
+    : (typeof srcOrId === 'string' ? srcOrId : null);
+  const p = (async () => {
     const [{ GLTFLoader }, { MeshoptDecoder }] = await Promise.all([
       import('three/examples/jsm/loaders/GLTFLoader.js'), import('three/examples/jsm/libs/meshopt_decoder.module.js')]);
     const loader = new GLTFLoader().setMeshoptDecoder(MeshoptDecoder);
-    const gltf = typeof src === 'string' ? await loader.loadAsync(src) : await loader.parseAsync(src, '');
-    return (riderAsset = buildRiderAsset(gltf));
-  })().catch(err => { riderLoad = null; console.warn('[skater] GLB unavailable, keeping procedural rider:', err?.message ?? err); return null; });
+    const gltf = url ? await loader.loadAsync(url) : await loader.parseAsync(srcOrId, '');
+    const asset = buildRiderAsset(gltf);
+    asset.riderId = meta ? meta.id : activeRiderId;
+    riderAssets.set(key, asset);
+    if (!meta || meta.id === activeRiderId) riderAsset = asset;
+    return asset;
+  })().catch(err => {
+    riderLoads.delete(key);
+    console.warn('[skater] GLB unavailable, keeping procedural rider:', err?.message ?? err);
+    return null;
+  });
+  riderLoads.set(key, p);
+  return p;
+}
+/** Switch the active skater model by roster id (hot-swaps live on the next pose frame). */
+export function setRiderId(id) {
+  const next = RIDER_MAP.has(id) ? id : DEFAULT_RIDER_ID;
+  activeRiderId = next;
+  if (riderAssets.has(next)) {
+    riderAsset = riderAssets.get(next);
+    return Promise.resolve(riderAsset);
+  }
+  return loadRiderAsset(next);
 }
 export const riderAssetInfo = () => riderAsset?.stats ?? null;
 
@@ -426,13 +480,17 @@ function dropProcedural(P) {
 }
 
 function upgradeToSkinned(P) {
+  if (P.skinned?.meshes) {
+    for (const m of P.skinned.meshes) m.removeFromParent();
+  }
   const bones = SKIN_BONES.map(() => { const b = new THREE.Bone(); b.matrixAutoUpdate = false; b.matrixWorldAutoUpdate = false; return b; });
   const skeleton = new THREE.Skeleton(bones, SKIN_BONES.map(() => new THREE.Matrix4()));
   const meshes = riderAsset.prims.map(prim => {
     const mat = prim.kind === 'Grip' ? toon(0xffffff, { map: texture('grip'), roughness: 1 })
       : prim.kind === 'DeckBottom' ? deckMaterial(P.deckGraphic)
         : prim.kind === 'Visor' ? visorMaterial()
-          : toon(0xffffff, { vertexColors: true, roughness: 0.82, grime: 0.04, wear: 0.04 });
+          : prim.map ? toon(0xffffff, { map: prim.map, roughness: 0.85, grime: 0.03, wear: 0.02 })
+            : toon(0xffffff, { vertexColors: true, roughness: 0.82, grime: 0.04, wear: 0.04 });
     const m = new THREE.SkinnedMesh(bodyGeometryFor(prim, P.look), mat);
     m.bindMode = THREE.DetachedBindMode; m.bind(skeleton, IDENTITY);
     m.frustumCulled = false; m.castShadow = true; m.receiveShadow = true; m.raycast = () => {};
@@ -441,7 +499,7 @@ function upgradeToSkinned(P) {
     return m;
   });
   dropProcedural(P);
-  P.skinned = { bones, skeleton, meshes };
+  P.skinned = { bones, skeleton, meshes, riderId: riderAsset.riderId ?? activeRiderId };
   syncSkin(P);
 }
 
@@ -771,12 +829,12 @@ function stanceHandTargets(pose, p1, t, cur, landPos, popK, dt) {
 
 /** Existing packed pose API, shared by the player and replay, with optional live physics extras. */
 export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = null) {
-  if (riderAsset && !P.skinned && !P.ghost) upgradeToSkinned(P);
+  if (riderAsset && !P.ghost && (!P.skinned || P.skinned.riderId !== riderAsset.riderId)) upgradeToSkinned(P);
   const k = Math.min(1, dt * 14);
   const safeDt = Math.min(0.05, Math.max(0, dt));
   const cur = P._s ?? (P._s = {
     crouch: 0, arm: 0.25, lean: 0, grab: 0, bail: 0, pitch: 0, side: 0, lift: 0,
-    wallRoll: 0, wallLean: 0, wallOffset: 0, variant: 0,
+    wallRoll: 0, wallLean: 0, wallOffset: 0, variant: 0, fakie: 0,
     grabRoll: 0, grabYaw: 0, grabShiftX: 0, grabShiftZ: 0, grabHipYaw: 0, grabBodyRoll: 0,
     wasAir: isAirPose(pose), wasGroundOrGrind: isGroundPose(pose) || isGrindPose(pose),
     landCompress: 0, landVel: 0, popExt: 0,
@@ -949,6 +1007,7 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
   }
 
   // Combine base pose with landing spring, pop extension, carve lean, and speed tuck.
+  cur.fakie = lerp(cur.fakie ?? 0, extra?.fakie && !walking && cur.bail < 0.2 ? 1 : 0, Math.min(1, safeDt * 12));
   const landPos = Math.max(0, cur.landCompress);
   const totalCrouch = clamp(cur.crouch + cur.landCompress + cur.speedTuck - popK * 0.24, -0.02, 0.70);
   const carveRoll = -cur.carve * 0.22;
@@ -960,11 +1019,12 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
   P.hips.position.set(0, RIG.hip, 0);
   P.hips.rotation.set(0, -1.12 + cur.carve * 0.16 + cur.grabHipYaw, 0);
   if (walking) P.hips.rotation.set(0, Math.sin(wp) * 0.14 * wa, 0);   // chest faces forward, hips counter-rotate with the stride
-  // Shoulders open ~30° toward the nose over the hips in the stance, twisting further into carves.
-  const twist = cur.stance * (STANCE_TWIST + cur.carve * 0.12);
+  // Shoulders open ~30° toward whichever nose is leading (regular or switch), twisting further into carves.
+  const dirSign = 1 - 2 * cur.fakie;
+  const twist = cur.stance * (STANCE_TWIST * dirSign + cur.carve * 0.12);
   const torsoPitch = cur.crouch * 0.65 + cur.lean + landPos * 0.85 + cur.speedTuck * 1.4 - popK * 0.12 + cur.stance * 0.1;
   P.torso.rotation.set(torsoPitch, cur.carve * 0.14 + twist, cur.side);
-  P.head.rotation.y = 1.02 - cur.carve * 0.18 - cur.grabHipYaw * 0.65 - twist * 0.85;
+  P.head.rotation.y = lerp(1.02, -1.55, cur.fakie) - cur.carve * 0.18 - cur.grabHipYaw * 0.65 - twist * 0.85;
   if (walking) { P.torso.rotation.set(0.06 + cur.crouch * 0.4 + wa * 0.3, -Math.sin(wp) * 0.26 * wa, Math.sin(wp) * 0.04 * wa); P.head.rotation.set(-0.06 - wa * 0.22, Math.sin(wp) * 0.05 * wa, 0); P.body.position.y = -totalCrouch + Math.abs(Math.sin(wp)) * 0.075 * wa; P.body.rotation.z = 0; }
   P.head.rotation.x = -cur.stance * clamp(torsoPitch, 0, 0.6) * 0.6;   // eyes up the line, not at the deck
   P.head.rotation.z = cur.stance * (0.09 + cur.carve * 0.08);           // subtle cocked tilt, leaning into carves
@@ -980,9 +1040,9 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
     P.hips.quaternion.slerp(clipQ, cw);
     const balance = pose === POSE.manual ? p2 * 0.2 : 0;
     clipQ.fromArray(c, CV.tq).multiply(clipQ2.setFromEuler(clipEuler.set(
-      landPos * 0.85 + cur.speedTuck * 1.4 + balance, cur.carve * 0.26, cur.side)));
+      landPos * 0.85 + cur.speedTuck * 1.4 + balance, cur.carve * 0.26 - 0.55 * cur.fakie, cur.side)));
     P.torso.quaternion.slerp(clipQ, cw);
-    clipQ.fromArray(c, CV.dq).multiply(clipQ2.setFromEuler(clipEuler.set(0, -cur.carve * 0.18, cur.carve * 0.08)));
+    clipQ.fromArray(c, CV.dq).multiply(clipQ2.setFromEuler(clipEuler.set(0, -cur.carve * 0.18 - 2.45 * cur.fakie, cur.carve * 0.08)));
     P.head.quaternion.slerp(clipQ, cw);
   }
 

@@ -3,6 +3,7 @@ import { fencePanels, fenceGeometry, frameMaterial } from './zones.js';
 
 const FALL_TIME = 1.2, OVERLAY_LIFT = .14;
 const KIND_COLORS = { rail: 0xffdf54, ledge: 0xf4f0db, coping: 0x57e1ec, pipe: 0xffa64a };
+const BOLD_KIND_COLORS = { rail: 0xffe03a, ledge: 0x5cff96, coping: 0x2ef2ff, pipe: 0xff8c32 };
 const overlayMaterial = new THREE.LineBasicMaterial({ vertexColors: true, toneMapped: false, transparent: true, opacity: .95, depthWrite: false });
 const matrix = new THREE.Matrix4(), hinge = new THREE.Object3D();
 let dustTexture;
@@ -40,9 +41,79 @@ export function scrapCollapse(mesh) {
   } };
 }
 
-/** One vertex-colored draw for paths, sparks and welded-node rings. */
-export function grindOverlay(graph) {
-  const positions = [], colors = [], { nodes, edges } = graph;
+/** One vertex-colored draw for paths, sparks and welded-node rings (or bold 3D tubes in the Level Editor). */
+export function grindOverlay(graph, { bold = false } = {}) {
+  const { nodes, edges } = graph;
+  if (bold) {
+    const root = new THREE.Group();
+    root.name = 'Grind paths (editor bold)';
+    if (!edges.length) return root;
+    const lift = 0.08;
+    const tubeGeo = new THREE.CylinderGeometry(0.068, 0.068, 1, 6, 1, false);
+    const xrayGeo = new THREE.CylinderGeometry(0.048, 0.048, 1, 6, 1, false);
+    const solidMat = new THREE.MeshBasicMaterial({ toneMapped: false });
+    const xrayMat = new THREE.MeshBasicMaterial({ toneMapped: false, transparent: true, opacity: 0.3, depthTest: false, depthWrite: false });
+    const solidMesh = new THREE.InstancedMesh(tubeGeo, solidMat, edges.length);
+    const xrayMesh = new THREE.InstancedMesh(xrayGeo, xrayMat, edges.length);
+    solidMesh.renderOrder = 10; xrayMesh.renderOrder = 9;
+    solidMesh.raycast = () => {}; xrayMesh.raycast = () => {};
+    solidMesh.userData.ownedMaterial = true; xrayMesh.userData.ownedMaterial = true;
+    solidMesh.frustumCulled = false; xrayMesh.frustumCulled = false;
+
+    const up = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3(), mid = new THREE.Vector3();
+    const quat = new THREE.Quaternion(), scale = new THREE.Vector3(), col = new THREE.Color();
+    for (let i = 0; i < edges.length; i++) {
+      const edge = edges[i];
+      const a = nodes[edge.a].p, b = nodes[edge.b].p;
+      const scrap = edge.piece?.def?.yields === 'scrap';
+      col.setHex(scrap ? 0xff5c6c : BOLD_KIND_COLORS[edge.kind] ?? BOLD_KIND_COLORS.ledge);
+      dir.set(b.x - a.x, b.y - a.y, b.z - a.z);
+      const len = dir.length();
+      mid.set((a.x + b.x) * 0.5, (a.y + b.y) * 0.5 + lift, (a.z + b.z) * 0.5);
+      if (len > 1e-4) quat.setFromUnitVectors(up, dir.multiplyScalar(1 / len)); else quat.identity();
+      scale.set(1, Math.max(len, 0.01), 1);
+      matrix.compose(mid, quat, scale);
+      solidMesh.setMatrixAt(i, matrix);
+      xrayMesh.setMatrixAt(i, matrix);
+      solidMesh.setColorAt(i, col);
+      xrayMesh.setColorAt(i, col);
+    }
+    solidMesh.instanceMatrix.needsUpdate = true; xrayMesh.instanceMatrix.needsUpdate = true;
+    if (solidMesh.instanceColor) solidMesh.instanceColor.needsUpdate = true;
+    if (xrayMesh.instanceColor) xrayMesh.instanceColor.needsUpdate = true;
+    root.add(xrayMesh, solidMesh);
+
+    // Endpoint caps & welded cross-piece junction markers
+    const markers = [];
+    for (const node of nodes) {
+      if (!node.edges.length) continue;
+      const welded = new Set(node.edges.map(k => edges[k].piece?.id)).size >= 2;
+      if (welded || node.isEnd) markers.push({ p: node.p, welded, edge: edges[node.edges[0]] });
+    }
+    if (markers.length) {
+      const dotGeo = new THREE.SphereGeometry(1, 8, 6);
+      const dotMat = new THREE.MeshBasicMaterial({ toneMapped: false, depthTest: false, depthWrite: false, transparent: true, opacity: 0.92 });
+      const dots = new THREE.InstancedMesh(dotGeo, dotMat, markers.length);
+      dots.renderOrder = 11; dots.raycast = () => {}; dots.userData.ownedMaterial = true; dots.frustumCulled = false;
+      quat.identity();
+      for (let i = 0; i < markers.length; i++) {
+        const m = markers[i];
+        const r = m.welded ? 0.16 : 0.105;
+        mid.set(m.p.x, m.p.y + lift, m.p.z);
+        scale.set(r, r, r);
+        matrix.compose(mid, quat, scale);
+        dots.setMatrixAt(i, matrix);
+        col.setHex(m.welded ? 0xc8ff54 : (m.edge?.piece?.def?.yields === 'scrap' ? 0xff5c6c : BOLD_KIND_COLORS[m.edge?.kind] ?? BOLD_KIND_COLORS.ledge));
+        dots.setColorAt(i, col);
+      }
+      dots.instanceMatrix.needsUpdate = true;
+      if (dots.instanceColor) dots.instanceColor.needsUpdate = true;
+      root.add(dots);
+    }
+    return root;
+  }
+
+  const positions = [], colors = [];
   const line = (a, b, color) => { positions.push(...a, ...b); colors.push(color.r, color.g, color.b, color.r, color.g, color.b); };
   edges.forEach((edge, k) => {
     const a = nodes[edge.a].p, b = nodes[edge.b].p, scrap = edge.piece?.def?.yields === 'scrap';

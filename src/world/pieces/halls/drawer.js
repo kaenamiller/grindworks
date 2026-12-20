@@ -303,4 +303,4 @@ function buildDrawer(c) {
 
 // Registered in FACTORY_PIECES (factory.js).
 export const drawerHall = machine('Wire Draw Mill', 'drawer', 5, 4, '#2fbfa5', drawerTerrain, drawerGrind, hallZone(5, 4), buildDrawer,
-  { blurb: '10×8 m Pay-Off Reel & Capstan Tower: MANUAL the raised copper runway through the three glowing draw-die arches to deposit COPPER → WIRE. Grind the low ledge alongside.', labelY: 10.8, labelW: 5.4 });
+  { intakeU: DR_C, blurb: '10×8 m Pay-Off Reel & Capstan Tower: MANUAL the raised copper runway through the three glowing draw-die arches to deposit COPPER → WIRE. Grind the low ledge alongside.', labelY: 10.8, labelW: 5.4 });

@@ -10,7 +10,7 @@ import { ladleH, pondH, crushH, spurH, skylineSpineH, SKYLINE } from './pieces/l
 
 const MARKS = ['starterSpot', 'ladle', 'coolingPond', 'crusherRow', 'theSpur', 'skylineSpine'];
 const LADLE_D = 10 * CELL;
-const HUB_SHOTS = { dispatchPier: { k: 0 }, dispatchBay: { k: 1 }, dispatchScrap: { k: 2 } };
+const HUB_SHOTS = { dispatchPier: { k: 0 }, dispatchScrap: { k: 1 } };
 const idle = {
   stick: () => ({ x: 0, y: 0 }), held: () => false, pressed: () => false, dirName: () => 'n',
   manualTap: () => null, manualDir: () => null, manualBuffered: () => null, consumeManualTap: () => {},

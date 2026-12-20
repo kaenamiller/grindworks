@@ -7,6 +7,34 @@ import { machineLabelInfo } from '../game/machines.js';
 import { pieceLook, STASH_META } from '../game/progression.js';
 import { pieceYaw, normalizeAngle, sampleFreeRailPoints } from '../world/snap.js';
 
+/**
+ * Placement-ghost overlay for crafting halls: a big amber INTAKE arrow driving into the v = 0 front mouth and a
+ * solid mint OUTPUT BAY pad + outward arrow on the 90° right-hand flank (u < 0; local piece space, rides the preview's yaw).
+ */
+function hallFlowGuides(def) {
+  const g = new THREE.Group(); g.name = 'hallFlow';
+  const W = def.fw * CELL, D = def.fd * CELL, z = def.outputZone, at = (u, v) => [u - W / 2, 0.12, v - D / 2];
+  const arrowShape = (len, w) => {
+    const s = new THREE.Shape();
+    s.moveTo(-w * 0.28, 0); s.lineTo(w * 0.28, 0); s.lineTo(w * 0.28, len * 0.55); s.lineTo(w * 0.5, len * 0.55);
+    s.lineTo(0, len); s.lineTo(-w * 0.5, len * 0.55); s.lineTo(-w * 0.28, len * 0.55); s.closePath();
+    return new THREE.ShapeGeometry(s);
+  };
+  const flat = (geo, mat, u, v, yaw) => {
+    const mesh = new THREE.Mesh(geo, mat); mesh.rotation.set(-Math.PI / 2, 0, yaw); mesh.position.set(...at(u, v));
+    mesh.renderOrder = 3; g.add(mesh); return mesh;
+  };
+  const intakeMat = new THREE.MeshBasicMaterial({ color: 0xffd624, transparent: true, opacity: 0.85, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+  const padMat = new THREE.MeshBasicMaterial({ color: 0x5cffd0, transparent: true, opacity: 0.55, depthWrite: false, toneMapped: false, side: THREE.DoubleSide });
+  // Shape +Y maps to local -v after the -90° X tilt: yaw π points the intake arrow into the hall (+v).
+  flat(arrowShape(3.2, 2.2), intakeMat, def.intakeU ?? W / 2, -3.6, Math.PI);
+  flat(new THREE.PlaneGeometry(z.u1 - z.u0, z.v1 - z.v0), padMat, (z.u0 + z.u1) / 2, (z.v0 + z.v1) / 2, 0);
+  // Outward arrow from the side wall across the pad (-u: the rider's right when facing the intake).
+  flat(arrowShape(2.4, 1.4), intakeMat.clone(), z.u1 + 0.2, (z.v0 + z.v1) / 2, Math.PI / 2).material.color.set(0x5cffd0);
+  g.userData.padMat = padMat;
+  return g;
+}
+
 export function pieceCategory(def) {
   if (!def) return 'skate';
   return def.category ?? (def.machine ? 'factory' : 'skate');
@@ -107,6 +135,8 @@ export class BuildController {
     this.dragRailStart = null;  // { x, y, z, snapped } for freeform rail drag
     this._touches = new Map();  // pointerId → {x, y} while a finger is down (pan / pinch / tap-to-place)
     this._touchMoved = false;
+    this._touchRailArmed = false; // tap-1 sets rail start anchor on touch; tap-2 commits after panning
+    this._pinchMid = null;
     this._pinch0 = 0;
     this.ray = new THREE.Raycaster();
     this.plane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
@@ -202,6 +232,7 @@ export class BuildController {
     dom.addEventListener('pointermove', (e) => this.onMove(e));
     dom.addEventListener('pointerdown', (e) => this.onDown(e));
     window.addEventListener('pointerup', (e) => this.onUp(e));
+    window.addEventListener('pointercancel', (e) => this.onUp(e));
     dom.addEventListener('contextmenu', (e) => e.preventDefault());
     window.addEventListener('keydown', (e) => {
       if (e.key === 'Alt') this.altHeld = true;
@@ -326,12 +357,27 @@ export class BuildController {
     this.active = false;
     this.dragStart = null;
     this.dragRailStart = null;
+    this._touchRailArmed = false;
+    this._touches.clear();
+    this._pinch0 = 0;
+    this._pinchMid = null;
     this.altHeld = false;
     this.previewRoot.visible = false;
     this.grid.visible = false;
     for (const gh of this.g.ghosts) gh.pathLine.visible = false;
     this.clearRailPreview();
     this.g.hud.tooltip(null);
+  }
+
+  get touchRailPending() {
+    return this._touchRailArmed && (!!this.dragStart || !!this.dragRailStart);
+  }
+
+  cancelTouchRail() {
+    this._touchRailArmed = false;
+    this.dragStart = null;
+    this.dragRailStart = null;
+    this.clearRailPreview();
   }
 
   refreshPalette() { this.refreshHotbar(); }
@@ -361,6 +407,7 @@ export class BuildController {
     this.tool = t;
     this.dragStart = null;
     this.dragRailStart = null;
+    this._touchRailArmed = false;
     this.g.sfx.click();
     this.refreshHotbar();
   }
@@ -373,6 +420,9 @@ export class BuildController {
       const first = tools.find((t) => t !== 'delete' && this.isUnlocked(t)) || 'delete';
       this.tool = first;
     }
+    this.dragStart = null;
+    this.dragRailStart = null;
+    this._touchRailArmed = false;
     this.g.sfx.click();
     this.refreshHotbar();
   }
@@ -433,6 +483,20 @@ export class BuildController {
     return Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
   }
 
+  _pinchCenter() {
+    const pts = [...this._touches.values()];
+    if (pts.length < 2) return null;
+    return { x: (pts[0].x + pts[1].x) * 0.5, y: (pts[0].y + pts[1].y) * 0.5 };
+  }
+
+  _panByPixels(dx, dy) {
+    const k = this.dist * 0.0022;
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+    const rx = -fz, rz = fx;
+    this.target.x = THREE.MathUtils.clamp(this.target.x + (-rx * dx + fx * dy) * k, -HALF_W, HALF_W);
+    this.target.z = THREE.MathUtils.clamp(this.target.z + (-rz * dx + fz * dy) * k, -HALF_H, HALF_H);
+  }
+
   onMove(e) {
     this._pointerToMouse(e);
     if (e.pointerType === 'touch' && this._touches.has(e.pointerId)) {
@@ -443,28 +507,23 @@ export class BuildController {
           this.dist = THREE.MathUtils.clamp(this.dist * (this._pinch0 / d), 14, 190);
           this._pinch0 = d;
         }
+        const mid = this._pinchCenter();
+        if (mid && this._pinchMid) this._panByPixels(mid.x - this._pinchMid.x, mid.y - this._pinchMid.y);
+        this._pinchMid = mid;
         this._touchMoved = true;
         return;
       }
       const dx = e.clientX - this._touchX, dy = e.clientY - this._touchY;
-      if (!this._touchMoved && Math.hypot(dx, dy) > 12) this._touchMoved = true;
-      if (this._touchMoved && this.tool !== 'rail') {
-        const k = this.dist * 0.0022;
-        const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
-        const rx = -fz, rz = fx;
-        this.target.x += (-rx * dx + fx * dy) * k;
-        this.target.z += (-rz * dx + fz * dy) * k;
+      if (!this._touchMoved && Math.hypot(dx, dy) > 10) this._touchMoved = true;
+      if (this._touchMoved) {
+        this._panByPixels(dx, dy);
         this._touchX = e.clientX;
         this._touchY = e.clientY;
       }
       return;
     }
     if (this.active && e.buttons & 4) {
-      const k = this.dist * 0.0022;
-      const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
-      const rx = -fz, rz = fx;
-      this.target.x += (-rx * e.movementX + fx * e.movementY) * k;
-      this.target.z += (-rz * e.movementX + fz * e.movementY) * k;
+      this._panByPixels(e.movementX, e.movementY);
     }
   }
 
@@ -474,9 +533,8 @@ export class BuildController {
       this._touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (this._touches.size > 1) {
         this._pinch0 = this._pinchDist();
+        this._pinchMid = this._pinchCenter();
         this._touchMoved = true;
-        this.dragStart = null;
-        this.dragRailStart = null;
         return;
       }
       this._touchMoved = false;
@@ -484,10 +542,10 @@ export class BuildController {
       this._touchY = e.clientY;
       this._pointerToMouse(e);
       this._applyHover(this._raycastGround());
-      if (this.tool === 'rail' && this.hoverPos) this._primaryDown(e);
       return;
     }
     if (!this.hoverPos) return;
+    this._touchRailArmed = false;
     this._primaryDown(e);
   }
 
@@ -513,15 +571,43 @@ export class BuildController {
     if (e.pointerType === 'touch') {
       const wasPinch = this._touches.size > 1;
       this._touches.delete(e.pointerId);
-      if (this._touches.size < 2) this._pinch0 = 0;
-      if (this.active && !wasPinch && this._touches.size === 0) {
+      if (this._touches.size < 2) { this._pinch0 = 0; this._pinchMid = null; }
+      if (this._touches.size === 1) {
+        // seamlessly hand remaining finger back to 1-finger pan without jumping
+        const [rem] = this._touches.values();
+        this._touchX = rem.x;
+        this._touchY = rem.y;
+        this._touchMoved = true;
+      }
+      if (this.active && !wasPinch && this._touches.size === 0 && e.type !== 'pointercancel') {
         this._pointerToMouse(e);
         this._applyHover(this._raycastGround());
-        if (!this._touchMoved && this.tool !== 'rail' && this.hoverPos) this._primaryDown(e);
+        if (!this._touchMoved && this.hoverPos) {
+          if (this.tool === 'rail') {
+            if (!this._touchRailArmed) {
+              if (this.effectiveSnapMode() === 'grid') {
+                if (this.hover) { this.dragStart = { ...this.hover }; this._touchRailArmed = true; this.g.sfx.click(); }
+              } else {
+                this.dragRailStart = this._railEndpointAt(this.hoverPos, null);
+                this._touchRailArmed = true;
+                this.g.sfx.click();
+              }
+            } else {
+              if (this.dragStart && this.hover) this.commitGridRail();
+              if (this.dragRailStart && this.hoverPos) this.commitFreeRail();
+              this.dragStart = null;
+              this.dragRailStart = null;
+              this._touchRailArmed = false;
+            }
+          } else {
+            this._primaryDown({ button: 0 });
+          }
+        }
       }
+      return;
     }
     if (!this.active) return;
-    if (e.button === 0 || e.pointerType === 'touch') {
+    if (e.button === 0) {
       if (this.dragStart && this.hover) this.commitGridRail();
       if (this.dragRailStart && this.hoverPos) this.commitFreeRail();
     }
@@ -828,13 +914,16 @@ export class BuildController {
         if (o.isMesh || o.isSprite) {
           if (o.userData.isOutline) { o.visible = false; return; }
           if (o.isSprite) { o.visible = false; return; }
-          const mat = new THREE.MeshBasicMaterial({ color: 0x8a9a3a, transparent: true, opacity: 0.45, depthWrite: false, toneMapped: false });
+          // Output Bay parts keep their own bright mint so the 90° side pickup pad reads in the placement ghost.
+          const bay = o.userData.bayPart;
+          const mat = new THREE.MeshBasicMaterial({ color: bay ? 0x5cffd0 : 0x8a9a3a, transparent: true, opacity: bay ? 0.8 : 0.45, depthWrite: false, toneMapped: false });
           o.material = mat;
-          mats.set(o.uuid, mat);
+          if (!bay) mats.set(o.uuid, mat);
           o.castShadow = false;
         }
       });
       m.userData.mats = [...mats.values()];
+      if (PIECES[type]?.outputZone) m.add(hallFlowGuides(PIECES[type]));
       this.previewCache.set(type, m);
     }
     return m;
@@ -907,6 +996,7 @@ export class BuildController {
     const shift = input.keys?.has('ShiftLeft') || input.keys?.has('ShiftRight');
     const rotHeld = input.keys?.has('KeyR') || (usingPad && input.held('rotate'));
     this._updateRotate(dt, input, usingPad, !!rotHeld, !!shift);
+    if (input.lastDevice === 'touch' && input.pressed('rotate')) this.rotateBy(Math.PI / 2);
 
     // Undo: U (Ctrl/Cmd+Z handled by keydown listener)
     const mod = input.keys?.has('ControlLeft') || input.keys?.has('ControlRight') || input.keys?.has('MetaLeft') || input.keys?.has('MetaRight');
@@ -1084,6 +1174,9 @@ export class BuildController {
 
     const m = this.getPreview(this.tool);
     m.visible = true;
+    this._bayIssue = def.outputZone && ok ? this.g.world.outputBayIssue?.(this.tool, pose.x, pose.z, pose.yaw, pose.ev.y0) ?? '' : '';
+    const flow = m.getObjectByName('hallFlow');
+    if (flow) flow.userData.padMat.color.set(this._bayIssue ? 0xff8a3a : 0x5cffd0);
     m.position.set(pose.x, pose.ev.y0 + 0.02, pose.z);
     m.rotation.y = pose.yaw;
     for (const mat of m.userData.mats) mat.color.set(col);
@@ -1153,6 +1246,11 @@ export class BuildController {
       if (!pose.ev.ok && pose.ev.reason === 'slope') notes.push(`<span class="warn">✕ Slope too steep (${pose.ev.range.toFixed(1)}m)</span>`);
       if (!pose.ev.ok && pose.ev.reason === 'water') notes.push(`<span class="warn">✕ Over water</span>`);
       if (notes.length) html = (html ? html + '<br>' : '') + notes.join(' · ');
+    }
+    if (pose && this.tool !== 'delete' && PIECES[this.tool]?.outputZone) {
+      html = (html ? html + '<br>' : '') + (this._bayIssue
+        ? `<span class="warn">⚠ ${this._bayIssue} — rotate (R) so the side OUT pad lands on open floor</span>`
+        : '<span style="color:#ffd624">▲ INTAKE</span> front · <span style="color:#5cffd0">▣ OUTPUT BAY</span> right side (R to rotate it into your courier lane)');
     }
     if (this.tool !== 'delete' && this.tool !== 'rail' && this._previewBreaks?.length) {
       html = (html ? html + '<br>' : '') + `<span class="warn">⚠ Would block ${this._previewBreaks.join(', ')}'s line</span>`;

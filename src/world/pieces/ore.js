@@ -7,7 +7,8 @@
 // The pit geometry is visual (heightAt keeps the plaza flat), but each cluster also reports gameplay data on
 // oreGroup.userData (and on the returned array):
 //   orePits:      [{ x0, x1, z0, z1, y, poly }]  world-space excavation opening (jagged lip polygon + its AABB);
-//                 world.isOrePitAt() turns it into a water-like bail hazard for the skater.
+//                 Purely informational now: a skateable steel floor grate (grateGeometry) is bolted flush over
+//                 the whole opening, so the skater rides / ollies / lands across it at plaza height (no bail).
 //   oreRimGrinds: [{ id, kind: 'rail', pts: [[x, y, z], [x, y, z]] }]  four straight grind lines along the top
 //                 coping of each steel containment box (N / S / E / W), trimmed at the corners so a grind pops off
 //                 the corner instead of wrapping 90°. world.rebuildGraph() merges them as scenery edges.
@@ -47,7 +48,6 @@ const PINK = { hi: C(0xffc2ea), hi2: C(0xff8fd6), mid: C(0xff4fc0), mid2: C(0xf5
 const INK = 0x1b2038;
 
 const RIM_W = 0.34, RIM_TOP = 0.04, BOX_PAD = 0.1, TRENCH_Y = -0.72, BED_Y = -0.46;
-const OUTER_PAD = 0.16, OUTER_RAIL_H = 0.52, OUTER_BARRIER_H = 0.62, OUTER_BARRIER_HALF = 0.22;
 const SLAB_TOP = 0.03;
 const N_TILE_VARIANTS = 4, SPARK_PER = 6, SPARK_DIM = 0.22;
 const _cFull = new THREE.Color(1, 1, 1);
@@ -178,11 +178,37 @@ function cutterGeometry(S, hx, hz, y) {
   return g;
 }
 
+/**
+ * Pass 1 of the pit opening cut: depth-tested against foreground terrain; stamps stencil=1 only where visible.
+ * The cutter lies only 4 mm above the deck, which the depth buffer cannot separate from the deck at range
+ * (24-bit depth: ~d²/(near·2²⁴) per step → ≥ 4 mm beyond ~60–80 m, sooner at grazing angles). The test then
+ * failed on a noisy, frame-varying subset of pixels and the pit "popped" between open hole and flat deck.
+ * Pull the cutter toward the eye along its own view ray by a fixed FRACTION of its distance: the covered
+ * pixels are identical (x/z, y/z unchanged) but the depth bias now grows with distance (2 cm at 10 m,
+ * 60 cm at 300 m), far beyond depth quantisation yet far smaller than any terrain berm that should hide the pit.
+ */
+function cutterStencilMaterial() {
+  const m = new THREE.ShaderMaterial({
+    vertexShader: `void main(){ vec4 mv = modelViewMatrix * vec4(position, 1.0); mv.xyz *= 0.998; gl_Position = projectionMatrix * mv; }`,
+    fragmentShader: `void main(){ gl_FragColor = vec4(0.0); }`,
+    colorWrite: false, depthWrite: false, depthTest: true, depthFunc: THREE.LessEqualDepth,
+    stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc,
+    stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.ReplaceStencilOp,
+    side: THREE.DoubleSide,
+  });
+  m.userData.ownedMaterial = true;
+  return m;
+}
+
+/** Pass 2: resets depth to the far plane ONLY where Pass 1 stamped stencil=1 (and clears stencil back to 0). */
 function cutterMaterial() {
   const m = new THREE.ShaderMaterial({
     vertexShader: `void main(){ vec4 p = projectionMatrix * modelViewMatrix * vec4(position, 1.0); p.z = p.w * 0.999999; gl_Position = p; }`,
     fragmentShader: `void main(){ gl_FragColor = vec4(0.0); }`,
-    colorWrite: false, depthWrite: true, depthTest: true, depthFunc: THREE.AlwaysDepth, side: THREE.DoubleSide,
+    colorWrite: false, depthWrite: true, depthTest: true, depthFunc: THREE.AlwaysDepth,
+    stencilWrite: true, stencilRef: 1, stencilFunc: THREE.EqualStencilFunc,
+    stencilFail: THREE.KeepStencilOp, stencilZFail: THREE.KeepStencilOp, stencilZPass: THREE.ZeroStencilOp,
+    side: THREE.DoubleSide,
   });
   m.userData.ownedMaterial = true;
   return m;
@@ -392,14 +418,16 @@ function boxGeometry(hx, hz, rnd) {
   // top plate seams + raised cover plates with four bolts each, rivet rows along both edges
   const along = (L) => { const n = Math.max(2, Math.round(L / 1.7)); return Array.from({ length: n - 1 }, (_, i) => -L / 2 + L * (i + 1) / n); };
   const midW = (hx - ch + ix + ch) / 2, midD = (hz - ch + iz + ch) / 2;
+  // The short-end rims carry the hazard bands (below), so they get no cover plates / bolts poking through them.
+  const bandOnX = hx > hz;
   for (const s of [-1, 1]) {
-    for (const x of along(2 * hx)) {
-      parts.push(boxAt(0.03, 0.006, RIM_W - 0.06, x, top + 0.002, s * midD, PIT.seam));
+    for (const x of bandOnX ? along(2 * hx) : []) {
+      parts.push(boxAt(0.03, 0.012, RIM_W - 0.06, x, top + 0.003, s * midD, PIT.seam));
       parts.push(boxAt(0.26, 0.014, RIM_W - 0.1, x, top + 0.007, s * midD, PIT.steelHi));
       for (const dx of [-0.08, 0.08]) for (const dz of [-0.08, 0.08]) parts.push(cyl(0.022, 0.026, 0.02, 6, PIT.bolt, g => g.translate(x + dx, top + 0.017, s * midD + dz)));
     }
-    for (const z of along(2 * hz)) {
-      parts.push(boxAt(RIM_W - 0.06, 0.006, 0.03, s * midW, top + 0.002, z, PIT.seam));
+    for (const z of bandOnX ? [] : along(2 * hz)) {
+      parts.push(boxAt(RIM_W - 0.06, 0.012, 0.03, s * midW, top + 0.003, z, PIT.seam));
       parts.push(boxAt(RIM_W - 0.1, 0.014, 0.26, s * midW, top + 0.007, z, PIT.steelHi));
       for (const dx of [-0.08, 0.08]) for (const dz of [-0.08, 0.08]) parts.push(cyl(0.022, 0.026, 0.02, 6, PIT.bolt, g => g.translate(s * midW + dx, top + 0.017, z + dz)));
     }
@@ -425,11 +453,11 @@ function boxGeometry(hx, hz, rnd) {
   for (const s of [-1, 1]) {
     if (!shortX) {
       const x0 = s * (hx - RIM_W + 0.06), x1 = s * (hx - 0.06), L = 2 * (hz - 0.85), W = Math.abs(x1 - x0);
-      hazardBand(T, L, W, (u, v) => [Math.min(x0, x1) + v, top + 0.004, -L / 2 + u], up);
+      hazardBand(T, L, W, (u, v) => [Math.min(x0, x1) + v, top + 0.016, -L / 2 + u], up);
       hazardBand(T, L, 0.3, (u, v) => [s * (hx + 0.003), -0.05 - v, -L / 2 + u], [s, 0, 0]);
     } else {
       const z0 = s * (hz - RIM_W + 0.06), z1 = s * (hz - 0.06), L = 2 * (hx - 0.85), W = Math.abs(z1 - z0);
-      hazardBand(T, L, W, (u, v) => [-L / 2 + u, top + 0.004, Math.min(z0, z1) + v], up);
+      hazardBand(T, L, W, (u, v) => [-L / 2 + u, top + 0.016, Math.min(z0, z1) + v], up);
       hazardBand(T, L, 0.3, (u, v) => [-L / 2 + u, -0.05 - v, s * (hz + 0.003)], [0, 0, s]);
     }
   }
@@ -447,34 +475,12 @@ function servicesGeometry(S, hx, hz, rnd) {
   // bridge: the short end with the most room (falls back to any side)
   const shortEdges = (hx >= hz ? [1, 3] : [0, 2]).sort((a, b) => sideAvg[b] - sideAvg[a]);
   // pipes flank the bridge on the roomiest short end (as in the concept art); one hose + pipe at the far end
-  const pEdge = shortEdges[0], bEdge = shortEdges[0], fEdge = shortEdges[1];
+  const pEdge = shortEdges[0], fEdge = shortEdges[1];
   const pick = (edge, t) => {
     let best = null, bd = Infinity;
     for (const q of S) if (q.edge === edge && !q.corner && Math.abs(q.t - t) < bd) { bd = Math.abs(q.t - t); best = q; }
     return best;
   };
-  const bq = pick(bEdge, 0.5);
-  if (bq && bq.m > 0.45) {
-    const n = bq.n, tg = [-n[1], n[0]], L = bq.m + 0.35, W = 1.0;
-    const P = (a, b, y) => [bq.p[0] + n[0] * a + tg[0] * b, y, bq.p[1] + n[1] * a + tg[1] * b];
-    const bx = (a0, a1, b0, b1, y0, y1, col) => {
-      const cx = (a0 + a1) / 2, cb = (b0 + b1) / 2, c = P(cx, cb, (y0 + y1) / 2);
-      const g = new THREE.BoxGeometry(Math.abs(a1 - a0), Math.abs(y1 - y0), Math.abs(b1 - b0));
-      g.rotateY(-Math.atan2(n[1], n[0])); g.translate(c[0], c[1], c[2]);
-      parts.push(tint(g, col));
-    };
-    for (const sb of [-1, 1]) {
-      bx(-0.05, L, sb * W / 2 - 0.05, sb * W / 2 + 0.05, -0.16, 0.035, PIT.steelDark);           // stringers
-      for (let a = 0.1; a < L - 0.2; a += 0.34) {                                                 // truss posts under deck
-        bx(a, a + 0.05, sb * W / 2 - 0.035, sb * W / 2 + 0.035, -0.42, -0.16, PIT.pipe);
-      }
-      bx(-0.05, L, sb * W / 2 - 0.03, sb * W / 2 + 0.03, -0.46, -0.4, PIT.pipe);                    // bottom chord
-    }
-    for (let a = 0.02; a < L - 0.04; a += 0.11) bx(a, a + 0.045, -W / 2 + 0.05, W / 2 - 0.05, 0.005, 0.03, PIT.steelTop);
-    for (const b of [-0.25, 0, 0.25]) bx(-0.05, L, b - 0.012, b + 0.012, -0.02, 0.018, PIT.steelDark);
-    bx(-0.08, 0.05, -W / 2 - 0.06, W / 2 + 0.06, -0.04, 0.045, PIT.hazY);                             // yellow nosing on the box end
-    bx(L - 0.12, L, -W / 2 - 0.06, W / 2 + 0.06, -0.04, 0.045, PIT.hazY);
-  }
   // pipes on the long side with the most room, near the bridge end
   const specs = [
     { e: pEdge, t: 0.12, r: 0.11, col: PIT.pipe, hose: false, yIn: -0.3, yWall: -0.2 },
@@ -650,38 +656,73 @@ function rimGlowMaterial(uTime) {
   return m;
 }
 
+// Camera-facing quad billboards shared by the ore sparkles and resource motes.
+// These used to be GL_POINTS sprites. GL clips a point primitive by its CENTRE vertex, so a round
+// HDR sprite near the viewport border (pit off to the side of the screen) vanished/appeared as a
+// WHOLE disc, and bloom turned each of those pops into a flashing circular halo. The old 7 rad/s
+// alpha flicker made it worse. Real triangles clip per-pixel at the screen edge instead.
+// Each instance is a 4-vertex quad expanded in view space around its animated centre, sized in
+// metres with a ~1 px floor (alpha scaled by the lost area so far motes don't blink), and faded out
+// close to the lens.
+const BILLBOARD = /* glsl */`
+vec4 billboardClip(vec3 centre, float halfM, inout float alpha, out vec2 corner) {
+  vec4 mv = modelViewMatrix * vec4(centre, 1.0);
+  float dist = max(0.05, -mv.z);
+  float pxPerM = projectionMatrix[1][1] * 540.0 / dist;
+  float px = halfM * pxPerM;
+  if (px < 0.75) { float k = px / 0.75; alpha *= k * k; halfM = 0.75 / pxPerM; }
+  alpha *= smoothstep(1.2, 4.0, dist);
+  corner = position.xy;
+  mv.xy += position.xy * halfM;
+  return projectionMatrix * mv;
+}
+`;
+
+/** Unit quad (corners ±1) instanced over per-point attributes; bounds are irrelevant (frustumCulled off). */
+function quadCloudGeometry(pos, attrs) {
+  const g = new THREE.InstancedBufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3));
+  g.setIndex([0, 1, 2, 0, 2, 3]);
+  g.setAttribute('aPos', new THREE.InstancedBufferAttribute(new Float32Array(pos), 3));
+  for (const [name, arr] of Object.entries(attrs)) g.setAttribute(name, new THREE.InstancedBufferAttribute(new Float32Array(arr), 1));
+  g.instanceCount = pos.length / 3;
+  return g;
+}
+
 function makeSparkleMat(uTime) {
   const mat = new THREE.ShaderMaterial({
     uniforms: { uTime, uCol: { value: ORE_COL.clone() } },
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, side: THREE.DoubleSide,
     vertexShader: `
       uniform float uTime;
+      attribute vec3 aPos;
       attribute float aSeed;
       attribute float aDim;
       varying float vA;
+      varying vec2 vQ;
+      ${BILLBOARD}
       void main() {
         float t = fract(uTime * (0.16 + aSeed * 0.1) + aSeed * 7.0);
-        vec3 p = position;
+        vec3 p = aPos;
         p.x += sin(uTime * 1.1 + aSeed * 6.28) * 0.12 * t;
         p.z += cos(uTime * 0.9 + aSeed * 4.1) * 0.12 * t;
         p.y += t * 1.9;
-        vA = sin(t * 3.14159) * aDim * (0.6 + 0.4 * sin(uTime * 7.0 + aSeed * 40.0));
-        vec4 mv = modelViewMatrix * vec4(p, 1.0);
-        gl_Position = projectionMatrix * mv;
-        gl_PointSize = (4.0 + vA * 9.0) * (16.0 / max(1.0, -mv.z));
+        // gentle twinkle (was a 7 rad/s strobe)
+        vA = sin(t * 3.14159) * aDim * (0.8 + 0.2 * sin(uTime * 1.6 + aSeed * 40.0));
+        gl_Position = billboardClip(p, 0.07 + vA * 0.1, vA, vQ);
       }
     `,
     fragmentShader: `
       uniform vec3 uCol;
       varying float vA;
+      varying vec2 vQ;
       void main() {
-        vec2 p = gl_PointCoord * 2.0 - 1.0;
-        float d = dot(p, p);
+        float d = abs(vQ.x) + abs(vQ.y);          // diamond
         if (d > 1.0) discard;
-        float core = exp(-d * 9.0);
-        float star = max(0.0, 1.0 - abs(p.x) * 7.0) * max(0.0, 1.0 - abs(p.y)) + max(0.0, 1.0 - abs(p.y) * 7.0) * max(0.0, 1.0 - abs(p.x));
-        float k = core + star * 0.55;
-        gl_FragColor = vec4(mix(uCol, vec3(1.0), 0.45) * 2.0 * k, vA * k);
+        float core = exp(-d * d * 7.0);
+        float star = max(0.0, 1.0 - abs(vQ.x) * 7.0) * (1.0 - abs(vQ.y)) + max(0.0, 1.0 - abs(vQ.y) * 7.0) * (1.0 - abs(vQ.x));
+        float k = core + star * 0.5;
+        gl_FragColor = vec4(mix(uCol, vec3(1.0), 0.45) * 1.6 * k, vA * k);
       }
     `,
   });
@@ -752,8 +793,13 @@ export function buildOreVisuals(ore, baseHeightAt, cellCenter, oreGroup, opts = 
     m.userData.ownedMaterial = true;
     return m;
   });
+  // Floor grate: same cel steel, nudged toward the eye so its tread never fights the slab lips / rim it rests on.
+  const grateMat = toon(0xffffff, { vertexColors: true, flatShading: true, grime: 0.04, emissive: 0x2a313c, emissiveIntensity: 1, noCache: true });
+  grateMat.polygonOffset = true; grateMat.polygonOffsetFactor = -1; grateMat.polygonOffsetUnits = -2;
+  grateMat.userData.ownedMaterial = true;
   const crackMat = new THREE.MeshBasicMaterial({ color: INK, transparent: true, opacity: 0.8, depthWrite: false, polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4 });
   crackMat.userData.ownedMaterial = true;
+  const cutStencilMat = cutterStencilMaterial();
   const cutMat = cutterMaterial();
   const wispMat = wispMaterial(uTime);
   const rimGlowMat = rimGlowMaterial(uTime);
@@ -764,7 +810,7 @@ export function buildOreVisuals(ore, baseHeightAt, cellCenter, oreGroup, opts = 
 
   const setsByType = new Map();
   const sparkPos = [], sparkSeed = [], sparkDim = [], sparkleCells = [];
-  const orePits = [], oreRimGrinds = [], oreBarriers = [];
+  const orePits = [], oreRimGrinds = [];
 
   for (const cl of clusterCells(ore)) {
     if (!PALETTE[cl.type]) continue;
@@ -787,11 +833,12 @@ export function buildOreVisuals(ore, baseHeightAt, cellCenter, oreGroup, opts = 
     const pitInfo = pitBounds(S, cx, cz, by, cl);
     orePits.push(pitInfo);
     oreRimGrinds.push(...rimGrinds(cx, cz, by, hx, hz, cl));
-    const guard = outerGuard(pitInfo, cx, cz, by, cl);
-    oreRimGrinds.push(...guard.grinds);
-    oreBarriers.push(...guard.barriers);
-    const cutter = new THREE.Mesh(cutterGeometry(S, hx, hz, 0.004), cutMat);
-    cutter.renderOrder = -8;
+    const cutterGeo = cutterGeometry(S, hx, hz, 0.004);
+    const cutterStencil = new THREE.Mesh(cutterGeo, cutStencilMat);
+    cutterStencil.renderOrder = -8;
+    cutterStencil.name = 'orePitStencil';
+    const cutter = new THREE.Mesh(cutterGeo, cutMat);
+    cutter.renderOrder = -7;
     cutter.name = 'orePitMask';
     const T = cavityGeometry(S, rnd);
     const plateStarts = slabGeometry(T, S, rnd);
@@ -804,10 +851,10 @@ export function buildOreVisuals(ore, baseHeightAt, cellCenter, oreGroup, opts = 
     const frame = new THREE.Mesh(boxGeometry(hx, hz, rnd), steelMat);
     frame.castShadow = true; frame.receiveShadow = true;
     frame.name = 'oreFrame';
-    const guardMesh = new THREE.Mesh(guard.geo, steelMat);
-    guardMesh.castShadow = true; guardMesh.receiveShadow = true;
-    guardMesh.name = 'oreOuterGuard';
-    g.add(cutter, pit, cracks, frame, guardMesh);
+    const grate = new THREE.Mesh(grateGeometry(pitInfo, cx, cz, hx, hz), grateMat);
+    grate.castShadow = true; grate.receiveShadow = true;
+    grate.name = 'oreGrate';
+    g.add(cutterStencil, cutter, pit, cracks, frame, grate);
     const svc = servicesGeometry(S, hx, hz, rnd);
     if (svc) { const sm = new THREE.Mesh(svc, steelMat); sm.castShadow = true; sm.receiveShadow = true; sm.name = 'oreServices'; g.add(sm); }
 
@@ -834,7 +881,7 @@ export function buildOreVisuals(ore, baseHeightAt, cellCenter, oreGroup, opts = 
       });
       list.forEach((ci, k) => {
         const i = ci % GRID_W, j = Math.floor(ci / GRID_W), c = cellCenter(i, j);
-        const off = -0.17 + 0.18 * mound(i, j);
+        const off = -0.3 + 0.16 * mound(i, j);   // tops stay just under the floor grate
         m4.compose(p3.set(c.x - cx, off, c.z - cz), q4.setFromAxisAngle(up, Math.floor(rnd() * 4) * Math.PI / 2), s3.set(1, 1, 1));
         for (const rocks of meshes) {
           rocks.setMatrixAt(k, m4);
@@ -873,17 +920,14 @@ export function buildOreVisuals(ore, baseHeightAt, cellCenter, oreGroup, opts = 
 
   out.orePits = orePits;
   out.oreRimGrinds = oreRimGrinds;
-  out.oreBarriers = oreBarriers;
-  if (oreGroup) Object.assign(oreGroup.userData, { orePits, oreRimGrinds, oreBarriers });
+  if (oreGroup) Object.assign(oreGroup.userData, { orePits, oreRimGrinds });
 
   const sets = [...setsByType.values()].map(s => ({ ...s, dimmed: new Uint8Array(s.cells.length) }));
   let sparkle = null;
   if (sparkPos.length) {
-    const geo = new THREE.BufferGeometry();
-    geo.setAttribute('position', new THREE.Float32BufferAttribute(sparkPos, 3));
-    geo.setAttribute('aSeed', new THREE.Float32BufferAttribute(sparkSeed, 1));
-    geo.setAttribute('aDim', new THREE.Float32BufferAttribute(sparkDim, 1));
-    sparkle = new THREE.Points(geo, makeSparkleMat(uTime));
+    const geo = quadCloudGeometry(sparkPos, { aSeed: sparkSeed, aDim: sparkDim });
+    sparkle = new THREE.Mesh(geo, makeSparkleMat(uTime));
+    sparkle.name = 'oreSparkles';
     sparkle.frustumCulled = false;
     sparkle.renderOrder = 3;
     oreGroup?.add(sparkle);
@@ -926,68 +970,76 @@ function rimGrinds(cx, cz, by, hx, hz, cl) {
 }
 
 /**
- * Low industrial safety guard rail ringing the outer perimeter of an ore excavation pit:
- *   - bumps rolling skaters off like a low wall instead of letting them roll accidentally into the pit
- *   - provides 4 grindable outer rails (N/S/W/E, gapped at corners) that never collect ore
+ * Skateable heavy steel floor grate bolted flush over an excavation (local to the cluster group).
+ *   - inner field: bearing bars spanning the containment box between its rims (tops at +0.028, under the
+ *     0.04 rim coping so the coping still reads as the grind edge), cross ties, and I-beam joists below.
+ *   - outer ring: four panels from the box wall out to the opening's bounding rect, bearing bars running
+ *     box → lip (tops at +0.045, 1.5 cm proud of the slab lips), a bolted angle-iron frame around the rect.
+ * Bars are chunky with wide gaps so the glowing ore, cavity and haze stay clearly visible underneath.
  */
-function outerGuard(pit, cx, cz, by, cl) {
-  const ox0 = pit.x0 - OUTER_PAD, ox1 = pit.x1 + OUTER_PAD;
-  const oz0 = pit.z0 - OUTER_PAD, oz1 = pit.z1 + OUTER_PAD;
-  const lx0 = ox0 - cx, lx1 = ox1 - cx, lz0 = oz0 - cz, lz1 = oz1 - cz;
-  const wX = lx1 - lx0, wZ = lz1 - lz0;
-  const mx = (lx0 + lx1) / 2, mz = (lz0 + lz1) / 2;
-  const H = OUTER_RAIL_H, parts = [];
-
-  // Top chrome grind bar + safety-amber lower flange + steel mid-bar along all 4 sides
-  for (const lz of [lz0, lz1]) {
-    parts.push(boxAt(wX + 0.08, 0.04, 0.09, mx, H - 0.02, lz, PIT.steelHi));
-    parts.push(boxAt(wX + 0.04, 0.06, 0.07, mx, H - 0.07, lz, PIT.hazY));
-    parts.push(boxAt(wX, 0.035, 0.04, mx, H * 0.45, lz, PIT.steelSide));
-  }
-  for (const lx of [lx0, lx1]) {
-    parts.push(boxAt(0.09, 0.04, wZ + 0.08, lx, H - 0.02, mz, PIT.steelHi));
-    parts.push(boxAt(0.07, 0.06, wZ + 0.04, lx, H - 0.07, mz, PIT.hazY));
-    parts.push(boxAt(0.04, 0.035, wZ, lx, H * 0.45, mz, PIT.steelSide));
-  }
-  // Corner bollards + intermediate stanchion posts down to bolted baseplates
-  const post = (px, pz, corner = false) => {
-    const s = corner ? 0.13 : 0.08;
-    parts.push(boxAt(s, H - 0.03, s, px, (H - 0.03) / 2, pz, PIT.seam));
-    parts.push(boxAt(s + 0.08, 0.04, s + 0.08, px, 0.02, pz, PIT.steelDark));
-    if (corner) parts.push(boxAt(s + 0.02, 0.06, s + 0.02, px, H - 0.14, pz, PIT.hazY));
+const GRATE_PITCH = 0.24, GRATE_BAR = 0.06;
+const G_BAR = C(0x5a6880), G_TIE = C(0x343e50), G_BEAM = C(0x232b38), G_FRAME = C(0x414d61), G_FRAME_HI = C(0x8d9bb0);
+function grateGeometry(pit, cx, cz, hx, hz) {
+  const parts = [];
+  const ix = hx - RIM_W, iz = hz - RIM_W;
+  // field(x0..x1, z0..z1): bearing bars along `along` ('x' or 'z'), ties across, tops at yTop
+  const field = (x0, x1, z0, z1, along, yTop, h, beams) => {
+    const W = x1 - x0, D = z1 - z0;
+    if (W < 0.05 || D < 0.05) return;
+    const mx = (x0 + x1) / 2, mz = (z0 + z1) / 2, yc = yTop - h / 2;
+    const span = along === 'x' ? W : D, across = along === 'x' ? D : W;
+    const n = Math.max(1, Math.round(across / GRATE_PITCH));
+    for (let k = 0; k < n; k++) {
+      const o = -across / 2 + across * (k + 0.5) / n;
+      parts.push(along === 'x' ? boxAt(W, h, GRATE_BAR, mx, yc, mz + o, G_BAR) : boxAt(GRATE_BAR, h, D, mx + o, yc, mz, G_BAR));
+    }
+    const nt = Math.max(1, Math.round(span / 0.75));
+    for (let k = 0; k <= nt; k++) {                          // cross ties (slightly lower top → no coplanar faces)
+      const o = -span / 2 + span * k / nt, ty = yTop - 0.006 - (h - 0.012) / 2;
+      const c = Math.max(-span / 2 + 0.02, Math.min(span / 2 - 0.02, o));
+      parts.push(along === 'x' ? boxAt(0.035, h - 0.012, D, mx + c, ty, mz, G_TIE) : boxAt(W, h - 0.012, 0.035, mx, ty, mz + c, G_TIE));
+    }
+    if (beams) {                                              // I-beam joists under the field, across the bars
+      const nb = Math.max(1, Math.round(span / 1.6));
+      for (let k = 0; k < nb; k++) {
+        const o = -span / 2 + span * (k + 0.5) / nb, y0 = yTop - h;
+        if (along === 'x') {
+          parts.push(boxAt(0.12, 0.025, D, mx + o, y0 - 0.0125, mz, G_BEAM));
+          parts.push(boxAt(0.035, 0.16, D, mx + o, y0 - 0.105, mz, G_BEAM));
+          parts.push(boxAt(0.12, 0.025, D, mx + o, y0 - 0.2, mz, G_BEAM));
+        } else {
+          parts.push(boxAt(W, 0.025, 0.12, mx, y0 - 0.0125, mz + o, G_BEAM));
+          parts.push(boxAt(W, 0.16, 0.035, mx, y0 - 0.105, mz + o, G_BEAM));
+          parts.push(boxAt(W, 0.025, 0.12, mx, y0 - 0.2, mz + o, G_BEAM));
+        }
+      }
+    }
   };
-  for (const lx of [lx0, lx1]) for (const lz of [lz0, lz1]) post(lx, lz, true);
-  const nx = Math.max(2, Math.round(wX / 2.4)), nz = Math.max(2, Math.round(wZ / 2.4));
-  for (let i = 1; i < nx; i++) {
-    const px = lx0 + (wX * i) / nx;
-    post(px, lz0); post(px, lz1);
+  // inner field inside the box rims, bars along the long axis
+  field(-ix, ix, -iz, iz, hx >= hz ? 'x' : 'z', 0.028, 0.03, true);
+  // outer ring: bars run from the box wall out toward the lip
+  const lx0 = pit.x0 - cx - 0.06, lx1 = pit.x1 - cx + 0.06, lz0 = pit.z0 - cz - 0.06, lz1 = pit.z1 - cz + 0.06;
+  const OT = 0.045, OH = 0.03;
+  field(lx0, lx1, lz0, -hz, 'z', OT, OH, false);
+  field(lx0, lx1, hz, lz1, 'z', OT, OH, false);
+  field(lx0, -hx, -hz, hz, 'x', OT, OH, false);
+  field(hx, lx1, -hz, hz, 'x', OT, OH, false);
+  // bolted angle-iron frame around the outer rect (rests on the plaza, top 0.055)
+  const fw = 0.1, fy = 0.055, W = lx1 - lx0, D = lz1 - lz0, mx = (lx0 + lx1) / 2, mz = (lz0 + lz1) / 2;
+  for (const z of [lz0, lz1]) {
+    parts.push(boxAt(W + fw, fy, fw, mx, fy / 2, z, G_FRAME));
+    parts.push(boxAt(W + fw, 0.012, 0.025, mx, fy + 0.006, z + (z < 0 ? -fw / 2 + 0.0125 : fw / 2 - 0.0125), G_FRAME_HI));
   }
-  for (let i = 1; i < nz; i++) {
-    const pz = lz0 + (wZ * i) / nz;
-    post(lx0, pz); post(lx1, pz);
+  for (const x of [lx0, lx1]) {
+    parts.push(boxAt(fw, fy, D - fw, x, fy / 2, mz, G_FRAME));
+    parts.push(boxAt(0.025, 0.012, D - fw, x + (x < 0 ? -fw / 2 + 0.0125 : fw / 2 - 0.0125), fy + 0.006, mz, G_FRAME_HI));
   }
+  const bolt = (x, z) => parts.push(cyl(0.02, 0.024, 0.02, 6, PIT.bolt, g => g.translate(x, fy + 0.01, z)));
+  for (let x = lx0 + 0.4; x <= lx1 - 0.4; x += 0.9) { bolt(x, lz0); bolt(x, lz1); }
+  for (let z = lz0 + 0.4; z <= lz1 - 0.4; z += 0.9) { bolt(lx0, z); bolt(lx1, z); }
   const geo = mergeGeometries(parts);
   parts.forEach(p => p.dispose());
-
-  // 4 separate grind lines at the exact drawn bar height (gapped > GRIND_JOIN at corners so no 90° wrap)
-  const gy = by + H, t = 0.36, id = `oreOuter:${cl.i0},${cl.j0}`;
-  const line = (side, x0, z0, x1, z1) => ({ id: `${id}:${side}`, name: 'Ore Pit Guardrail', kind: 'rail', pts: [[x0, gy, z0], [x1, gy, z1]] });
-  const grinds = [
-    line('N', ox0 + t, oz0, ox1 - t, oz0),
-    line('S', ox0 + t, oz1, ox1 - t, oz1),
-    line('W', ox0, oz0 + t, ox0, oz1 - t),
-    line('E', ox1, oz0 + t, ox1, oz1 - t),
-  ];
-
-  // 4 thin blocking collision walls (blocks rolling skaters, easily cleared by an ollie)
-  const bh = OUTER_BARRIER_HALF, top = by + OUTER_BARRIER_H;
-  const barriers = [
-    { x0: ox0 - 0.12, x1: ox1 + 0.12, z0: oz0 - bh, z1: oz0 + bh, top },
-    { x0: ox0 - 0.12, x1: ox1 + 0.12, z0: oz1 - bh, z1: oz1 + bh, top },
-    { x0: ox0 - bh, x1: ox0 + bh, z0: oz0 - 0.12, z1: oz1 + 0.12, top },
-    { x0: ox1 - bh, x1: ox1 + bh, z0: oz0 - 0.12, z1: oz1 + 0.12, top },
-  ];
-  return { geo, grinds, barriers };
+  return geo;
 }
 
 /** Ray-cast point-in-polygon on a pit's lip polygon. */
@@ -1069,28 +1121,26 @@ function chevronMat(uTime, col, speed = 1.6) {
 function moteCloud(uTime, col, pts, rise, size = 6) {
   const pos = [], seed = [];
   for (const p of pts) { pos.push(p[0], p[1], p[2]); seed.push(p[3]); }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('aSeed', new THREE.Float32BufferAttribute(seed, 1));
+  const geo = quadCloudGeometry(pos, { aSeed: seed });
   const mat = new THREE.ShaderMaterial({
     uniforms: { uTime, uCol: { value: col.clone() }, uBoost: { value: 0 }, uDim: { value: 1 } },
-    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false,
-    vertexShader: `uniform float uTime, uBoost; attribute float aSeed; varying float vA;
-      void main(){ float t = fract(uTime * (0.22 + aSeed * 0.18) + aSeed * 7.13); vec3 p = position;
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, side: THREE.DoubleSide,
+    vertexShader: `uniform float uTime, uBoost; attribute vec3 aPos; attribute float aSeed; varying float vA; varying vec2 vQ;
+      ${BILLBOARD}
+      void main(){ float t = fract(uTime * (0.22 + aSeed * 0.18) + aSeed * 7.13); vec3 p = aPos;
         p.x += sin(uTime * 1.9 + aSeed * 31.0) * 0.12; p.z += cos(uTime * 1.4 + aSeed * 17.0) * 0.12;
         p.y += t * ${rise.toFixed(2)} * (1.0 + uBoost);
         vA = sin(t * 3.14159) * (0.7 + uBoost);
-        vec4 mv = modelViewMatrix * vec4(p, 1.0); gl_Position = projectionMatrix * mv;
-        gl_PointSize = (${size.toFixed(1)} + vA * 6.0) * (1.6 / -mv.z) * 10.0; }`,
-    fragmentShader: `uniform vec3 uCol; uniform float uDim; varying float vA;
-      void main(){ vec2 p = gl_PointCoord * 2.0 - 1.0; float d = dot(p,p); if (d > 1.0) discard;
-        float c = exp(-d * 3.0); gl_FragColor = vec4(uCol * 2.2 * c, vA * c * uDim); }`,
+        gl_Position = billboardClip(p, ${(size * 0.0075).toFixed(4)} + vA * 0.035, vA, vQ); }`,
+    fragmentShader: `uniform vec3 uCol; uniform float uDim; varying float vA; varying vec2 vQ;
+      void main(){ float d = dot(vQ, vQ); if (d > 1.0) discard;
+        float c = exp(-d * 3.0) * (1.0 - d); gl_FragColor = vec4(uCol * 1.6 * c, vA * c * uDim); }`,
   });
   mat.userData.ownedMaterial = true;
-  const pts3 = new THREE.Points(geo, mat);
-  pts3.frustumCulled = false;
-  pts3.renderOrder = 3;
-  return pts3;
+  const cloud = new THREE.Mesh(geo, mat);
+  cloud.frustumCulled = false;
+  cloud.renderOrder = 3;
+  return cloud;
 }
 
 /** Chevron "V" pointing -Y, built in the XY plane, tagged with aK. */

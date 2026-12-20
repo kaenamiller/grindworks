@@ -1,9 +1,9 @@
-// Headless checks for the 3-Hub Triangle: the three fixed Dispatch Terminals (MAP.statics 'ledge') and their
-// HUB_QUARTERS backstops. Run from `?f5=test` (f5.js); results land in window.__GW_F5.dispatch.
+// Headless checks for the 2 Dispatch Hubs (Harbor Pier + NW Drydock Freight Station): the two fixed Dispatch Terminals (MAP.statics 'ledge') and their
+// HUB_QUARTERS backstops (DISPATCH_BACKSTOPS: the map-wide `backstop: false` vert quarters are skipped). Run from `?f5=test` (f5.js); results land in window.__GW_F5.dispatch.
 import { CELL, HALF_W, HALF_H } from '../config.js';
 import { MAP, DISPATCH_HUBS, SCRAP_SITES } from './map.js';
 import { PIECES } from './pieces.js';
-import { HUB_QUARTERS, HUB_CHEEK_W, hubQuarterLocal, hubQuarterWorld, WQ_RUN } from './terrain.js';
+import { DISPATCH_BACKSTOPS, HUB_CHEEK_W, hubQuarterLocal, hubQuarterWorld, WQ_RUN } from './terrain.js';
 
 // Footprint comes from the piece def (fw × fd cells) so a resized terminal keeps every check honest.
 const SH_W = PIECES.ledge.fw * CELL, SH_D = PIECES.ledge.fd * CELL;
@@ -19,7 +19,7 @@ export function hubPiece(world, h) {
 export function hubQuarterFor(world, p) {
   const exit = world.toWorld(p, SH_W / 2, 0);
   let best = null, bd = Infinity;
-  for (const q of HUB_QUARTERS) {
+  for (const q of DISPATCH_BACKSTOPS) {
     const toe = hubQuarterWorld(q, 0, (q.a0 + q.a1) / 2);
     const d = Math.hypot(toe.x - exit.x, toe.z - exit.z);
     if (d < bd) { bd = d; best = q; }
@@ -35,7 +35,7 @@ const cellsOf = (i, j, rot, fw, fd) => {
 
 export function hubPlacementChecks(world) {
   const fails = [], info = [];
-  if (DISPATCH_HUBS.length !== 3) fails.push(`expected 3 dispatch hubs, got ${DISPATCH_HUBS.length}`);
+  if (DISPATCH_HUBS.length !== 2) fails.push(`expected 2 dispatch hubs, got ${DISPATCH_HUBS.length}`);
   const t = world.terrain;
   for (const h of DISPATCH_HUBS) {
     const p = hubPiece(world, h);

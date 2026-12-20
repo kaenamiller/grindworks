@@ -55,7 +55,7 @@ export const MAP = {
 // ---------- scrap sites (finite, refilling collectibles) ----------
 // Static types that hold a finite scrap stock (mirrors `scrapCapacity` in pieces/props.js;
 // kept here so stats/progression can count sites without importing the piece registry).
-export const SCRAP_SITE_TYPES = new Set(['scrapPile', 'boiler']);
+export const SCRAP_SITE_TYPES = new Set(['scrapPile', 'boiler', 'turbineHusk', 'anchorCradle']);
 /** Stable per-site key, shared by world.js save data and the player's found-set. */
 export const scrapSiteKey = ({ type, i, j }) => `${type}:${i}:${j}`;
 

@@ -11,7 +11,7 @@ const coral = '#f06438', amber = '#f2b430', cyan = '#24c8f0', steel = '#dce7f2';
 const startV = 1, endV = 11, spacing = 1.5;
 const socketV = startV - .4, pegV = endV + .41;
 const grind = [
-  [2.6, 1.3], [2.3, 1.05], [2, .8], [1.7, .7], [1.4, .7],
+  [4, 1.35], [3.45, 1.2], [2.9, 1.05], [2.35, .9], [1.8, .75],
 ].map(([top, bottom], harpNote) => {
   const u = halfW + (harpNote - 2) * spacing;
   return { pts: [[u, startV, top], [u, endV, bottom]], kind: 'rail', harpNote };
@@ -39,7 +39,8 @@ function neck(k) {
     k.box(Math.hypot(x1 - x0, y1 - y0), width, depth, (x0 + x1) / 2, (y0 + y1) / 2, z,
       { color, rot: [0, 0, Math.atan2(y1 - y0, x1 - x0)] });
   }
-  const line = x => 2 - x * .3 / spacing;
+  const high = grind[0].pts[0][2], low = grind.at(-1).pts[0][2];
+  const line = x => high + (low - high) * (x + 3) / (4 * spacing);
   for (const [offset, color] of [[.13, white], [.72, navy]]) {
     beam(-3.65, line(-3.65) - offset, 3.52, line(3.52) - offset, .16, .29, color);
   }
@@ -49,14 +50,14 @@ function neck(k) {
   }
 
   // Raked kingpost and beacon, offset outboard of the highest stay.
-  beam(-3.28, .12, -3.69, 3.14, .23, .35, white);
-  beam(-3.64, 2.44, -3.28, 2.78, .12, .17, navy);
-  beam(-3.69, 3.02, -3.2, 2.48, .14, .2, coral);
-  k.cyl(.19, .19, .12, -3.69, 3.14, z, { color: navy, seg: 8 });
-  k.cyl(.1, .14, .2, -3.69, 3.3, z, { color: amber, glow: 2, seg: 8 });
+  beam(-3.28, .12, -3.69, high + .54, .23, .35, white);
+  beam(-3.64, high - .16, -3.28, high + .18, .12, .17, navy);
+  beam(-3.69, high + .42, -3.2, high - .12, .14, .2, coral);
+  k.cyl(.19, .19, .12, -3.69, high + .54, z, { color: navy, seg: 8 });
+  k.cyl(.1, .14, .2, -3.69, high + .7, z, { color: amber, glow: 2, seg: 8 });
 }
 
-function socket(k, x, top) {
+function socket(k, x, top, slope) {
   k.add(chamferBox(.84, .18, .7, .12), { at: [x, .09, socketV - halfD], color: navy });
   k.box(.52, .15, .45, x, .25, socketV - halfD, { color: coral });
   const rise = top - .3;
@@ -64,7 +65,7 @@ function socket(k, x, top) {
     { color: white, rot: [Math.atan2(.22, rise), 0, 0] });
   k.box(.42, .45, .4, x, top - .19, socketV + .05 - halfD, { color: navy });
   for (const [offset, radius, depth, color] of [[-.15, .187, .14, coral], [-.05, .129, .12, steel], [.03, .1, .06, cyan]]) {
-    k.cyl(radius, radius, depth, x, top, startV + offset - halfD, { color, seg: 8, rot: [Math.PI / 2, 0, 0], glow: color === cyan ? 1 : 0 });
+    k.cyl(radius, radius, depth, x, top - offset * slope, startV + offset - halfD, { color, seg: 8, rot: [Math.PI / 2 + Math.atan(slope), 0, 0], glow: color === cyan ? 1 : 0 });
   }
 }
 
@@ -137,7 +138,7 @@ function build() {
   neck(k);
   for (const { pts: [[u, start, top], [, end, bottom]] } of grind) {
     const x = u - halfW, run = end - start, drop = top - bottom;
-    socket(k, x, top);
+    socket(k, x, top, drop / run);
     peg(k, x, bottom, drop / run);
     // Same ten-sided stock as skate.js, without its import-time canvas setup.
     const tube = new THREE.CylinderGeometry(.079, .079, Math.hypot(run, drop), 10);

@@ -31,6 +31,11 @@ const SPECIALS = {
 const DRAFT = { topSpeed: 1.18, balance: 0.78, bonusAfter: 0.75, bonusCd: 4.0, points: 120 };
 const BOOST = { topSpeed: 1.25, accel: 14, linger: 1.4, ease: 0.6, cooldown: 0.6 };
 const SPUR = { grindSpeed: 1.35 };
+// Tier 2/3 council hooks: Hawser uphill induction, Spin-Cast Drum full-pipe loop, Walking Beam kinetic launch.
+const HAWSER = { points: 220 };
+const DRUM = { wallX: 2.2, align: 0.5, drag: 1.2, axialDamp: 0.6, troughExit: 0.5, cooldown: 0.8, maxTime: 4,
+  loopPoints: 450, tapPoints: 300, exitSpeedMult: 1.05, ollie: 0.55 };
+const BEAM = { minDy: 0.35, gain: 2.2, base: 2.2, points: 350 };
 const QUENCH = { duration: 10, minCarve: 0.1 };
 const GAP = { points: 320, mult: 2, energy: 2 };
 /** Skyline Spine Transfer landmark bonus (CRED is paid by Stats#noteSkylineSpine via the onSkylineSpine hook). */
@@ -39,6 +44,9 @@ const LANDMARKS = ['starterSpot', 'ladle', 'coolingPond', 'crusherRow', 'theSpur
 const ZINE = { specialDuration: 1.5, comboGrace: 1.5 };
 const RAMPS = new Set(['bank', 'funbox', 'kicker', 'quarter', 'spine', 'manualPad', 'ladle', 'coolingPond', 'skylineSpine',
   'quarterCornerIn', 'quarterCornerOut', 'pyramidHip', 'rollIn', 'euroGap', 'impellerHub', 'slipwayWays']);
+/** Launch pads name their own trick: def.launchPad.trick, else the label in title case ('IRIS LAUNCH!' -> 'Iris Launch'). */
+export const launchTrickName = (pad) => pad?.trick ?? (pad?.label
+  ? pad.label.replace(/!+$/, '').toLowerCase().replace(/(^|[\s-])\w/g, (c) => c.toUpperCase()) : 'Mag-Lift');
 const samePiece = (a, b) => !!a && !!b && (a === b || (a.id != null && a.id === b.id));
 
 const FLIPS = { n: 'Kickflip', u: 'Impossible', d: 'Pop Shove-It', l: 'Heelflip', r: 'Varial Kickflip' };
@@ -48,6 +56,22 @@ const GRINDS = { n: '50-50', u: 'Nosegrind', d: '5-0', l: 'Boardslide', r: 'Lips
 const LEDGE_GRINDS = { n: '50-50', u: 'Crooked', d: 'Smith', l: 'Feeble', r: 'Bluntslide' };
 const COPING_GRINDS = { n: 'Coping 50-50', u: 'Coping Smith', d: 'Coping Smith', l: 'Coping Boardslide', r: 'Coping Lipslide' };
 const STALLS = { n: 'Rock to Fakie', u: 'Axle Stall', d: 'Axle Stall', l: 'Disaster', r: 'Disaster' };
+const DOUBLE_FLIPS = { n: 'Double Kickflip', l: 'Double Heelflip', d: '360 Flip', r: '360 Hardflip', u: 'Laser Flip' };
+const TWEAK_GRABS = { n: 'Japan Air', u: 'Christ Air', d: 'Benihana', l: 'Rocket Air', r: 'Stalefish Tweak' };
+const MANUAL_EXT = {
+  flip: [['Casper', 150, Math.PI * 0.08, Math.PI], ['Anti-Casper', 160, -Math.PI * 0.08, Math.PI]],
+  grab: [['Handstand', 180, 0, 0], ['Pogo', 140, Math.PI * 0.12, 0.35]],
+  grind: [['Primo', 150, Math.PI / 2, Math.PI / 2], ['Truckstand', 170, Math.PI * 0.45, Math.PI * 0.4]],
+};
+const GRIND_EXT = {
+  flip: [['Darkslide', 160, Math.PI / 2, true], ['Boardslide', 130, Math.PI / 2, false], ['Salad Grind', 150, Math.PI * 0.16, false]],
+  grab: [['Smith Grind', 140, -Math.PI * 0.18, false], ['Crooked', 140, Math.PI * 0.16, false], ['Nosegrind', 130, 0, false]],
+  grind: [['50-50', 120, 0, false], ['5-0', 125, 0, false], ['Nosegrind', 130, 0, false], ['Boardslide', 130, Math.PI / 2, false]],
+};
+const NATAS = { spinRate: 10, entryPts: 300, revPts: 200, radius: 1.6, popMult: 1.05, exitSpeed: 8.5, cooldown: 0.5 };
+const SPINE_TRANSFER = { reach: 5.2, points: 400 };
+const ACID_DROP = { minHeight: 1.2, reach: 3.0, minSlope: 0.40, acidSlope: 0.85, acidPts: 350, bankPts: 250, pullVy: -12 };
+const AIR_OUT = { points: 150, minSpeed: 6.5, speedFrac: 0.76, vyFrac: 0.9, nudge: 0.35 };
 
 export class Skater {
   constructor(world, actor, hooks = {}) {
@@ -67,16 +91,30 @@ export class Skater {
     this.vy = 0;
     this.mode = 'ground';
     this.fakie = false;
+    this.nollie = false;
     this.flip = null;
     this.grab = null;
     this.grind = null;
     this.lip = null;
+    this.natas = null;
+    this.noNatasT = 0;
+    this.manualExt = null;
+    this.manualExtCd = 0;
+    this.manualExtIdx = 0;
+    this.spineSafe = false;
+    this.spineDone = false;
+    this.dropDone = false;
+    this.acidDrop = null;
+    this.lastGrab = null;
+    this.lastFlip = null;
     this.launchPiece = null;
     this.launchSlope = 0;
     this.transferAwarded = false;
     this.skyline = null;          // { piece, side, done } while airborne off the Skyline Spine
     this.skylineCd = -Infinity;   // repeat cooldown (s, skater clock)
     this.magLiftCd = -Infinity;   // Mag-Lift pad re-fire cooldown (s, skater clock)
+    this.drum = null;             // Spin-Cast Drum full-pipe ride (mode 'drum'): cylinder lock state
+    this.drumCd = 0;              // re-entry cooldown after leaving the drum (s)
     this.manual = false;
     this.manualT = 0;
     this.manualQueued = null; // manual pressed in the air: land into it
@@ -153,6 +191,11 @@ export class Skater {
     this.vy = 0;
     this.mode = 'ground';
     this.grind = this.flip = this.grab = null;
+    this.natas = null; this.noNatasT = 0;
+    this.manualExt = null; this.manualExtCd = 0; this.manualExtIdx = 0;
+    this.spineSafe = false; this.spineDone = false; this.dropDone = false; this.acidDrop = null;
+    this.lastGrab = null; this.lastFlip = null;
+    this.drum = null; this.drumCd = 0;
     this.vert = null;
     this.launchPiece = null;
     this.skyline = null;
@@ -169,6 +212,7 @@ export class Skater {
     this.charging = false; this.charge = 0; this.release = null;
     this.yawOffset = this.boardYaw = 0;
     this.fakie = false;
+    this.nollie = false;
     this.endManual();
     this.balance.stop();
     this.specialTap.t = this.specialInput.until = -Infinity;
@@ -271,7 +315,7 @@ export class Skater {
     return {
       x: this.pos.x, y: this.pos.y, z: this.pos.z,
       heading: this.heading, bodyYaw: this.bodyYaw, yawOffset: this.yawOffset,
-      speed: this.speed, vy: this.vy, mode: this.mode, fakie: this.fakie, manual: this.manual, boardYaw: this.boardYaw,
+      speed: this.speed, vy: this.vy, mode: this.mode, fakie: this.fakie, nollie: !!this.nollie, manual: this.manual, boardYaw: this.boardYaw,
       combo: { ...this.combo, names: [...this.combo.names] },
       comboKinds: [...this.comboKinds],
       revertLinkRemaining: this.revertLinkUntil === null ? null : Math.max(0, this.revertLinkUntil - this.t),
@@ -288,6 +332,11 @@ export class Skater {
     this.revertLinkUntil = st.revertLinkRemaining == null ? null : this.t + st.revertLinkRemaining;
     this.bailT = 0;
     this.flip = this.grab = this.grind = this.plant = this.revert = this.vert = null;
+    this.natas = null; this.noNatasT = 0;
+    this.manualExt = null; this.manualExtCd = 0;
+    this.spineSafe = false; this.spineDone = false; this.dropDone = false; this.acidDrop = null;
+    this.lastGrab = null; this.lastFlip = null;
+    this.drum = null; this.drumCd = 0;
     this.airFlipped = this.airGrabbed = false; this.grabReleaseT = 0;
     this.charging = false; this.charge = 0; this.release = null;
     this.manualQueued = null; this.revertPressedAt = this.vertLandedAt = -Infinity; this.manualT = 0;
@@ -299,15 +348,16 @@ export class Skater {
     this.pos.set(st.x, st.y, st.z);
     this.heading = st.heading; this.bodyYaw = st.bodyYaw; this.yawOffset = st.yawOffset ?? 0;
     this.speed = st.speed; this.vy = st.vy;
-    // A grind can't be resumed without its edge; drop into the air so rail assist can re-catch it.
-    this.mode = st.mode === 'bail' ? 'ground' : st.mode === 'grind' ? 'air' : st.mode;
+    // Grinds, natas spins and drum rides can't be resumed without their anchor: drop into the air instead.
+    this.mode = st.mode === 'bail' ? 'ground' : st.mode === 'grind' || st.mode === 'drum' || st.mode === 'natas' ? 'air' : st.mode;
     if (this.mode === 'air') {
       this.launchPiece = null; this.transferAwarded = true; this.skyline = null;
       this.airTime = this.liftT = this.spinAccum = this.spinAwarded = 0;
       this.plantUsed = false;
-      if (st.mode === 'grind') this.vy = 0;
+      if (st.mode === 'grind' || st.mode === 'drum' || st.mode === 'natas') this.vy = 0;
     }
     this.fakie = !!st.fakie;
+    this.nollie = !!st.nollie;
     this.boardYaw = st.boardYaw ?? 0;
     this.manual = !!st.manual && this.mode === 'ground';
     if (this.manual) this.startBalance();
@@ -437,9 +487,9 @@ export class Skater {
     this.balance.stop();
     this.charging = false; this.charge = 0; this.release = null;
     this.startAir(pad.vy, this.speed, piece);
-    this.addTrick('Mag-Lift', pad.points ?? 150);
+    this.addTrick(launchTrickName(pad), pad.points ?? 150);
     this.gain('lift', pad.liftEnergy ?? 1);
-    this.hooks.onMagLift?.(piece);
+    this.hooks.onMagLift?.(piece, pad);
   }
 
   clearSpecial() {
@@ -508,8 +558,23 @@ export class Skater {
     return { name, special: variant };
   }
 
+  stanceLabel() {
+    if (this.nollie) return this.fakie ? 'FAKIE' : 'NOLLIE';
+    return this.fakie ? 'SWITCH' : '';
+  }
+
+  stancePrefix() {
+    if (!this.nollie) return '';
+    return this.fakie ? 'Fakie ' : 'Nollie ';
+  }
+
+  stanceBonus(pts) {
+    return this.nollie ? Math.round(pts * 1.15) : pts;
+  }
+
   startFlip(direction, out = false) {
     const special = this.takeSpecial('flip');
+    const prefix = special ? '' : this.stancePrefix();
     const baseDur = special ? 0.75 : !out && direction === 'r' ? 0.5 : 0.4;
     const remaining = this.predictLanding()?.t;
     const paced = remaining > 0.15 && remaining < baseDur / 0.82;
@@ -517,10 +582,12 @@ export class Skater {
     // Preserve the landing tolerance when the animation floor exceeds the time available.
     const landT = 0.8 * (paced ? Math.min(dur, remaining) : dur);
     this.flip = {
-      ...(special ?? { name: FLIPS[direction] }),
+      ...(special ?? { name: prefix + FLIPS[direction] }),
+      dir: direction, stancePrefix: prefix, doubled: false,
       kind: FLIP_KIND[direction], t: 0, dur, landT, shove: !special && (direction === 'd' || direction === 'r'),
     };
-    if (!special) this.addTrick(this.flip.name + (out ? ' Out' : ''), out ? 120 : 100);
+    this.lastFlip = { t: this.t, dir: direction, stancePrefix: prefix };
+    if (!special) this.addTrick(this.flip.name + (out ? ' Out' : ''), this.stanceBonus(out ? 120 : 100));
     this.noteKind('flip');
     this.airFlipped = true;
     this.gain('spin', 1);
@@ -592,6 +659,28 @@ export class Skater {
     if (this.manual) this.balance.stop();
     this.manual = false;
     this.manualQueued = null;
+    this.manualExt = null;
+  }
+
+  /** THPS 4 / THUG flatland manual trick extension (Casper, Primo, Handstand, Pogo, Anti-Casper, Truckstand). */
+  triggerManualExt(button) {
+    if (!this.manual || this.manualExtCd > 0) return false;
+    const pool = MANUAL_EXT[button];
+    if (!pool?.length) return false;
+    let pick = pool[this.manualExtIdx++ % pool.length];
+    if (this.manualExt?.name === pick[0] && pool.length > 1) {
+      pick = pool[this.manualExtIdx++ % pool.length];
+    }
+    const [name, pts, yaw, roll] = pick;
+    this.manualExt = { name, yaw, roll, t: this.t };
+    this.manualExtCd = 0.35;
+    if (button === 'grind') this.grindBuffer = 0;
+    this.boardYaw = yaw;
+    this.addTrick(name, pts);
+    this.gain('pressure', 1);
+    this.balance.vel += (Math.random() < 0.5 ? -1 : 1) * 0.45;
+    this.balance.value = Math.max(-0.65, Math.min(0.65, this.balance.value));
+    return true;
   }
 
   startPivot() {
@@ -647,6 +736,7 @@ export class Skater {
     this.quenchedT = Math.max(0, this.quenchedT - dt);
     this.boostT = Math.max(0, this.boostT - dt);
     this.boostCd = Math.max(0, this.boostCd - dt);
+    this.drumCd = Math.max(0, this.drumCd - dt);
     this.draftMix += ((this.drafting ? 1 : 0) - this.draftMix) * (1 - Math.exp(-3 * dt));
     this.curPiece = this.grind?.piece ?? this.world.pieceAt?.(this.pos.x, this.pos.z) ?? null;
     this.updateSpecial(dt, input);
@@ -657,7 +747,9 @@ export class Skater {
     this.coyoteT = Math.max(0, this.coyoteT - dt);
     this.jumpBufferT = Math.max(0, this.jumpBufferT - dt);
     this.noGrindT = Math.max(0, this.noGrindT - dt);
+    this.noNatasT = Math.max(0, this.noNatasT - dt);
     this.noWallT = Math.max(0, this.noWallT - dt);
+    this.manualExtCd = Math.max(0, this.manualExtCd - dt);
     this.grindBuffer = Math.max(0, this.grindBuffer - dt);
     if (input.pressed('grind')) this.grindBuffer = 0.28;
     this.sketchyT = Math.max(0, this.sketchyT - dt);
@@ -698,18 +790,22 @@ export class Skater {
     if (this.mode === 'air' && input.pressed('manual')) {
       this.manualQueued = input.dirName() === 'u' ? 'Nose Manual' : 'Manual';
     }
-    if (this.mode === 'air' && this.vert && input.pressed('revert')) {
-      this.revertPressedAt = this.t;
-    }
 
+    // Walking Beam: sample the deck's vertical velocity before the ground step can leave it.
+    const beamDy = this.mode === 'ground' && !this.walking && this.curPiece?.def?.seesaw ? this.world.surfaceVelocityY?.(this.pos.x, this.pos.z) ?? 0 : 0;
+    const beamPiece = this.curPiece;
     if (this.mode === 'ground') this.updateGround(dt, input);
     else if (this.mode === 'air') this.updateAir(dt, input, olliePressed, ollieReleased);
     else if (this.mode === 'grind') this.updateGrind(dt, input);
+    else if (this.mode === 'natas') this.updateNatas(dt, input);
+    else if (this.mode === 'drum') this.updateDrum(dt, input);
     else if (this.mode === 'bail') this.updateBail(dt);
+    if (beamDy > BEAM.minDy && this.mode === 'air') this.bottomsUp(beamPiece, beamDy);
+    if (this.mode === 'ground') this.tryDrumEntry();
     if (this.mode !== 'air') { this.airFlipped = this.airGrabbed = false; this.grabReleaseT = 0; }
     this.updatePieceEffects(dt);
 
-    if (this.mode === 'ground' || this.mode === 'grind') this.creditSpecial();
+    if (this.mode === 'ground' || this.mode === 'grind' || this.mode === 'natas') this.creditSpecial();
 
     this.trackSafeGround(dt);
     if (this.world.heightAt(this.pos.x, this.pos.z) > 50 || this.pos.y < -20) this.respawn();
@@ -821,6 +917,10 @@ export class Skater {
 
   updateGround(dt, input) {
     if (this.walking) { this.updateWalk(dt, input); return; }
+    if (input.pressed('nollie')) {
+      this.nollie = !this.nollie;
+      this.hooks.onStance?.(this.stanceLabel());
+    }
     if (!this.revert && input.pressed('revert')) {
       this.endManual();
       if (this.t - this.vertLandedAt <= REVERT.window) this.startRevert();
@@ -869,19 +969,27 @@ export class Skater {
         this.manualT += dt;
         const pressure = source?.type === 'starterSpot' ? 2 : 1; // Dock Manual
         while (this.manualT >= 0.4) { this.manualT -= 0.4; this.gain('pressure', pressure); this.addPoints(25); }
+        if (this.manualExtCd <= 0) {
+          for (const b of ['flip', 'grab', 'grind']) {
+            if (input.pressed(b)) { this.triggerManualExt(b); break; }
+          }
+        }
         if (this.balance.update(dt, input.stick().y, this.balanceMod(), this.assist)) { this.doBail(); return; }
       }
     }
 
+    // Natas Spin on bollards / post caps (prefer tight cap snap so bollards win over their cable rail)
+    if (this.grindBuffer > 0 && this.tryNatas(input, 1.0)) return;
     // hop onto a nearby rail
     if (this.grindBuffer > 0 && this.tryGrind(input, true)) return;
+    if (this.grindBuffer > 0 && this.tryNatas(input, NATAS.radius)) return;
 
     // ollie — on a rising ramp face, hold the release briefly so a lip launch can use it
     if (this.release) {
       const onRamp = sl.slopeBack > 0.25 && this.speed > 3;
       if (!onRamp || this.release.t <= 0) {
         // an ollie up a Dispatch backstop face pops as a vert air (never out over the water behind it)
-        if (onRamp && this.backstopFace()) { this.launch(sl); return; }
+        if (onRamp && this.backstopFace()) { this.launch(sl, input); return; }
         const { c, b } = this.release;
         this.release = null;
         this.popOllie(c, sl, b);
@@ -903,12 +1011,12 @@ export class Skater {
     const sweptHit = !rampRise ? this.sweptWallHit(this.pos.x, this.pos.z, nx, nz, sl.h0, PHYS.stepUp) : null;
     if (crest || (sl.slopeBack > 1.6 && (hn < sl.h0 - 0.06 || (hn - sl.h0 > PHYS.stepUp && !rampRise)))) {
       // top of a vert ramp (even if it's backed by a wall)
-      this.launch(sl);
+      this.launch(sl, input);
     } else if ((hn - sl.h0 > PHYS.stepUp && !rampRise) || sweptHit) {
       this.bounce(sweptHit ? sweptHit.x : nx, sweptHit ? sweptHit.z : nz, sl.h0, true);
     } else if (hn < sl.h0 - 0.06 && sl.slopeBack > 0.12 && (sl.slopeBack > 0.35 || !this.onRoad(source))) {
       // plain terrain grades between tiers only pop you when they're genuinely steep
-      this.launch(sl);
+      this.launch(sl, input);
     } else if (hn < sl.h0 - 0.45) {
       this.pos.x = nx; this.pos.z = nz;
       this.startAir(0, this.speed, source);
@@ -944,26 +1052,39 @@ export class Skater {
     return (q.rise[1] === 'x' ? x : z) * s > 0.05;
   }
 
-  launch(sl) {
+  launch(sl, input = null) {
     this.bankPendingRevert();
     const sb = sl.slopeBack;
     const n = Math.sqrt(1 + sb * sb);
     const sin = sb / n, cos = 1 / n;
     // released right at the lip: charged pop on top of the ramp's launch
     let extra = 0;
-    if (this.release && this.release.t > 0) {
+    const hadRelease = !!(this.release && this.release.t > 0);
+    if (hadRelease) {
       const { b } = this.release;
       const c = b ? Math.max(BONELESS.minCharge, this.release.c) : this.release.c;
       extra = PHYS.ollieVel * PHYS.lipBonus * (0.3 + 0.7 * c);
       if (b) {
         extra = extra * BONELESS.lipMult + PHYS.ollieVel * BONELESS.lipExtra;
         this.awardBoneless();
-      } else this.addTrick(c > 0.9 ? 'Perfect Ollie' : 'Ollie', 20 + Math.round(c * 60), 0);
+      } else this.addTrick(this.stancePrefix() + (c > 0.9 ? 'Perfect Ollie' : 'Ollie'), this.stanceBonus(20 + Math.round(c * 60)), 0);
       this.hooks.onOllie?.(b ? 1 : c);
     }
     this.release = null;
-    // Dispatch backstops always launch vert (even off-angle / slow), so every line turns back toward the terminal.
-    if (sb > 1.6 || this.backstopFace()) {
+    const isBackstop = this.backstopFace();
+    const holdingForward = !!(input?.held?.('up'));
+    // Quarter-Pipe Air-Out: W + Ollie at the lip of a non-backstop steep ramp launches up and forward over the coping.
+    if (sb > 1.6 && !isBackstop && holdingForward && (hadRelease || input?.pressed?.('ollie'))) {
+      const { x: dx, z: dz } = this.dir();
+      const hs = Math.max(this.speed * AIR_OUT.speedFrac, AIR_OUT.minSpeed);
+      const vy = (this.speed * sin * AIR_OUT.vyFrac + extra) * this.mod('pop');
+      this.pos.x += dx * AIR_OUT.nudge; this.pos.z += dz * AIR_OUT.nudge;
+      this.startAir(vy, hs);
+      this.addTrick('Air Out', AIR_OUT.points);
+      this.gain('lift', 1);
+      this.hooks.onLaunch?.(false);
+    } else if (sb > 1.6 || isBackstop) {
+      // Dispatch backstops always launch vert (even off-angle / slow), so every line turns back toward the terminal.
       // Vert turns travel down the ramp; the landing pivot adds Revert separately.
       const { x: dx, z: dz } = this.dir();
       this.vert = { speed: this.speed, heading: this.heading };
@@ -989,7 +1110,7 @@ export class Skater {
     this.startAir((pop + slopePop) * this.mod('pop'), this.speed * (slope?.cos ?? 1),
       fromAir ? this.launchPiece : undefined);
     if (boneless) this.awardBoneless();
-    else this.addTrick('Ollie', 10 + Math.round(charge * 20), 0);
+    else this.addTrick(this.stancePrefix() + 'Ollie', this.stanceBonus(10 + Math.round(charge * 20)), 0);
     this.hooks.onOllie?.(boneless ? 1 : charge);
   }
 
@@ -1289,36 +1410,81 @@ export class Skater {
     if (this.airHeading !== null) this.heading += wrap(this.airHeading - this.heading) * Math.min(1, dt * WALL.turnRate);
     const s = input.stick();
     this.airTime += dt;
-    // spin
-    const shoulder = Number(input.held('rotCamR')) - Number(input.held('rotCamL'));
-    const spin = -THREE.MathUtils.clamp(s.x + shoulder, -1, 1) * PHYS.airSpinRate * dt;
+    // dedicated air-spin (LB/RB or Q/E): crisp 1.35x spin without changing flight vector
+    const airSpin = Number(input.held('spinR')) - Number(input.held('spinL'));
+    const spinRate = airSpin !== 0 ? PHYS.airSpinRate * 1.35 : PHYS.airSpinRate;
+    const spin = airSpin !== 0
+      ? -airSpin * spinRate * dt
+      : -THREE.MathUtils.clamp(s.x, -1, 1) * spinRate * dt;
     this.bodyYaw += spin;
     this.spinAccum += spin;
     const halvesNow = Math.floor((Math.abs(this.spinAccum) + 0.35) / Math.PI);
     while (this.spinAwarded < halvesNow) { this.spinAwarded++; this.gain('spin', 1); }
     if (this.vert) this.speed = 0;
 
+    // Spine Transfer / Acid Drop / Bank Drop / buffered Vert Revert on `O` / `revert` in air
+    if (input.pressed('revert')) {
+      if (!this.trySpineTransfer()) {
+        if (this.vert) this.revertPressedAt = this.t;
+        else this.tryAcidOrBankDrop();
+      }
+    }
+
     // air time builds LIFT
     this.liftT += dt;
     if (this.liftT >= 0.8) { this.liftT -= 0.8; this.gain('lift', 1); this.addPoints(20); }
 
-    // flips
+    // flips (with THPS double-tap flip upgrade)
     if (this.flip) {
       this.flip.t += dt;
       if (this.flip.t >= this.flip.dur) this.flip = null;
     }
-    if (input.pressed('flip') && !this.flip && !this.grab) {
-      this.startFlip(input.dirName());
+    if (input.pressed('flip')) {
+      if (this.flip && !this.flip.doubled && this.flip.special == null && this.flip.t <= 0.35) {
+        const d = this.flip.dir ?? input.dirName() ?? 'n';
+        const upgraded = (this.flip.stancePrefix ?? '') + (DOUBLE_FLIPS[d] ?? 'Double Kickflip');
+        this.flip.doubled = true;
+        this.flip.name = upgraded;
+        this.flip.dur = Math.min(0.68, this.flip.dur + 0.16);
+        this.flip.landT = Math.min(this.flip.dur * 0.78, this.flip.landT + 0.08);
+        this.addTrick(upgraded, this.stanceBonus(220));
+        this.gain('spin', 1);
+        this.hooks.onFlip?.();
+      } else if (!this.flip && !this.grab) {
+        this.startFlip(input.dirName());
+      }
     }
-    // grabs (hold)
-    if ((input.held('grab') || input.pressed('grab')) && !this.flip) {
+    // grabs (hold, with THPS double-tap tweak upgrade)
+    if (input.pressed('grab') && this.grab && !this.grab.tweaked && this.grab.special == null && this.grab.t <= 0.35) {
+      const d = this.grab.dir ?? input.dirName() ?? 'n';
+      const tweaked = TWEAK_GRABS[d] ?? 'Japan Air';
+      this.grab.tweaked = true;
+      this.grab.name = tweaked;
+      this.grab.variant = (this.grab.variant + 2) % 5;
+      if (this.lastGrab) this.lastGrab.tweaked = true;
+      this.addTrick(tweaked, 200);
+      this.gain('lift', 1);
+    } else if ((input.held('grab') || input.pressed('grab')) && !this.flip) {
       if (!this.grab) {
         const d = input.dirName();
         const special = this.takeSpecial('grab');
-        this.grab = { ...(special ?? { name: GRABS[d] }), t: 0, tick: 0, variant: ['n', 'u', 'd', 'l', 'r'].indexOf(d) };
-        if (!special) this.addTrick(this.grab.name, 100);
-        this.noteKind('grab');
-        this.gain('lift', 1);
+        const rapidTweak = !special && input.pressed('grab') && this.lastGrab && !this.lastGrab.tweaked && (this.t - this.lastGrab.t <= 0.35);
+        if (rapidTweak) {
+          const td = this.lastGrab.dir ?? d;
+          const tweaked = TWEAK_GRABS[td] ?? 'Japan Air';
+          this.grab = { name: tweaked, dir: td, tweaked: true, t: 0, tick: 0, variant: (this.lastGrab.variant + 2) % 5 };
+          this.lastGrab.tweaked = true;
+          this.addTrick(tweaked, 200);
+          this.noteKind('grab');
+          this.gain('lift', 1);
+        } else {
+          const variant = ['n', 'u', 'd', 'l', 'r'].indexOf(d);
+          this.grab = { ...(special ?? { name: GRABS[d] }), dir: d, tweaked: false, t: 0, tick: 0, variant };
+          this.lastGrab = { t: this.t, dir: d, variant, tweaked: !!special };
+          if (!special) this.addTrick(this.grab.name, 100);
+          this.noteKind('grab');
+          this.gain('lift', 1);
+        }
       }
       this.grab.t += dt;
       this.grab.tick += dt;
@@ -1335,9 +1501,10 @@ export class Skater {
 
     const vy = this.vy;
     this.vy -= PHYS.gravity * dt;
-    // grind snap
+    // Natas Spin + grind snap
     const wantsGrind = this.grindBuffer > 0 || input.held('grind');
-    if (wantsGrind && (this.tryGrind(input, false) || (!this.assist && this.tryWallride()))) return;
+    if (wantsGrind && this.tryNatas(input, 1.0)) return;
+    if (wantsGrind && (this.tryGrind(input, false) || this.tryNatas(input, NATAS.radius) || (!this.assist && this.tryWallride()))) return;
 
     // integrate
     const angle = this.airHeading ?? this.heading;
@@ -1393,6 +1560,15 @@ export class Skater {
     }
     if (off > Math.PI / 2 - PHYS.landYawBail) bail = true;
     else if (off > PHYS.landYawSketchy) sketchy = true;
+    const spineSafe = this.spineSafe;
+    const acidDrop = this.acidDrop;
+    this.spineSafe = false;
+    this.spineDone = false;
+    this.dropDone = false;
+    this.acidDrop = null;
+    this.lastGrab = null;
+    this.lastFlip = null;
+    if (spineSafe || acidDrop) { bail = false; sketchy = false; }
     this.grab = null;
     this.flip = null;
     const vert = this.vert;
@@ -1401,9 +1577,18 @@ export class Skater {
     this.checkSkylineLanding();
     this.awardTransfer(this.world.pieceAt?.(this.pos.x, this.pos.z));
     if (halves >= 1 && Math.abs(this.spinAccum) > Math.PI * 0.75) { this.addTrick(`${halves * 180}`, 80 * halves); this.noteKind('flip'); }
-    this.fakie = Math.abs(d) > Math.PI / 2;
-    this.bodyYaw = this.heading + (this.fakie ? Math.PI : 0) + 0;
-    this.yawOffset = wrap(this.yawOffset);
+    if (acidDrop) {
+      this.fakie = false;
+      this.heading = acidDrop.downHeading;
+      this.bodyYaw = acidDrop.downHeading;
+      this.yawOffset = 0;
+      const converted = Math.sqrt(Math.max(0, acidDrop.dropH) * 2 * PHYS.gravity * 0.55) + 6;
+      this.speed = Math.max(this.speed, Math.min(this.speedCap(), converted));
+    } else {
+      this.fakie = Math.abs(d) > Math.PI / 2;
+      this.bodyYaw = this.heading + (this.fakie ? Math.PI : 0) + 0;
+      this.yawOffset = wrap(this.yawOffset);
+    }
     this.mode = 'ground';
     this.vy = 0;
     if (sketchy) { this.speed *= PHYS.sketchySpeed; this.sketchyT = 0.5; this.landImpact = Math.max(this.landImpact, 1); this.hooks.onSketchy?.(); }
@@ -1440,6 +1625,9 @@ export class Skater {
     this.predictedLanding = null;
     this.bailT = PHYS.bailTime;
     this.grind = this.flip = this.grab = null;
+    this.natas = null;
+    this.spineSafe = false; this.spineDone = false; this.dropDone = false; this.acidDrop = null;
+    this.lastGrab = null; this.lastFlip = null;
     this.endManual();
     this.balance.stop();
     this.vy = 0;
@@ -1543,6 +1731,218 @@ export class Skater {
     this.balance.vel *= 0.35;
     this.hooks.onGrindSwitch?.(style.name);
     return true;
+  }
+
+  /** Mid-grind trick extension: single-press Flip / Grab / Grind switches across THPS variations. */
+  switchGrindExt(button, input) {
+    const g = this.grind;
+    if (!g || g.special != null || (g.switchCd ?? 0) > 0) return false;
+    const pool = GRIND_EXT[button];
+    if (!pool?.length) return false;
+    const d = input.dirName();
+    const dIdx = { n: 0, u: 1, d: 2, l: 1, r: 2 }[d] ?? 0;
+    let idx = (g.extIdx ?? dIdx) % pool.length;
+    if (pool[idx][0] === g.name && pool.length > 1) idx = (idx + 1) % pool.length;
+    // Also check if current g.name is already a variation in the pool, ensure it always rotates
+    let pick = pool[idx];
+    if (pick[0] === g.name && pool.length > 1) {
+      idx = (idx + 1) % pool.length;
+      pick = pool[idx];
+    }
+    const [name, pts, boardYaw, flip] = pick;
+    g.extIdx = (idx + 1) % pool.length;
+    g.name = name;
+    g.grindFlip = !!flip;
+    this.boardYaw = boardYaw;
+    g.hop = 0.12;
+    g.switchCd = 0.35;
+    g.switchSafeT = 0.30;
+    this.addTrick(name, pts);
+    this.gain('heat', 1);
+    this.balance.vel += (Math.random() < 0.5 ? -1 : 1) * 0.35;
+    this.balance.value = Math.max(-0.65, Math.min(0.65, this.balance.value * 0.8));
+    this.hooks.onGrindSwitch?.(name);
+    return true;
+  }
+
+  /** Detect spine / opposing transition ahead/below and transfer cleanly over the apex on `O` / `revert`. */
+  trySpineTransfer() {
+    if (this.spineDone || this.wall || this.plant) return false;
+    const p = this.pos, w = this.world;
+    const headings = this.vert?.heading != null ? [this.vert.heading] : [this.airHeading ?? this.heading];
+    let best = null;
+    for (const h of headings) {
+      const dx = Math.sin(h), dz = Math.cos(h);
+      for (let d = 0; d <= SPINE_TRANSFER.reach; d += 0.65) {
+        const px = p.x + dx * d, pz = p.z + dz * d;
+        const piece = w.pieceAt?.(px, pz) ?? null;
+        const isSpinePiece = piece?.type === 'spine' || piece?.type === 'skylineSpine';
+        const isRamp = isSpinePiece || this.onRamp(piece, px, pz);
+        if (!isRamp) continue;
+        const h0 = w.heightAt(px, pz, p.y);
+        const hf = w.heightAt(px + dx * 0.45, pz + dz * 0.45, p.y);
+        const hb = w.heightAt(px - dx * 0.45, pz - dz * 0.45, p.y);
+        if (Math.abs(hf - h0) > 1.2 || Math.abs(h0 - hb) > 1.2) continue;
+        const slopeFwd = (hf - h0) / 0.45;
+        const slopeBack = (h0 - hb) / 0.45;
+        if (isSpinePiece && (d <= SPINE_TRANSFER.reach && h0 <= p.y + 1.8)) {
+          const pastCrest = slopeFwd <= -0.15;
+          best = { dirHeading: h, px, pz, apexY: Math.max(h0, hb, hf), pastCrest, piece, d, score: d + (pastCrest ? 0 : 1.5) };
+          break;
+        }
+        // Opposing steep ramp / back-to-back quarter pipe: genuine crest (rises up behind, drops steeply ahead)
+        // or launching off one vert ramp into a DIFFERENT opposing ramp. Never match the same ramp we launched from.
+        const diffPiece = !!piece && (!this.launchPiece || !samePiece(this.launchPiece, piece));
+        const isCrest = slopeBack > 0.25 && slopeFwd <= -0.45;
+        const isOppositeVert = diffPiece && !!(this.vert || this.launchPiece?.def?.vert) && slopeFwd <= -0.45;
+        if ((isCrest || isOppositeVert) && h0 <= p.y + 1.5) {
+          best = { dirHeading: h, px, pz, apexY: h0, pastCrest: true, piece, d, score: d };
+          break;
+        }
+      }
+      if (best) break;
+    }
+    if (!best) return false;
+    const prevSpeed = this.vert?.speed ?? this.speed;
+    this.vert = null;
+    this.spineDone = true;
+    this.spineSafe = true;
+    const dx = Math.sin(best.dirHeading), dz = Math.cos(best.dirHeading);
+    const nudge = best.pastCrest ? 0.55 : Math.min(1.4, Math.max(0.65, best.d * 0.6));
+    this.pos.x += dx * nudge; this.pos.z += dz * nudge;
+    if (this.pos.y < best.apexY + 0.15) this.pos.y = best.apexY + 0.15;
+    this.heading = best.dirHeading;
+    this.airHeading = best.dirHeading;
+    this.bodyYaw = best.dirHeading + (this.fakie ? Math.PI : 0);
+    this.yawOffset = 0;
+    this.speed = Math.max(prevSpeed, 11.5);
+    this.vy = best.pastCrest ? Math.min(this.vy, -5.0) : Math.max(this.vy, 3.0);
+    this.addTrick('Spine Transfer', SPINE_TRANSFER.points);
+    this.noteKind('flip');
+    this.gain('lift', 2);
+    this.hooks.onStunt?.('SPINE TRANSFER!', 'spine', best.piece);
+    this.hooks.onTransfer?.();
+    return true;
+  }
+
+  /** Detect steep quarter/bowl/bank below or within ~3 m on `O` / `revert` in air and pull down into it. */
+  tryAcidOrBankDrop() {
+    if (this.dropDone || this.wall || this.plant) return false;
+    const p = this.pos, w = this.world;
+    const groundY = w.heightAt(p.x, p.z, p.y);
+    if (p.y - groundY <= ACID_DROP.minHeight) return false;
+    let best = null;
+    const offsets = [[0, 0]];
+    for (let r = 1.2; r <= ACID_DROP.reach; r += 1.2) {
+      for (let i = 0; i < 8; i++) {
+        const a = (i / 8) * TAU;
+        offsets.push([Math.cos(a) * r, Math.sin(a) * r]);
+      }
+    }
+    for (const [ox, oz] of offsets) {
+      const cx = p.x + ox, cz = p.z + oz;
+      const piece = w.pieceAt?.(cx, cz) ?? null;
+      if (!this.onRamp(piece, cx, cz)) continue;
+      const eps = 0.35;
+      const hc = w.heightAt(cx, cz, p.y);
+      const hx1 = w.heightAt(cx + eps, cz, p.y), hx0 = w.heightAt(cx - eps, cz, p.y);
+      const hz1 = w.heightAt(cx, cz + eps, p.y), hz0 = w.heightAt(cx, cz - eps, p.y);
+      if (Math.abs(hx1 - hx0) > 1.8 || Math.abs(hz1 - hz0) > 1.8) continue;
+      const gx = (hx1 - hx0) / (2 * eps), gz = (hz1 - hz0) / (2 * eps);
+      const mag = Math.hypot(gx, gz);
+      if (mag < ACID_DROP.minSlope) continue;
+      const dist = Math.hypot(ox, oz);
+      const score = mag - dist * 0.08;
+      if (!best || score > best.score) best = { cx, cz, hc, gx, gz, mag, dist, piece, score };
+    }
+    if (!best) return false;
+    const isVertish = best.mag >= ACID_DROP.acidSlope || !!best.piece?.def?.vert ||
+      ['quarter', 'quarterCornerIn', 'quarterCornerOut', 'ladle', 'coolingPond', 'rollIn'].includes(best.piece?.type);
+    const kind = isVertish ? 'acid' : 'bank';
+    const downHeading = Math.atan2(-best.gx, -best.gz);
+    this.dropDone = true;
+    this.acidDrop = { kind, downHeading, dropH: Math.max(0.5, p.y - best.hc), piece: best.piece };
+    this.vy = Math.min(this.vy, ACID_DROP.pullVy);
+    if (best.dist > 0.25) {
+      const pull = Math.min(0.45, best.dist * 0.35) / best.dist;
+      this.pos.x += (best.cx - p.x) * pull;
+      this.pos.z += (best.cz - p.z) * pull;
+    }
+    this.heading = downHeading;
+    this.airHeading = downHeading;
+    this.bodyYaw = downHeading;
+    this.yawOffset = 0;
+    this.addTrick(kind === 'acid' ? 'Acid Drop' : 'Bank Drop', kind === 'acid' ? ACID_DROP.acidPts : ACID_DROP.bankPts);
+    this.noteKind('lift');
+    this.gain('lift', 1);
+    this.hooks.onStunt?.(kind === 'acid' ? 'ACID DROP!' : 'BANK DROP!', kind, best.piece);
+    return true;
+  }
+
+  /** Natas Spin: lock onto a bollard, ring pylon, lamp, column, or narrow post cap and spin continuously. */
+  tryNatas(input, radius = NATAS.radius) {
+    if (this.noNatasT > 0 || this.wall || this.plant || this.walking) return false;
+    const cap = this.world.nearestNatasCap?.(this.pos.x, this.pos.y, this.pos.z, radius);
+    if (!cap) return false;
+    this.bankPendingRevert();
+    this.endWall();
+    this.endLip();
+    this.endManual();
+    this.flip = this.grab = this.grind = this.vert = this.plant = this.revert = null;
+    this.airHeading = null;
+    this.charging = false; this.charge = 0; this.release = null;
+    this.grindBuffer = 0;
+    this.pos.set(cap.x, cap.y, cap.z);
+    this.speed = 0;
+    this.vy = 0;
+    this.mode = 'natas';
+    this.natas = { x: cap.x, y: cap.y, z: cap.z, spin: 0, spinsAwarded: 0, kind: cap.kind, piece: cap.piece ?? null };
+    this.startBalance();
+    this.addTrick('Natas Spin', NATAS.entryPts);
+    this.noteKind('grind');
+    this.gain('spin', 1);
+    this.hooks.onStunt?.('NATAS SPIN!', 'natas', cap.piece);
+    this.hooks.onGrindStart?.('rail', null);
+    this.creditSpecial();
+    return true;
+  }
+
+  updateNatas(dt, input) {
+    const n = this.natas;
+    if (!n) { this.mode = 'air'; return; }
+    // Ollie pops cleanly off the cap in the camera / facing direction
+    if (input.pressed('ollie') || this.release) {
+      this.release = null;
+      this.charging = false; this.charge = 0;
+      const outHeading = this._camYaw ?? this.heading;
+      this.natas = null;
+      this.noNatasT = NATAS.cooldown;
+      this.heading = outHeading;
+      this.bodyYaw = outHeading;
+      this.yawOffset = 0;
+      this.boardYaw = 0;
+      this.startAir(PHYS.ollieVel * NATAS.popMult * this.mod('pop'), NATAS.exitSpeed, null);
+      this.hooks.onOllie?.(0.8);
+      return;
+    }
+    this.pos.set(n.x, n.y, n.z);
+    const dSpin = NATAS.spinRate * dt;
+    n.spin += dSpin;
+    this.bodyYaw += dSpin;
+    this.boardYaw = 0;
+    const revs = Math.floor(n.spin / TAU);
+    while (n.spinsAwarded < revs) {
+      n.spinsAwarded++;
+      this.addTrick('+360 Natas', NATAS.revPts);
+      this.gain('spin', 1);
+    }
+    if (this.balance.update(dt, input.stick().x, this.balanceMod(), this.assist)) {
+      this.natas = null;
+      this.noNatasT = 0.6;
+      this.doBail();
+      return;
+    }
+    this.combo.grace = 0;
   }
 
   tryLipStall(g, edge, input, fromGround) {
@@ -1744,16 +2144,19 @@ export class Skater {
     const w = this.world;
     const { nodes, edges } = w.graph;
     if (input.pressed('grind') && !this.hasSpecialInput() && this.tryWallride(true)) return;
-    // switch grinds
-    if (input.pressed('grind') && !input.doubleTap?.('grind')) {
-      const special = this.takeSpecial('grind');
-      if (special) { Object.assign(this.grind, special); this.boardYaw = special.special === 0 ? Math.PI / 2 : special.special === 1 ? Math.PI : 0; }
-      else { delete this.grind.special; this.syncGrindStyle(edges[this.grind.edge], input.dirName()); }
-    }
-    // THPS double-tap trick switching: Flip / Grab / Grind tapped twice inside the window (never ejects/bails)
+    // THPS grind trick extensions (single press Flip / Grab / Grind with 0.35s cooldown, never leaves the rail)
     this.grind.switchCd = Math.max(0, (this.grind.switchCd ?? 0) - dt);
     this.grind.switchSafeT = Math.max(0, (this.grind.switchSafeT ?? 0) - dt);
-    if (input.doubleTap) {
+    if (input.pressed('grind') && this.hasSpecialInput()) {
+      const special = this.takeSpecial('grind');
+      if (special) { Object.assign(this.grind, special); this.boardYaw = special.special === 0 ? Math.PI / 2 : special.special === 1 ? Math.PI : 0; }
+    } else if (this.grind.switchCd <= 0) {
+      for (const b of ['flip', 'grab', 'grind']) {
+        if (input.pressed(b)) { this.switchGrindExt(b, input); break; }
+      }
+    }
+    // Keep double-tap compatible if triggered when cooldown expired
+    if (input.doubleTap && this.grind.switchCd <= 0) {
       for (const b of ['flip', 'grab', 'grind']) {
         if (input.doubleTap(b)) { this.switchGrindTrick(b, input); break; }
       }
@@ -1765,11 +2168,12 @@ export class Skater {
       this.charging = false;
       this.charge = 0;
       const velocity = this.grindVelocity(nodes, edges);
-      const source = this.grind.piece;
+      const source = this.grind.piece, railDy = w.grindEdgeVelocityY?.(this.grind.edge, this.grind.t) ?? 0;
       this.grind = null;
       this.noGrindT = 0.3;
       this.pos.y += 0.1;
       this.startAir(PHYS.ollieVel * (0.7 + 0.45 * c) * this.mod('pop') + velocity.vy, velocity.speed, source);
+      if (railDy > BEAM.minDy) this.bottomsUp(source, railDy);
       // Cruise: hop off toward the side you're steering; a straight hop may land back on the same rail
       const side = this.assist ? input.stick().x : 0;
       this.railExit.block = Math.abs(side) > CRUISE_GRIND.sideHop;
@@ -1801,6 +2205,16 @@ export class Skater {
       this.speed = Math.min(this.speedCap(SPUR.grindSpeed), this.speed * SPUR.grindSpeed);
     } else if (!spur) this.grind.spurPiece = null;
     this.speed = Math.max(PHYS.grindMinSpeed, Math.min(this.speedCap(spur ? SPUR.grindSpeed : 1), this.speed - (GRIND.drag + PHYS.gravity * slope) * dt));
+    // Mooring Hawser: riding the cable uphill (path direction = boost.dir) reels you toward boost.speed; never brakes.
+    const hawser = edge.hawserBoost;
+    if (hawser && this.grind.dir === (hawser.dir ?? 1)) {
+      if (this.speed < hawser.speed) this.speed = Math.min(hawser.speed, this.speed + hawser.accel * dt);
+      if (!this.grind.hawserAwarded) {
+        this.grind.hawserAwarded = true;
+        this.addTrick(hawser.trick ?? 'Hawser Pull', hawser.points ?? HAWSER.points);
+        this.hooks.onStunt?.(hawser.label ?? 'HAWSER PULL!', 'hawser', this.grind.piece);
+      }
+    }
     let remaining = this.speed * dt;
     const steerLeft = -input.stick().x;
     let guard = 0;
@@ -1844,11 +2258,12 @@ export class Skater {
         // off the end
         this.setGrindPos(nodes, edges, dt);
         const velocity = this.grindVelocity(nodes, edges);
-        const source = this.grind.piece;
+        const source = this.grind.piece, railDy = w.grindEdgeVelocityY?.(this.grind.edge, this.grind.t) ?? 0;
         this.awardGrindDistance();
         this.grind = null;
         this.noGrindT = 0.25;
         this.startAir(GRIND.endPop * this.mod('pop') + velocity.vy, velocity.speed, source);
+        if (railDy > BEAM.minDy) this.bottomsUp(source, railDy);
         this.setAirHeading(velocity.heading);
         this.hooks.onGrindEnd?.();
         return;
@@ -1901,6 +2316,163 @@ export class Skater {
     }
   }
 
+  /**
+   * Walking Beam side rails move with the beam. world.update() re-poses their nodes after the skater step,
+   * so re-seat the board on the live tube before the frame renders (no one-frame lag at up to ~1.2 m/s).
+   */
+  followDynamicRail() {
+    if (this.mode !== 'grind' || this.lip || !this.grind) return;
+    const { nodes, edges } = this.world.graph ?? {};
+    const e = edges?.[this.grind.edge];
+    if (!e?.dynamicSeesaw || this.grind.graph !== this.world.graph) return;
+    const A = nodes[e.a].p, B = nodes[e.b].p, t = this.grind.t;
+    const hop = this.grind.hop > 0 ? Math.sin(this.grind.hop / 0.12 * Math.PI) * 0.09 : 0;
+    this.pos.set(A.x + (B.x - A.x) * t, A.y + (B.y - A.y) * t + hop, A.z + (B.z - A.z) * t);
+  }
+
+  // ---------------- Walking Beam (seesaw kinetic launch) ----------------
+  /** Leaving a rising Walking Beam deck (ollie or rolling off the end) adds the deck's upward velocity. */
+  bottomsUp(piece, dy) {
+    const saw = piece?.def?.seesaw;
+    if (!saw) return;
+    this.vy += Math.min(saw.launchBoost ?? 4.5, dy * BEAM.gain + BEAM.base);
+    this.addTrick(saw.trick ?? "Bottom's Up!", saw.points ?? BEAM.points);
+    this.hooks.onStunt?.(saw.label ?? "BOTTOM'S UP!", 'beam', piece);
+  }
+
+  // ---------------- Spin-Cast Drum (360° full-pipe loop) ----------------
+  /** World-space unit vectors of a piece's local +u / +v axes. */
+  pieceAxes(piece) {
+    const a = this.world.toWorld(piece, 0, 0), b = this.world.toWorld(piece, 1, 0), c = this.world.toWorld(piece, 0, 1);
+    return { ux: b.x - a.x, uz: b.z - a.z, vx: c.x - a.x, vz: c.z - a.z };
+  }
+
+  /** Carving fast up either inner wall of a drumLoop piece locks the skater onto its cylinder. */
+  tryDrumEntry() {
+    if (this.walking || this.manual || this.drumCd > 0 || this.revert) return false;
+    const piece = this.world.pieceAt?.(this.pos.x, this.pos.z), loop = piece?.def?.drumLoop;
+    if (!loop || this.speed < loop.minSpeed) return false;
+    const { u, v } = this.world.toLocal(piece, this.pos.x, this.pos.z);
+    const x = u - loop.uCenter;
+    if (v < loop.v0 || v > loop.v1 || Math.abs(x) > loop.radius || Math.abs(x) < DRUM.wallX) return false;
+    const ax = this.pieceAxes(piece), { x: dx, z: dz } = this.dir();
+    const hu = dx * ax.ux + dz * ax.uz, hv = dx * ax.vx + dz * ax.vz;
+    if (Math.sign(hu) !== Math.sign(x) || Math.abs(hu) < DRUM.align) return false;   // must be climbing the wall
+    const ly = this.pos.y - (piece.y0 ?? 0);
+    const sgn = Math.sign(x);
+    this.drum = {
+      piece, loop, ax, theta: Math.atan2(x, Math.max(-loop.radius, loop.cy - ly)), v,
+      s: sgn * Math.max(this.speed * Math.abs(hu), loop.minSpeed),   // signed tangential speed (+ = theta increasing)
+      vAxial: this.speed * hv, entrySpeed: this.speed, crowned: false, loops: 0, t: 0,
+    };
+    this.mode = 'drum';
+    this.endManual(); this.balance.stop();
+    this.charging = false; this.charge = 0; this.release = null;
+    this.heading = Math.atan2(sgn * ax.ux, sgn * ax.uz);
+    this.bodyYaw = this.heading + (this.fakie ? Math.PI : 0);
+    this.setDrumPos();
+    return true;
+  }
+
+  setDrumPos() {
+    const d = this.drum, L = d.loop, w = this.world.toWorld(d.piece, L.uCenter + L.radius * Math.sin(d.theta), d.v);
+    this.pos.set(w.x, (d.piece.y0 ?? 0) + L.cy - L.radius * Math.cos(d.theta), w.z);
+    this.speed = Math.abs(d.s);
+    this.vy = d.s * Math.sin(d.theta);
+  }
+
+  /** Roll of the skater around the drum axis while riding the cylinder (null otherwise). Axis is a world unit vector. */
+  surfaceRoll() {
+    const d = this.drum;
+    if (this.mode !== 'drum' || !d) return null;
+    const n = Math.hypot(d.ax.ux, d.ax.uz) || 1;
+    return { axis: { x: -d.ax.uz / n, y: 0, z: d.ax.ux / n }, angle: d.theta };
+  }
+
+  updateDrum(dt, input) {
+    const d = this.drum;
+    if (!d || !d.piece.def?.drumLoop) { this.drum = null; this.mode = 'air'; return; }
+    const L = d.loop, R = L.radius, g = PHYS.gravity;
+    d.t += dt;
+    // Ollie always lets go: pop off the wall along the inward normal.
+    if (input.pressed('ollie')) { this.releaseDrum(PHYS.ollieVel * DRUM.ollie); return; }
+    const dir = Math.sign(d.s) || 1;
+    d.s += -g * Math.sin(d.theta) * dt - dir * DRUM.drag * dt;
+    // Entry already met minSpeed: the ride holds at least that much momentum so it always clears the crown.
+    if (Math.abs(d.s) < L.minSpeed) d.s = dir * L.minSpeed;
+    if (d.s * d.s / R + g * Math.cos(d.theta) < 0) { this.releaseDrum(0); return; }   // can't stay attached: fall
+    d.theta += d.s / R * dt;
+    d.v += d.vAxial * dt;
+    d.vAxial *= Math.exp(-DRUM.axialDamp * dt);
+    this.setDrumPos();
+    const ly = L.cy - R * Math.cos(d.theta), x = R * Math.sin(d.theta);
+    // Crown: once per loop.
+    if (!d.crowned && ly > L.cy + R * 0.7) {
+      d.crowned = true; d.loops++;
+      this.addTrick(L.trick ?? 'Spin-Cast Loop', L.points ?? DRUM.loopPoints);
+      this.gain('spin', 1);
+      this.hooks.onStunt?.(L.label ?? 'SPIN-CAST LOOP!', 'drum', d.piece);
+    }
+    const tap = L.tapOut, wrapped = wrap(d.theta);
+    if (tap && d.v >= tap.v0 && d.v <= tap.v1 && L.uCenter + x >= tap.uMin && wrapped > 0 && wrapped < Math.PI * 0.75) {
+      // Climbing the east wall into the Tap Out spout: roll straight out onto the catwalk.
+      if (d.s > 0 && ly >= tap.y - 0.05) { this.tapOut(); return; }
+      // Coming down the open cut from above: there is no wall to ride, so fly.
+      if (d.s < 0 && ly >= tap.y - 0.05) { this.releaseDrum(0); return; }
+    }
+    if (d.v < L.v0 || d.v > L.v1 || d.t > DRUM.maxTime) { this.releaseDrum(0); return; }
+    // Back down in the trough after the crown: hand over to normal ground physics.
+    if (d.crowned && Math.abs(wrapped) < DRUM.troughExit) { this.landDrum(); return; }
+    this.combo.grace = 0;
+  }
+
+  /** World velocity of the drum ride: tangent along the ring + axial drift. */
+  drumVelocity() {
+    const d = this.drum, c = d.s * Math.cos(d.theta);
+    return { x: c * d.ax.ux + d.vAxial * d.ax.vx, z: c * d.ax.uz + d.vAxial * d.ax.vz, y: d.s * Math.sin(d.theta) };
+  }
+
+  /** Let go of the cylinder with true world velocity (+ an optional push off the wall along its inward normal). */
+  releaseDrum(pop = 0) {
+    const d = this.drum, vel = this.drumVelocity();
+    const nx = -Math.sin(d.theta), ny = Math.cos(d.theta);
+    vel.x += nx * pop * d.ax.ux; vel.z += nx * pop * d.ax.uz; vel.y += ny * pop;
+    this.drum = null; this.drumCd = DRUM.cooldown; this.noGrindT = 0.2;
+    const h = Math.hypot(vel.x, vel.z);
+    this.mode = 'ground'; // startAir reads the launch slope from ground state
+    if (h > 1e-3) { this.heading = Math.atan2(vel.x, vel.z); }
+    this.startAir(vel.y, h, d.piece);
+    this.setAirHeading(this.heading);
+    if (pop) { this.addTrick('Ollie', 10, 0); this.hooks.onOllie?.(0.5); }
+  }
+
+  landDrum() {
+    const d = this.drum, vel = this.drumVelocity();
+    this.drum = null; this.drumCd = DRUM.cooldown;
+    this.mode = 'ground'; this.vy = 0;
+    if (Math.hypot(vel.x, vel.z) > 1e-3) this.heading = Math.atan2(vel.x, vel.z);
+    this.bodyYaw = this.heading + (this.fakie ? Math.PI : 0);
+    // No free energy: the loop hands back at most the entry speed.
+    this.speed = Math.min(Math.hypot(vel.x, vel.z), Math.max(d.entrySpeed, d.loop.minSpeed) * DRUM.exitSpeedMult);
+    this.pos.y = this.world.heightAt(this.pos.x, this.pos.z, this.pos.y);
+  }
+
+  tapOut() {
+    const d = this.drum, L = d.loop, tap = L.tapOut;
+    const ax = d.ax, speed = Math.min(Math.abs(d.s), Math.max(d.entrySpeed, L.minSpeed) * DRUM.exitSpeedMult);
+    const u = Math.max(L.uCenter + L.radius * Math.sin(d.theta), tap.uMin) + 0.25;
+    const w = this.world.toWorld(d.piece, u, d.v);
+    this.drum = null; this.drumCd = DRUM.cooldown;
+    this.mode = 'ground'; this.vy = 0;
+    this.pos.set(w.x, (d.piece.y0 ?? 0) + tap.y, w.z);
+    this.pos.y = Math.max(this.pos.y, this.world.heightAt(w.x, w.z, this.pos.y));
+    this.heading = Math.atan2(ax.ux * speed + ax.vx * d.vAxial, ax.uz * speed + ax.vz * d.vAxial);
+    this.bodyYaw = this.heading + (this.fakie ? Math.PI : 0);
+    this.speed = Math.hypot(speed, d.vAxial);
+    this.addTrick(tap.trick ?? 'Tap Out', tap.points ?? DRUM.tapPoints);
+    this.hooks.onStunt?.(tap.label ?? 'TAP OUT!', 'tap', d.piece);
+  }
+
   // ---------------- snapshot for rendering + ghost recording ----------------
   snapshot() {
     let pose = POSE.roll, p1 = 0, p2 = 0, flags = 0;
@@ -1947,6 +2519,10 @@ export class Skater {
       p2 = this.balance.value;
       if (this.lip) { flags |= FLAG.lip; p1 = this.lip.variant; }
       else if (this.grind.special != null) { pose = POSE.specialGrind; p1 = this.grind.special; flags |= FLAG.special; }
+    } else if (this.mode === 'natas') {
+      pose = POSE.grind;
+      flags |= FLAG.grinding;
+      p2 = this.balance.value;
     } else if (this.mode === 'bail') {
       pose = POSE.bail;
     }

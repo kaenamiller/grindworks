@@ -117,7 +117,7 @@ function paintKbd(el, dev) {
   el.classList.toggle('np', usePad && !pad);
 }
 /** Tutorial strings hold <b>KEY</b> tokens; turn the ones that are real glyphs into live <kbd>s. */
-const KB_TOKENS = new Set(['W', 'A/D', 'A', 'D', 'S', 'W/S', 'SPACE', 'SHIFT', 'TAB', 'C', 'R', 'L', 'J', 'K', 'T', 'Z', 'F', 'G', 'B', 'LMB', 'RMB', 'X', 'ESC', 'V', 'U', 'Q', 'E', 'O']);
+const KB_TOKENS = new Set(['W', 'A/D', 'A', 'D', 'S', 'W/S', 'SPACE', 'SHIFT', 'TAB', 'C', 'R', 'L', 'J', 'K', 'T', 'Z', 'F', 'G', 'B', 'LMB', 'RMB', 'X', 'ESC', 'V', 'U', 'Q', 'E', 'O', 'N']);
 function glyphify(html, dev, build) {
   return html.replace(/<b>([^<]{1,8})<\/b>/g, (m, tok) => {
     const t = tok.trim();
@@ -1066,6 +1066,7 @@ export class HUD {
       else if (sk.revert) ctxLine = pad ? ppill('LS', 'Revert · ↑↓ / ↓↑ for manual', 'ctx') : pill('W/S', 'Revert · ↑↓ / ↓↑ for manual', 'ctx');
       else if (sk.mode === 'air') ctxLine = pad ? ppill(['Y', 'A'], 'Wallride · Wallplant', 'ctx') : pill(['L', 'SPACE'], 'Wallride · Wallplant', 'ctx');
       else if (sk.lip) ctxLine = pad ? ppill(['LS', 'A'], 'Balance · Drop in', 'ctx') : pill(['W/S', 'SPACE'], 'Balance · Drop in', 'ctx');
+      else if (sk.mode === 'natas') ctxLine = pad ? ppill(['LS', 'A'], 'Natas · Balance · Pop off', 'ctx') : pill(['A/D', 'SPACE'], 'Natas · Balance · Pop off', 'ctx');
       else if (sk.mode === 'grind') ctxLine = pad ? ppill(['LS', 'A'], 'Balance · Ollie off', 'ctx') : pill(['A/D', 'SPACE'], 'Balance · Ollie off', 'ctx');
       else if (sk.manual) ctxLine = pad ? ppill(['LS', 'A'], 'Balance · Ollie out', 'ctx') : pill(['W/S', 'SPACE'], 'Balance · Ollie out', 'ctx');
       else if (sk.walking) ctxLine = pad ? ppill(['LB', 'RB'], 'Hop on board · A Hop', 'ctx') : pill('V', 'Hop on board · SPACE Hop', 'ctx');
@@ -1197,11 +1198,11 @@ export class HUD {
     ch.classList.toggle('full', cf >= 0.999);
     document.getElementById('charge-fill').style.width = `${Math.min(100, cf * 100)}%`;
     const bal = document.getElementById('balance');
-    const bOn = mode === 'skate' && skater.balance.active && !skater.assist && (skater.mode === 'grind' || skater.manual);
+    const bOn = mode === 'skate' && skater.balance.active && !skater.assist && (skater.mode === 'grind' || skater.mode === 'natas' || skater.manual);
     bal.classList.toggle('on', bOn);
     if (bOn) {
       const v = Math.max(-1, Math.min(1, skater.balance.value));
-      const grind = skater.mode === 'grind' && !skater.lip;
+      const grind = (skater.mode === 'grind' && !skater.lip) || skater.mode === 'natas';
       bal.classList.toggle('grind', grind);
       bal.classList.toggle('manual', !grind);
       bal.classList.toggle('danger', Math.abs(v) > 0.72);
@@ -1211,6 +1212,13 @@ export class HUD {
       needle.style.top = grind ? '' : pct;
     }
     this.set('speed', this.el.speed, `${Math.round(skater.speed * 3.6)} KM/H`);
+    const stEl = document.getElementById('stance-badge');
+    if (stEl) {
+      const stLabel = mode === 'skate' ? (skater.stanceLabel?.() ?? (skater.nollie ? (skater.fakie ? 'FAKIE' : 'NOLLIE') : skater.fakie ? 'SWITCH' : '')) : '';
+      stEl.classList.toggle('hidden', !stLabel);
+      stEl.dataset.stance = stLabel.toLowerCase();
+      this.set('stance', stEl, stLabel);
+    }
 
     const spec = skater.special;
     if (this.el.special) {

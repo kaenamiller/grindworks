@@ -8,19 +8,22 @@ const navy = '#252d40', slate = '#7488ad', steel = '#dce7f2', coral = '#f06438';
 const cyan = '#24c8f0', bronze = '#ad5826', amber = '#f2b430';
 const tau = 2 * Math.PI;
 
-// Tangent entry, quarter-circle approach, then 405 degrees of thread. Flare
-// the upper flight outwards so the return doesn't retrace the lower ridge.
+// One full turn, then an elliptical quarter turn tangent to the +u exit.
 function thread() {
   const pts = [[1, 0, RAIL_Y], [1, half, .78]];
-  for (let i = 1; i <= 26; i++) {
-    const a = (i <= 5 ? 180 - 87 * i / 5 : 93 - 405 * (i - 5) / 21) * tau / 360;
-    const r = 1 - .13 * Math.min(i / 5, 1) + .33 * Math.pow(i / 26, 3);
-    // Ease onto the grate over the last two chords.
-    const t = i / 24;
-    // Keep the first pass below the slab’s 1 m body-clearance threshold.
-    const y = i === 26 ? deck : i === 25 ? deck - .008 : .78 + 1.80 * t - .24 * Math.sin(Math.PI * t);
+  const ease = t => t * t * (3 - 2 * t);
+  for (let i = 1; i <= 32; i++) {
+    const a = Math.PI - tau * i / 32;
+    // Stay low under the deck, then flare past the entry on the upper flight.
+    const r = i <= 16 ? 1 - .15 * ease(i / 16) : .85 + .65 * ease((i - 16) / 16);
+    const y = i <= 16 ? .78 + .5 * i / 16 : 1.28 + 1.04 * (i - 16) / 16;
     pts.push([half + r * Math.cos(a), half + r * Math.sin(a), y]);
   }
+  for (let i = 1; i <= 8; i++) {
+    const t = i / 8, a = t * Math.PI / 2;
+    pts.push([2.25 - 1.75 * Math.cos(a), half + 1.5 * Math.sin(a), deck - .28 * (1 - t) ** 2]);
+  }
+  pts.push([2 * half, 3.5, deck]);
   return pts;
 }
 
@@ -46,8 +49,8 @@ function grindStock(k) {
   // across all faces, including the two edges of the luminous crown.
   const profile = [
     [-.11, -.17, navy], [.08, -.17, navy], [.13, -.12, coral],
-    [.13, -.012, coral], [.095, .018, steel], [.028, .018, cyan],
-    [-.028, .018, steel], [-.09, .018, slate], [-.11, -.01, navy],
+    [.13, -.012, coral], [.095, .008, steel], [.028, .008, cyan],
+    [-.028, .008, steel], [-.09, .008, slate], [-.11, -.01, navy],
   ];
   const rings = rail.map(([u, v, y], i) => {
     const [a, b] = rail[Math.max(i - 1, 0)], [c, d] = rail[Math.min(i + 1, rail.length - 1)];
@@ -71,8 +74,10 @@ function grindStock(k) {
   k.box(.13, .55, .13, -1, .275, -1.64, { color: navy });
   k.box(.28, .06, .28, -1, .03, -1.64, { color: steel });
   k.box(.18, .1, .18, -1, .49, -1.64, { color: coral });
-  for (let i = 1; i < 25; i += 3) {
+  for (let i = 1; i < rail.length - 2; i += 4) {
     const [u, v, y] = rail[i], x = u - half, z = v - half;
+    // Keep radial brackets out of the approach lane and the deck.
+    if ((x < 0 && z < 0 && y > 1.6) || (x >= 0 && z >= 0 && y > 2)) continue;
     const span = Math.hypot(x, z) - .4, angle = Math.atan2(z, x);
     k.box(span, .1, .12, x - span / 2 * Math.cos(angle), y - .16, z - span / 2 * Math.sin(angle),
       { color: navy, rot: [0, -angle, .2] });

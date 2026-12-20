@@ -9,7 +9,7 @@ import { buildOreVisuals as buildOreVisualsFor, buildResourceVisuals, pointInPit
 import { MAP, scrapSiteKey } from './map.js';
 import { buildZones, zoneMaterials, activeGates, gateOpenEffect } from './zones.js';
 import { grindOverlay, scrapCollapse } from './effects.js';
-import { getTerrain, OVERHANG_REACH, OVERHANG_BODY } from './terrain.js';
+import { getTerrain, OVERHANG_REACH, OVERHANG_BODY, RING_PYLONS, SCENERY } from './terrain.js';
 import { LabelSprite, roundRect } from '../render/labels.js';
 import { createMachineState, normalizeMachine, machineUpdate, machineLabelInfo } from '../game/machines.js';
 import { updateHallReadout } from './pieces/factory-kit.js';
@@ -42,6 +42,15 @@ function grindContact(A, B, x, y, z, maxH, yBelow, yAbove) {
 }
 
 /** Factory signature conveyor: eased belt speed + brightness; scrolls its own texture clone (no extra draws). */
+/** Per-path grind metadata copied onto every edge of the path (Harp notes, Hawser induction boost). */
+function pathExtra(path) {
+  let extra = null;
+  if (path.harpNote !== undefined) (extra ??= {}).harpNote = path.harpNote;
+  if (path.hawserBoost) (extra ??= {}).hawserBoost = path.hawserBoost;
+  if (path.dynamicSeesaw) (extra ??= {}).dynamicSeesaw = true;
+  return extra;
+}
+
 function animateConveyor(part, motion, running, dt) {
   const k = Math.min(1, dt * 2.5);
   motion.speed += ((running ? motion.busy : motion.idle) - motion.speed) * k;
@@ -126,6 +135,7 @@ export class World {
     this._grindBuckets = new Map();
     this.machinePieces = [];
     this.motionPieces = []; // non-machine pieces with always-on animation (Motor Booster belt)
+    this.animatedPieces = []; // pieces whose def.animate(mesh, time) drives a world-clock motion (Walking Beam)
     this._dirtyRails = true;
     this.time = 0;
     if (typeof window !== 'undefined') {
@@ -466,7 +476,8 @@ export class World {
     p.mesh.traverse(o => { if (o.userData.machineMotion) p.animations.push(o); });
     // Collectibles need their own meshes so they can disappear without rebaking the yard.
     // Fixed machines (the Dispatch Terminals) keep live meshes: they animate and flash on use.
-    const baked = p.static && !def.scrapCapacity && !def.machine;
+    // def.animate pieces keep a live mesh so their world-clock motion can drive it every frame.
+    const baked = p.static && !def.scrapCapacity && !def.machine && !def.animate;
     (baked ? this.staticGroup : this.root).add(p.mesh);
     if (baked) this._dirtyStatics = true;
     if (def.machine) {
@@ -480,6 +491,7 @@ export class World {
       }
       this.machinePieces.push(p);
     } else if (p.animations.some(o => o.userData.machineMotion.kind === 'conveyor')) this.motionPieces.push(p);
+    if (def.animate) { this.animatedPieces.push(p); def.animate(p.mesh, this.time); }
   }
 
   place(type, i, j, rot = 0, opts = {}) {
@@ -632,7 +644,7 @@ export class World {
   bakeStatics() {
     if (!this._dirtyStatics) return;
     mergeStaticMeshes(this.staticGroup);
-    for (const p of this.pieces.values()) if (p.static && !p.def.scrapCapacity && !p.def.machine && p.mesh) {
+    for (const p of this.pieces.values()) if (p.static && !p.def.scrapCapacity && !p.def.machine && !p.def.animate && p.mesh) {
       p.mesh.removeFromParent(); p.mesh = null;
     }
     this._dirtyStatics = false;
@@ -769,6 +781,7 @@ export class World {
     if (p.label) { this.root.remove(p.label.sprite); p.label.tex.dispose(); p.label.sprite.material.dispose(); }
     this.machinePieces = this.machinePieces.filter((m) => m !== p);
     this.motionPieces = this.motionPieces.filter((m) => m !== p);
+    this.animatedPieces = this.animatedPieces.filter((m) => m !== p);
     this.pieces.delete(id);
     if (p.pts) this._rebuildFreeRailCells();
     this._dirtyRails = true;
@@ -821,13 +834,26 @@ export class World {
         const { u, v } = this.toLocal(p, x, z);
         if (p.def.solids) solid = Math.max(solid, solidTop(p.def.solids, u, v, y === undefined ? undefined : y - (p.y0 ?? 0)) + (p.y0 ?? 0));
         if (u < 0 || u > p.def.fw * CELL || v < 0 || v > p.def.fd * CELL) continue;
-        const ph = (p.y0 ?? 0) + p.def.height(u, v);
+        // Moving riding surfaces (Walking Beam) sample their live pose on the world clock.
+        const ph = (p.y0 ?? 0) + (p.def.heightAtTime ? p.def.heightAtTime(u, v, this.time) : p.def.height(u, v));
         if (p.def.carve) h = ph;
         else if (ph > h) h = ph;
       }
       if (solid > h) h = solid;
     }
     return h;
+  }
+
+  /** Vertical velocity (m/s) of a moving riding surface under (x, z): def.dyAtTime on the world clock, else 0. */
+  surfaceVelocityY(x, z) {
+    const set = this._pieceBuckets.get(`${Math.floor(x / PIECE_BUCKET)},${Math.floor(z / PIECE_BUCKET)}`);
+    if (set) for (const p of set) {
+      if (!p.def?.dyAtTime) continue;
+      const { u, v } = this.toLocal(p, x, z);
+      if (u < 0 || u > p.def.fw * CELL || v < 0 || v > p.def.fd * CELL) continue;
+      return p.def.dyAtTime(u, v, this.time);
+    }
+    return 0;
   }
 
   /** Top of any piece-owned solid volume (landmark sign posts / boards) covering (x, z), or -Infinity. */
@@ -979,10 +1005,13 @@ export class World {
       const y0 = p.y0 ?? 0;
       for (const path of p.def.grind ?? []) {
         let prev;
+        // Moving rails (Walking Beam) never weld to neighbours: their nodes are re-posed every frame.
+        const dyn = path.dynamicSeesaw && p.def.railPointAtTime;
         for (let k = 0; k < path.pts.length; k++) {
           const [u, v, y] = path.pts[k], w = this.toWorld(p, u, v);
-          const n = addNode(w.x, y0 + y, w.z, this.cellIndexAt(w.x, w.z), p.id, k === 0 || k === path.pts.length - 1);
-          if (prev !== undefined) addEdge(prev, n, path.kind ?? 'ledge', p, path.harpNote !== undefined ? { harpNote: path.harpNote } : null);
+          const n = addNode(w.x, y0 + y, w.z, this.cellIndexAt(w.x, w.z), p.id, !dyn && (k === 0 || k === path.pts.length - 1));
+          if (dyn) nodes[n].dyn = { piece: p, u, v, y, vel: new THREE.Vector3() };
+          if (prev !== undefined) addEdge(prev, n, path.kind ?? 'ledge', p, pathExtra(path));
           prev = n;
         }
       }
@@ -1037,11 +1066,14 @@ export class World {
     edges.forEach((e, k) => { nodes[e.a].edges.push(k); nodes[e.b].edges.push(k); });
     nodes.forEach(n => { n.isEnd = n.edges.length < 2; });
     this.graph = { nodes, edges };
+    this._dynNodes = nodes.filter(n => n.dyn);
     this._grindBuckets.clear();
     edges.forEach((e, k) => {
       const a = nodes[e.a].p, b = nodes[e.b].p;
-      for (let i = Math.floor(Math.min(a.x, b.x) / GRIND_BUCKET); i <= Math.floor(Math.max(a.x, b.x) / GRIND_BUCKET); i++) {
-        for (let j = Math.floor(Math.min(a.z, b.z) / GRIND_BUCKET); j <= Math.floor(Math.max(a.z, b.z) / GRIND_BUCKET); j++) {
+      // Moving rails sweep a little in plan as they tilt (cos foreshortening), so bucket them with slack.
+      const pad = e.dynamicSeesaw ? 0.5 : 0;
+      for (let i = Math.floor((Math.min(a.x, b.x) - pad) / GRIND_BUCKET); i <= Math.floor((Math.max(a.x, b.x) + pad) / GRIND_BUCKET); i++) {
+        for (let j = Math.floor((Math.min(a.z, b.z) - pad) / GRIND_BUCKET); j <= Math.floor((Math.max(a.z, b.z) + pad) / GRIND_BUCKET); j++) {
           const key = `${i},${j}`;
           if (!this._grindBuckets.has(key)) this._grindBuckets.set(key, []);
           this._grindBuckets.get(key).push(k);
@@ -1050,7 +1082,30 @@ export class World {
     });
     this.buildRailMesh(rails, edges, nodes);
     this._dirtyRails = false;
+    this.updateDynamicRails();
     if (this.grindOverlayOn) this.rebuildGrindOverlay();
+  }
+
+  /**
+   * Re-pose moving grind nodes (Walking Beam side rails) to the piece's live geometry at world.time, so
+   * snapping, grind travel and exit velocity all follow the rendered tube. `node.dyn.vel` = world m/s.
+   */
+  updateDynamicRails() {
+    for (const n of this._dynNodes ?? []) {
+      const { piece, u, v, y, vel } = n.dyn;
+      const r = piece.def.railPointAtTime(u, y, this.time);
+      const w = this.toWorld(piece, r.u, v), w1 = this.toWorld(piece, r.u + r.du, v);
+      n.p.set(w.x, (piece.y0 ?? 0) + r.y, w.z);
+      vel.set(w1.x - w.x, r.dy, w1.z - w.z);
+    }
+  }
+
+  /** Live vertical velocity (m/s) of a grind edge at parameter t (0 for static rails). */
+  grindEdgeVelocityY(edgeIndex, t) {
+    const e = this.graph?.edges[edgeIndex];
+    if (!e?.dynamicSeesaw) return 0;
+    const A = this.graph.nodes[e.a].dyn, B = this.graph.nodes[e.b].dyn;
+    return A && B ? A.vel.y + (B.vel.y - A.vel.y) * t : 0;
   }
 
   /** Stable pseudo-piece for a terrain-owned scenery edge (graph edges expect `piece.id / type / def`). */
@@ -1069,6 +1124,55 @@ export class World {
   /** Nearest point on any grindable edge. */
   nearestGrind(x, y, z, maxH = 1.4, yBelow = 1.4, yAbove = 2.6) {
     return this._nearestGrind(x, y, z, maxH, yBelow, yAbove);
+  }
+
+  /**
+   * Nearest point-top Natas Spin cap (bollardLine heads, column tops, ringPylons, lamps, and
+   * compact scenery bollards/posts whose top is 0.6–5.0 m above ground with footprint <= 1.4 m).
+   */
+  nearestNatasCap(x, y, z, radius = 1.6) {
+    let best = null;
+    const consider = (cx, cy, cz, kind, piece = null) => {
+      if (!this.inBounds(cx, cz) || !this.isZoneUnlockedAt(cx, cz)) return;
+      const hd = Math.hypot(cx - x, cz - z);
+      if (hd > radius) return;
+      const dy = y - cy;
+      if (dy < -1.2 || dy > 1.8) return;
+      const score = hd + Math.abs(dy) * 0.25;
+      if (!best || score < best.score) best = { x: cx, y: cy, z: cz, dist: hd, score, kind, piece };
+    };
+    const pad = radius + 2;
+    const near = this._piecesInAABB({ minX: x - pad, maxX: x + pad, minZ: z - pad, maxZ: z + pad });
+    for (const p of near) {
+      if (p.type === 'bollardLine') {
+        const y0 = p.y0 ?? 0;
+        for (const v of [0.8, 5.0, 9.2]) {
+          const cy = y0 + 0.72 + (1.15 - 0.72) * (1 - ((v - 5) / 4.2) ** 2);
+          const w = this.toWorld(p, 1, v);
+          consider(w.x, cy, w.z, 'bollard', p);
+        }
+      } else if (p.type === 'column') {
+        const w = this.toWorld(p, CELL / 2, CELL / 2);
+        consider(w.x, (p.y0 ?? 0) + 6.5, w.z, 'column', p);
+      }
+    }
+    for (const pylon of RING_PYLONS ?? []) {
+      consider(pylon.x, pylon.y + 11, pylon.z, 'pylon', null);
+    }
+    for (const lamp of SCENERY?.LAMPS ?? []) {
+      consider(lamp.x, lamp.y + 9.6, lamp.z, 'lamp', null);
+    }
+    const solids = this.terrain?.solids;
+    if (solids) {
+      for (const sd of solids) {
+        if (Math.abs(sd.cx - x) > radius + 1 || Math.abs(sd.cz - z) > radius + 1) continue;
+        if (sd.hu * 2 > 1.4 || sd.hv * 2 > 1.4) continue;
+        const relTop = sd.top - this.baseHeightAt(sd.cx, sd.cz);
+        if (relTop < 0.6 || relTop > 5.0) continue;
+        consider(sd.cx, sd.top, sd.cz, 'post', null);
+      }
+    }
+    return best;
   }
 
   _nearestGrind(x, y, z, maxH, yBelow, yAbove, kind = null) {
@@ -1271,6 +1375,8 @@ export class World {
       if (p.label) this.drawLabel(p);
     }
     for (const p of this.motionPieces) for (const part of p.animations) if (part.userData.machineMotion.kind === 'conveyor') animateConveyor(part, part.userData.machineMotion, true, dt);
+    for (const p of this.animatedPieces) if (p.mesh) p.def.animate(p.mesh, this.time);
+    this.updateDynamicRails();
   }
 
   drawLabel(p) {

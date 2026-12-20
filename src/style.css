@@ -368,6 +368,9 @@ kbd { font-family: var(--display); }
 .sp-badge svg { width: 58%; height: 58%; fill: var(--cyan); filter: drop-shadow(0 0 4px rgba(54, 226, 255, 0.9)); }
 #special-label { position: absolute; left: 0; right: 0; top: 47%; text-align: center; font-family: var(--display); font-style: italic; font-weight: 700; font-size: 13px; letter-spacing: 1.4px; color: #fff; text-shadow: 0 1px 3px #000, 0 0 8px rgba(0, 0, 0, 0.85); white-space: nowrap; }
 #speed { position: absolute; left: 0; right: 0; top: 70%; text-align: center; font-family: var(--label); font-weight: 700; font-size: 12px; letter-spacing: 1px; color: var(--text); text-shadow: 0 1px 3px #000; font-variant-numeric: var(--tnum); }
+#stance-badge { position: absolute; left: 50%; top: 88%; transform: translateX(-50%); padding: 1px 8px; border-radius: 999px; background: rgba(9, 15, 25, 0.85); border: 1px solid rgba(54, 226, 255, 0.55); font-family: var(--display); font-style: italic; font-weight: 700; font-size: 10px; letter-spacing: 1.6px; color: #36e2ff; text-shadow: 0 1px 2px #000; white-space: nowrap; }
+#stance-badge[data-stance="fakie"] { border-color: rgba(255, 212, 59, 0.7); color: #ffd43b; }
+#stance-badge[data-stance="switch"] { border-color: rgba(255, 122, 61, 0.65); color: #ff7a3d; }
 #special.idle #special-label { color: var(--muted); }
 #special.idle .sp-badge { border-color: var(--edge); box-shadow: none; }
 #special.idle .sp-badge svg { fill: var(--muted); filter: none; }

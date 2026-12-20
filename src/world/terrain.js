@@ -236,8 +236,7 @@ export const HUB_QUARTERS = [
   // Harbor Plaza SE loading bays: a 16 m flat-bottom mini-ramp (free-standing decks, 1.5 m each)
   { id: 'loadingBayW', rise: '-x', toe: 22, a0: 80, a1: 97, base: 0, deck: 1.5, backstop: false },
   { id: 'loadingBayE', rise: '+x', toe: 38, a0: 80, a1: 97, base: 0, deck: 1.5, backstop: false },
-  // Sunken Bowl Yard: under the three copper wall conduits (x 60.6): VERT GRAB straight off the coping
-  { id: 'conduitQuarter', rise: '-x', toe: 65.5, a0: -42, a1: -2, base: -3, deck: 1, backstop: false },
+  // Sunken Bowl Yard: under the three copper wall conduits (x 60.6) left flat for player-placed quarter pipes.
   // Sunken Bowl Yard: under the 13 m foundry cliff (coping 0.1 m, the +10 foundry rim far overhead)
   { id: 'yardFoundryCliffVert', rise: '-z', toe: -64.5, a0: 70, a1: 106, base: -3, deck: 1, backstop: false },
   // Sunken Bowl Yard: the 66 m Bayfront Vert Wall facing the Bayfront Twin-Vert Arena (floor y -3): toe x 142, coping

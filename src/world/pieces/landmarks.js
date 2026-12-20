@@ -12,6 +12,10 @@ const LADLE_W = 6 * CELL, LADLE_D = 10 * CELL, LADLE_R = 3.5, LADLE_LIP = 3.5;
 const POND_W = 10 * CELL, POND_D = 8 * CELL;
 const CRUSH_W = 8 * CELL, CRUSH_D = 10 * CELL;
 const SPUR_W = 6 * CELL, SPUR_D = 18 * CELL, TRACK_Y = 0.25, CAR_Y = 3.2;
+// Derailed boxcars on The Spur: footprint centre (u, v), physics yaw (rotBox / roofEdges convention), body length.
+// The hull collision box adds the roof trim / door-rail overhang so the body never clips; roof rails run the roof.
+const SPUR_CARS = [{ u: 8.4, v: 11.2, ang: 0.28 }, { u: 9.6, v: 15.4, ang: -0.22 }];
+const CAR_LEN = 8, CAR_W = 2.3, CAR_HULL_W = 2.44, CAR_HULL_LEN = 8.16;
 const CARS = [
   { u0: 0.4, v0: 0.4, u1: 3.1, v1: 3.2, h: 0.45 },
   { u0: 0.5, v0: 3.5, u1: 3.2, v1: 6.4, h: 0.95 },
@@ -151,23 +155,28 @@ const SIGN_W = 8.6, SIGN_H = 2.55, SIGN_POST = 0.42;
  * sign width (thick enough that a fast skater can't tunnel it). `overhead`: only the two posts are full-height and
  * the board is a raised slab (rails / track run underneath it).
  */
-function signSolids(fw, fd, x, y, z, overhead = false, alongV = false) {
+function signSolids(fw, fd, x, y, z, overhead = false, alongV = false, postHalf = SIGN_W * SIGN_POST) {
   const u = x + fw * CELL / 2, v = z + fd * CELL / 2, top = y + SIGN_H / 2, t = 0.32;
   // alongV: the board is turned ±90° (ry = ±π/2) and runs along the footprint's v axis
   const wall = alongV
     ? { u0: u - t, u1: u + t, v0: v - SIGN_W / 2, v1: v + SIGN_W / 2, top }
     : { u0: u - SIGN_W / 2, u1: u + SIGN_W / 2, v0: v - t, v1: v + t, top };
   if (!overhead) return [wall];
-  const px = SIGN_W * SIGN_POST, pt = 0.24;
+  const px = postHalf, pt = 0.24;
   return [
     { u0: u - px - pt, u1: u - px + pt, v0: v - pt, v1: v + pt, top },
     { u0: u + px - pt, u1: u + px + pt, v0: v - pt, v1: v + pt, top },
-    { ...wall, bottom: y - SIGN_H / 2 },
+    { ...wall, u0: Math.min(wall.u0, u - px), u1: Math.max(wall.u1, u + px), bottom: y - SIGN_H / 2 },
   ];
 }
 // Sign placements, shared by build() and the collision volumes so art and solids never drift apart.
 const STARTER_SIGN = [0, 2.15, 3 * CELL / 2 + 0.6];
-const LADLE_SIGN = [0, 3.6, LADLE_D / 2 + 2.6];
+// The Ladle's sign is an overhead gateway over the +z mouth: board bottom ≥ 3.1 m, posts outside the shell
+// (|x| = 6.75 > rolled shoulder 6.31) so the whole 12 m mouth stays open for rolling in and out.
+const LADLE_SIGN = [0, 3.1 + SIGN_H / 2, LADLE_D / 2 + 2.6];
+const LADLE_GATE_POST = LADLE_W / 2 + 0.75;
+// Rear power pod on the -z mouth rides an elevated cradle between two pylons outside the shell.
+const LADLE_POD = { z: -LADLE_D / 2 - 1.15, bottom: 3.0, h: 0.85, pylonX: LADLE_W / 2 + 0.75 };
 const POND_SIGN = [0, 2.4, -POND_D / 2 - 1.6];
 // Crusher Row: turned to run parallel to the car stack, out on the clear west flank behind the cars (u = -1.4),
 // so neither the stair-step manual line nor the boom rail runs into it. Two-sided (readable from the lane and
@@ -175,10 +184,12 @@ const POND_SIGN = [0, 2.4, -POND_D / 2 - 1.6];
 const CRUSH_SIGN = [-CRUSH_W / 2 - 1.4, 2.8, (CARS[0].v0 + CARS.at(-1).v1) / 2 - CRUSH_D / 2, Math.PI / 2];
 const SPUR_SIGN = [-1.4, 4.2, 1.2];
 
-function signBoard(g, index, x, y, z, ry = 0, both = false) {
+function signBoard(g, index, x, y, z, ry = 0, both = false, po = SIGN_W * SIGN_POST) {
   const h = SIGN_H, w = SIGN_W;
   // board-local +x (along the sign) and +z (front face normal), turned by ry
-  const ax = Math.cos(ry), az = -Math.sin(ry), nx = Math.sin(ry), nz = Math.cos(ry), po = w * SIGN_POST;
+  const ax = Math.cos(ry), az = -Math.sin(ry), nx = Math.sin(ry), nz = Math.cos(ry);
+  // Wide gantry: posts stand outside the board, so header + sill beams carry it across.
+  if (po > w / 2) for (const dy of [h / 2 - .1, -h / 2 + .1]) add(g, new THREE.BoxGeometry(2 * po, .2, .2), M.navy, x, y + dy, z - nz * .14, 0, ry, 0);
   add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.navy, x - ax * po, (y + h / 2) / 2, z - az * po, 0, ry, 0);
   add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.navy, x + ax * po, (y + h / 2) / 2, z + az * po, 0, ry, 0);
   add(g, new THREE.BoxGeometry(w, h, 0.16), M.ink, x, y, z, 0, ry, 0);
@@ -360,13 +371,17 @@ function buildLadle(def) {
     // A small cantilevered maintenance landing on each end of the rolled rim.
     add(g, new THREE.BoxGeometry(.6, .12, 1.1), M.slate, x + side * .24, LADLE_LIP - .06, z);
   }
-  // Rear power pod + nozzle, flanked by two monument pylons with glowing tips.
-  const podZ = -hd - 1.15;
-  add(g, new THREE.BoxGeometry(3.2, .85, 1.9), M.white, 0, LADLE_LIP * .42, podZ);
-  add(g, new THREE.BoxGeometry(3.24, .2, 1.94), M.coral, 0, LADLE_LIP * .42 + .2, podZ);
-  add(g, new THREE.CylinderGeometry(.35, 1.05, 2.4, 8), M.cobalt, 0, LADLE_LIP * .38, -hd - 2.2, 0, 0, Math.PI / 2);
-  addGlow(g, new THREE.CylinderGeometry(.28, .28, .05, 12), P.cyan, -1.23, LADLE_LIP * .38, -hd - 2.2, 0, 0, Math.PI / 2);
-  for (const x of [-2.6, 2.6]) {
+  // Rear power pod + nozzle, slung overhead on a cradle between two monument pylons with glowing tips. Everything
+  // below LADLE_POD.bottom (3.0 m) is open, and the pylons stand outside the shell, so the -z mouth rolls clean.
+  const podZ = LADLE_POD.z, podY = LADLE_POD.bottom + .2 + LADLE_POD.h / 2, px = LADLE_POD.pylonX;
+  add(g, new THREE.BoxGeometry(3.2, LADLE_POD.h, 1.9), M.white, 0, podY, podZ);
+  add(g, new THREE.BoxGeometry(3.24, .2, 1.94), M.coral, 0, podY + .2, podZ);
+  add(g, new THREE.CylinderGeometry(.35, 1.05, 2.4, 8), M.cobalt, 0, podY + .55, -hd - 2.2, 0, 0, Math.PI / 2);
+  addGlow(g, new THREE.CylinderGeometry(.28, .28, .05, 12), P.cyan, -1.23, podY + .55, -hd - 2.2, 0, 0, Math.PI / 2);
+  // Cradle: two cross girders (underside at 3.0 m) spanning pylon to pylon, the pod and nozzle sit on top.
+  for (const dz of [-.75, .75, -1.75]) add(g, new THREE.BoxGeometry(2 * px + .4, .2, .3), M.navy, 0, LADLE_POD.bottom + .1, podZ + dz);
+  for (const x of [-px, px]) {
+    add(g, new THREE.BoxGeometry(.3, .2, 2.85), M.navy, x, LADLE_POD.bottom + .1, podZ - .475);
     add(g, new THREE.BoxGeometry(.62, .5, .62), M.slateD, x, .25, podZ);
     add(g, new THREE.BoxGeometry(.46, 5.6, .46), M.white, x, 3.3, podZ);
     add(g, new THREE.BoxGeometry(.5, .5, .5), M.coral, x, 4.6, podZ);
@@ -375,19 +390,32 @@ function buildLadle(def) {
   }
   // Power-pod detail: rooftop HVAC + dish, chamfered pylon crowns, feed pipes into the shell.
   const K = new Kit();
-  hvac(K, -.7, LADLE_LIP * .42 + .425, podZ, 0, P.cream);
-  dish(K, .95, LADLE_LIP * .42 + .425, podZ + .3, 0.6);
+  hvac(K, -.7, podY + LADLE_POD.h / 2, podZ, 0, P.cream);
+  dish(K, .95, podY + LADLE_POD.h / 2, podZ + .3, 0.6);
   for (const x of [-2.6, 2.6]) {
     K.add(chamferBox(.72, .34, .72, .16), { color: P.cobalt, at: [x, 5.82, podZ] });
     K.add(tiers([[.16, .5], [.08, .9]], 8), { color: P.slateD, at: [x, 6.5, podZ] });
   }
-  for (const [x, r] of [[-1.15, .14], [1.15, .14], [1.5, .1]]) {
-    K.add(sweep([[x, .55, podZ + .9], [x, .55, -hd - .1], [x * .8, 1.25, -hd + .05]], r, 10), { color: x > 1.3 ? P.yellow : P.slate });
+  // Feed pipes run overhead from the pod out to the pylons, then down their outer faces (never into the lane).
+  for (const [s, r, dz, col] of [[-1, .14, .6, P.slate], [1, .14, .6, P.slate], [1, .1, -.6, P.yellow]]) {
+    const y = podY + .1;
+    K.add(sweep([[s * 1.6, y, podZ + dz], [s * (px - .3), y, podZ + dz], [s * (px + .35), y - .4, podZ + dz], [s * (px + .35), .3, podZ + dz]], r, 10), { color: col });
   }
-  for (const x of [-1.15, 1.15]) K.add(new THREE.CylinderGeometry(.2, .2, .1, 12).rotateX(Math.PI / 2), { color: P.coral, at: [x, .55, -hd - .5] });
+  for (const s of [-1, 1]) K.add(new THREE.CylinderGeometry(.2, .2, .1, 12).rotateZ(Math.PI / 2), { color: P.coral, at: [s * 1.62, podY + .1, podZ + .6] });
   kitDone(g, K);
-  signBoard(g, 1, ...LADLE_SIGN, 0, true);
+  signBoard(g, 1, ...LADLE_SIGN, 0, true, LADLE_GATE_POST);
   return g;
+}
+
+/** Rear pod collision: two pylons outside the shell + the cradle/pod/nozzle as a raised slab (3.0 m clear below). */
+function ladlePodSolids() {
+  const cu = LADLE_W / 2, v = LADLE_POD.z + LADLE_D / 2, px = LADLE_POD.pylonX, pt = .5;
+  const top = LADLE_POD.bottom + 2.25; // nozzle crown / dish tip
+  return [
+    { u0: cu - px - pt, u1: cu - px + pt, v0: v - pt, v1: v + pt, top: 6.6 },
+    { u0: cu + px - pt, u1: cu + px + pt, v0: v - pt, v1: v + pt, top: 6.6 },
+    { u0: cu - px, u1: cu + px, v0: v - 2.15, v1: v + .97, top, bottom: LADLE_POD.bottom },
+  ];
 }
 
 // ---------- Cooling Pond: tiled sunken plaza bowl ----------
@@ -655,9 +683,7 @@ const spurKick = v => 1.35 * Math.pow(Math.max(0, Math.min(kickLen, v - (SPUR_D 
 export function spurH(u, v) {
   const ramp = u > 6.2 && u < SPUR_W - 0.15 && v < 7.5 ? Math.min(CAR_Y, v / 7.5 * CAR_Y) : 0;
   const kick = u > 0.4 && u < 5.4 ? spurKick(v) : 0;
-  return Math.max(ramp, kick,
-    rotBox(u, v, 8.4, 11.2, 2.3, 8.2, 0.28, CAR_Y),
-    rotBox(u, v, 9.6, 15.4, 2.3, 7.4, -0.22, CAR_Y));
+  return Math.max(ramp, kick, ...SPUR_CARS.map(c => rotBox(u, v, c.u, c.v, CAR_HULL_W, CAR_HULL_LEN, c.ang, CAR_Y)));
 }
 
 function roofEdges(cx, cz, w, d, ang, y) {
@@ -841,7 +867,10 @@ export const LANDMARK_PIECES = {
     name: 'The Ladle', fw: 6, fd: 10, category: 'skate', static: true, vert: true, wallride: true,
     blurb: 'Cracked steel half-pipe. Vert walls, coping on both lips.',
     height: (u, v) => ladleH(u, v),
-    solids: signSolids(6, 10, ...LADLE_SIGN),
+    solids: [
+      ...signSolids(6, 10, ...LADLE_SIGN, true, false, LADLE_GATE_POST),
+      ...ladlePodSolids(),
+    ],
     grind: [
       path([[0.1, 0.2, LADLE_LIP], [0.1, LADLE_D - 0.2, LADLE_LIP]], 'coping'),
       path([[LADLE_W - 0.1, 0.2, LADLE_LIP], [LADLE_W - 0.1, LADLE_D - 0.2, LADLE_LIP]], 'coping'),
@@ -952,8 +981,7 @@ export const LANDMARK_PIECES = {
     solids: signSolids(6, 18, ...SPUR_SIGN, true), // the board spans the tracks: posts solid, board a raised slab
     grind: [
       path(trackPts(1.35), 'rail'), path(trackPts(3.55), 'rail'),
-      ...roofEdges(8.4, 11.2, 2.3, 8.2, 0.28, CAR_Y),
-      ...roofEdges(9.6, 15.4, 2.3, 7.4, -0.22, CAR_Y),
+      ...SPUR_CARS.flatMap(c => roofEdges(c.u, c.v, CAR_W, CAR_LEN, c.ang, CAR_Y)),
       path([[0.2, SPUR_D - 0.05, 1.35], [5.2, SPUR_D - 0.05, 1.35]], 'coping'),
     ],
     build() {
@@ -970,9 +998,11 @@ export const LANDMARK_PIECES = {
       for (const u of [1.35, 3.55]) add(g, new THREE.BoxGeometry(0.16, 0.19, trackLen), M.slateD, u - SPUR_W / 2, 0.095, trackZ);
       addGlow(g, new THREE.BoxGeometry(0.14, 0.02, trackLen - 0.2), P.cyan, 2.45 - SPUR_W / 2, 0.13, trackZ);
       grindTubes(g, { ...def, grind: def.grind.slice(0, 2) }, M.chrome, 0.07);
-      const car = (cx, cz, ang, mat) => {
-        const x = cx - SPUR_W / 2, z = cz - SPUR_D / 2;
-        const m = add(g, new THREE.BoxGeometry(2.3, CAR_Y, 8), mat, x, CAR_Y / 2, z, 0, ang, 0);
+      const car = ({ u: cx, v: cz, ang: yaw }, mat) => {
+        // rotBox / roofEdges turn local (u, v) by +yaw in the footprint plane; three.js rotation.y turns the
+        // other way, so the mesh takes -yaw to sit exactly on the collision hull and roof grind rails.
+        const x = cx - SPUR_W / 2, z = cz - SPUR_D / 2, ang = -yaw;
+        const m = add(g, new THREE.BoxGeometry(CAR_W, CAR_Y, CAR_LEN), mat, x, CAR_Y / 2, z, 0, ang, 0);
         add(g, new THREE.BoxGeometry(2.4, 0.08, 8.1), M.white, x, CAR_Y + 0.02, z, 0, ang, 0);
         addGlow(g, new THREE.BoxGeometry(2.34, 0.06, 8.04), P.cyan, x, 0.36, z, 0, ang, 0);
         // Bogies, end ladders and a sliding-door rail on the car body (vertical faces only).
@@ -986,8 +1016,8 @@ export const LANDMARK_PIECES = {
         }
         return m;
       };
-      car(8.4, 11.2, 0.28, liveryMaterial(P.coral, P.yellow));
-      car(9.6, 15.4, -0.22, liveryMaterial(P.navy, P.cyan));
+      car(SPUR_CARS[0], liveryMaterial(P.coral, P.yellow));
+      car(SPUR_CARS[1], liveryMaterial(P.navy, P.cyan));
       const ramp = heightField(SPUR_W - 6.2, 7.5, (u, v) => Math.min(CAR_Y, v / 7.5 * CAR_Y), 4, 8, M.cream);
       ramp.position.set(3.1, 0, -SPUR_D / 2 + 3.75); g.add(ramp);
       const kick = heightField(5, kickLen, (u, v) => 1.35 * Math.pow(Math.min(1, v / kickLen), 1.7), 4, 8, M.coral);

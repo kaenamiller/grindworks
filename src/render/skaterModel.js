@@ -971,7 +971,8 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
     } else {
       flipF = clamp(p1, 0, 1);
       flipKind = clamp(Math.round(p2), 0, 4);
-      const spin = flipSpinEase(flipF);
+      const mult = extra?.doubleFlip ? 2 : 1;
+      const spin = flipSpinEase(flipF) * mult;
       const arc = Math.sin(flipF * Math.PI);
       const popArc = Math.sin(Math.pow(flipF, 0.72) * Math.PI);
       flipLift = Math.sin(Math.min(1, flipF / 0.88) * Math.PI) * 0.15;
@@ -1046,11 +1047,12 @@ export function applyPose(P, pose, p1, p2, boardYaw, t, dt = 1 / 60, extra = nul
     P.head.quaternion.slerp(clipQ, cw);
   }
 
+  const extRoll = (pose === POSE.manual && extra?.manualRoll ? extra.manualRoll : 0) + (pose === POSE.grind && extra?.grindFlip ? Math.PI : 0);
   P.board.position.set(-cur.wallOffset + cur.grabShiftX, RIG.board + cur.lift + flipLift, cur.grabShiftZ + flipShiftZ);
   P.board.rotation.set(
     cur.pitch + flipPitch + popBoardPitch,
     boardYaw + flipYaw + cur.grabYaw,
-    flipRoll + cur.wallRoll + boardCarveRoll + cur.grabRoll,
+    flipRoll + cur.wallRoll + boardCarveRoll + cur.grabRoll + extRoll,
     'YXZ',
   );
   if (pose === POSE.specialFlip) {

@@ -10,6 +10,7 @@ export const CARTOGRAPHER_CRED = 400;
 export const DRYDOCK_PIECES = [
   'magLift', 'quarterCornerIn', 'quarterCornerOut', 'catwalkRail', 'pyramidHip', 'rollIn', 'curvedWall', 'euroGap',
   'riggersHarp', 'tailshaftHelix', 'impellerHub', 'hullStitcher', 'slipwayWays',
+  'mooringHawser',
 ];
 export const STARTING_PIECES = ['rail', 'kicker', 'quarter', 'smelter', ...DRYDOCK_PIECES];
 

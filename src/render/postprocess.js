@@ -48,6 +48,8 @@ varying vec2 vUv;
 vec3 pick( vec2 uv ) {
 	vec3 c = texture2D( tSrc, uv ).rgb;
 	#ifdef PREFILTER
+		// Keep a non-finite HDR sample from spreading through the bloom pyramid.
+		if ( any( isnan( c ) ) || any( isinf( c ) ) ) return vec3( 0.0 );
 		float br = max( c.r, max( c.g, c.b ) );
 		float soft = clamp( br - uThreshold + uKnee, 0.0, 2.0 * uKnee );
 		soft = soft * soft / ( 4.0 * uKnee + 1e-4 );

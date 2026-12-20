@@ -615,7 +615,7 @@ function wispMaterial(uTime) {
       void main() {
         float x = abs(vUv.x * 2.0 - 1.0);
         float side = pow(max(0.0, 1.0 - x), 1.6);
-        float vert = smoothstep(0.0, 0.18, vUv.y) * pow(1.0 - vUv.y, 1.7);
+        float vert = smoothstep(0.0, 0.18, vUv.y) * pow(max(0.0, 1.0 - vUv.y), 1.7);
         vec2 q = vec2(vUv.x * 2.2 + vSeed * 9.0, vUv.y * 1.6 - uTime * 0.22);
         float w = n(q) * 0.6 + n(q * 2.3 + vec2(uTime * 0.13, -uTime * 0.3)) * 0.4;
         float k = side * vert * smoothstep(0.25, 0.85, w + 0.2 * (1.0 - vUv.y));
@@ -649,7 +649,7 @@ function rimGlowMaterial(uTime) {
     transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, toneMapped: false, side: THREE.DoubleSide,
     vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }`,
     fragmentShader: `uniform vec3 uCol; uniform float uTime; varying vec2 vUv;
-      void main(){ float k = pow(1.0 - vUv.y, 1.4) * (0.85 + 0.15 * sin(uTime * 1.35));
+      void main(){ float k = pow(max(0.0, 1.0 - vUv.y), 1.4) * (0.85 + 0.15 * sin(uTime * 1.35));
         gl_FragColor = vec4(uCol * 1.4, k * 0.55); }`,
   });
   m.userData.ownedMaterial = true;

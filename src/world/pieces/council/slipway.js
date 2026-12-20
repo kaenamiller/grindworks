@@ -15,16 +15,17 @@ function span(v, a, b, y0, y1, m0, m1) {
   return y0 + (y1 - y0) * smooth(t) + (b - a) * t * (1 - t) * (m0 * (1 - t) - m1 * t);
 }
 
+const apronV = 16.5, lipV = 22, lipY = 1.65;
+
 function slopeH(v) {
   if (v <= 2.4) return 2.6;
   if (v <= 8.2) return span(v, 2.4, 8.2, 2.6, 1.63, 0, -.1);
   if (v <= 11.2) return span(v, 8.2, 11.2, 1.63, 1.46, -.1, -.1);
   if (v < 14.5) return span(v, 11.2, 14.5, 1.46, 0, -.1, 0);
-  if (v <= 18) return 0;
-  if (v >= 22) return 2.4;
-  // Same circular section as quarter, radius fitted to a 4 m run and 2.4 m rise.
-  const r = (4 ** 2 + 2.4 ** 2) / (2 * 2.4);
-  return r - Math.sqrt(r * r - (v - 18) ** 2);
+  // Parabolic kicker joins the flat basin at zero grade and exits at 0.6.
+  if (v <= apronV) return 0;
+  if (v >= lipV) return lipY;
+  return lipY * ((v - apronV) / (lipV - apronV)) ** 2;
 }
 
 function cradleH(v) {
@@ -43,7 +44,6 @@ const ways = [2, ...steps(2.4, 8.2, 14), ...steps(8.2, 11.2, 6), ...steps(11.2, 
 const grind = [2, 4].map(u => ({
   kind: 'rail', pts: ways.map(v => [u, v, slopeH(v) + .55]),
 }));
-const lipV = 22, lipY = slopeH(lipV);
 grind.push({ kind: 'coping', pts: [[0, lipV, lipY], [2 * halfW, lipV, lipY]] });
 
 // Sweep a pair of section points along v. Share normals along the run,
@@ -92,19 +92,19 @@ function arrows(k, x, v, width, h, color) {
 }
 
 function concrete(k) {
-  const run = [0, ...ways, 18], bowl = [...steps(18, 21, 12), ...steps(21, 22, 14), 22];
+  const run = [0, ...ways, apronV], apron = [...steps(apronV, lipV, 22), lipV];
   // Slight reveal over the plaza floor prevents coplanar flicker in the basin.
   const surface = v => slopeH(v) + .004;
   band(k, run, 0, 6, surface, cream);
-  band(k, bowl, 0, 6, surface, white);
+  band(k, apron, 0, 6, surface, white);
   for (const s of [-1, 1]) {
     wall(k, run, s * 2.97, () => -.04, surface, '#546781');
-    wall(k, bowl, s * 2.97, () => -.04, surface, slate);
+    wall(k, apron, s * 2.97, () => -.04, surface, slate);
     band(k, run, s * 2.81, .38, v => surface(v) + .005, navy);
     band(k, run, s * 2.54, .045, v => surface(v) + .006, white);
-    band(k, bowl, s * 2.81, .38, v => surface(v) + .005, navy);
-    band(k, bowl, s * 2.69, .06, v => surface(v) + .012, cyan, 1.5);
-    for (let i = 0; i < 30; i++) {
+    band(k, apron, s * 2.81, .38, v => surface(v) + .005, navy);
+    band(k, apron, s * 2.69, .06, v => surface(v) + .012, cyan, 1.5);
+    for (let i = 0; i < 28; i++) {
       const v = .08 + i * .59;
       const p = (a, b) => [s * (2.66 + a), slopeH(b) + .019, b - halfD];
       const q = [p(0, v + .19), p(0, v + .45), p(.3, v + .26), p(.3, v)];
@@ -113,11 +113,11 @@ function concrete(k) {
     // Recessed bulkhead frames seen from adjacent lanes.
     for (const v of [.3, 2.4, 4.5, 6.6, 8.7, 10.8, 12.9, 20.5, 21.7]) {
       const h = Math.min(slopeH(v - .1), slopeH(v + .1));
-      k.box(.14, h, .18, s * 2.93, h / 2, v - halfD, { color: navy });
+      k.box(.13, h, .18, s * 2.93, h / 2, v - halfD, { color: navy });
       k.box(.15, .12, .19, s * 2.925, h * .72, v - halfD, { color: v > 18 ? cyan : amber });
     }
   }
-  for (const [v, sign] of [[0, 1], [22, -1]]) {
+  for (const [v, sign] of [[0, 1], [lipV, -1]]) {
     const y = surface(v);
     const z = v - halfD + sign * .02;
     const edge = 2.97 * sign;
@@ -127,10 +127,10 @@ function concrete(k) {
     }
     k.box(6, .105, .08, 0, y - .13, v - halfD + sign * .04, { color: v ? cyan : amber, glow: .5 });
   }
-  for (const v of [2.4, 5.3, 8.2, 11.2, 14.5, 18]) {
+  for (const v of [2.4, 5.3, 8.2, 11.2, 14.5, apronV]) {
     band(k, [v - .014, v + .014], 0, 5.02, t => surface(t) + .003, '#ac9f8b');
   }
-  for (const v of [15.8, 16.25, 16.7]) arrows(k, 0, v, 1.5, () => .015, navy);
+  for (const v of [15.45, 15.9, 16.35]) arrows(k, 0, v, 1.5, () => .015, navy);
   // Tide gauges and paired illuminated slots below the polished lip.
   for (const s of [-1, 1]) {
     for (let i = 0; i < 11; i++) {
@@ -141,11 +141,11 @@ function concrete(k) {
   for (const v of [20.16, 21.49]) {
     band(k, [v - .04, v + .1], 0, 5.24, t => surface(t) + .012, navy);
     for (let i = -3; i <= 3; i++) {
-      band(k, [v, v + .06], i * .74, .67, t => surface(t) + .025, cyan, 2);
+      band(k, [v, v + .06], i * .74, .67, t => surface(t) + .015, cyan, 2);
     }
   }
   const rot = [0, 0, Math.PI / 2];
-  k.cyl(.05, .05, 2 * halfW - .28, 0, lipY, lipV - halfD, { color: steel, rot, seg: 12 });
+  k.cyl(.05, .05, 2 * halfW - .28, 0, lipY, lipV - halfD, { color: steel, rot, seg: 12, open: true });
   for (const s of [-1, 1]) k.cyl(.05, .05, .14, s * (halfW - .07), lipY, lipV - halfD, { color: coral, rot, seg: 12 });
 }
 
@@ -257,8 +257,8 @@ function build() {
 
 export const SLIPWAY_WAYS = {
   slipwayWays: {
-    name: 'Slipway Launch Ways', fw, fd, category: 'skate', vert: true, color: amber,
-    blurb: 'Twin downhill ship-launch rails with a mid-slope keel-cradle manual/kicker and a splash-apron quarter cannon.',
+    name: 'Slipway Launch Ways', fw, fd, category: 'skate', ramp: true, color: amber,
+    blurb: 'Twin downhill ship-launch rails with a mid-slope keel-cradle manual/kicker and a splash-apron distance kicker.',
     height, grind, build,
   },
 };

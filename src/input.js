@@ -30,6 +30,9 @@ const KEYMAP = {
   rush: ['KeyF'],    // skate: trigger banked Freight Rush · build: filter Stash Crate
   undo: ['KeyU'],    // build mode undo
   dismount: ['KeyV'], // THUG: hop off the board into Walk / Caveman mode (press again to hop back on)
+  nollie: ['KeyN'],   // toggle Nollie / Fakie stance
+  spinL: ['KeyQ'],    // dedicated air-spin left (without drifting flight vector)
+  spinR: ['KeyE'],    // dedicated air-spin right (without drifting flight vector)
 };
 
 // standard mapping indices
@@ -43,6 +46,8 @@ const PAD = {
   rotate: [3],
   rotCamL: [4],    // LB
   rotCamR: [5],
+  spinL: [4],      // LB (air-spin)
+  spinR: [5],      // RB (air-spin)
   del: [1],
   menu: [9, 16],   // Start / Options (plus Guide fallback)
   goals: [11], // right-stick click — collapse contracts
@@ -57,6 +62,7 @@ const PAD = {
 const PAD_CHORDS = {
   dismount: [[4, 5]],
   record: [[10, 11]],
+  nollie: [[6, 7]],
 };
 export const BINDINGS = { KEYMAP, PAD, PAD_CHORDS };
 

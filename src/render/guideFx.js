@@ -136,7 +136,7 @@ export class GuideFx {
       uniforms: { uCol: { value: new THREE.Color() }, uT: { value: 0 }, uK: { value: 0.55 } },
       vertexShader: 'varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0); }',
       fragmentShader: `uniform vec3 uCol; uniform float uT; uniform float uK; varying vec2 vUv;
-        void main(){ float a = pow(1.0 - vUv.y, 1.2) * (0.6 + 0.4 * sin(uT * 7.5));
+        void main(){ float a = pow(max(0.0, 1.0 - vUv.y), 1.2) * (0.6 + 0.4 * sin(uT * 7.5));
           float band = smoothstep(0.0, 0.1, fract(vUv.y * 9.0 - uT * 1.1)) * 0.45 + 0.55;
           gl_FragColor = vec4(uCol * band, a * 0.42 * uK); }`,
     });

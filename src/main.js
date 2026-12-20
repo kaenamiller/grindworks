@@ -38,6 +38,18 @@ import * as Settings from './game/settings.js';
 // Saves live in src/game/saves.js (v3: separate AUTOSAVE + named saves). Pre-overhaul keys are wiped on boot.
 Saves.purgeLegacySaves();
 // Pad LB while recording: release under TAP fires rewind; hold CANCEL seconds cancels the take.
+/** Popup colour / sparks / chime per council stunt kind (Skater hooks.onStunt). */
+const STUNT_FX = {
+  hawser: { css: '#24c8f0', hex: 0x28d8ff, tone: 330 },
+  drum: { css: '#f06438', hex: 0xff7a3d, tone: 392 },
+  tap: { css: '#f2b430', hex: 0xffbf1f, tone: 294 },
+  beam: { css: '#f2b430', hex: 0xffd23b, tone: 262 },
+  spine: { css: '#24c8f0', hex: 0x28d8ff, tone: 440 },
+  acid: { css: '#3ae8b0', hex: 0x3ae8b0, tone: 370 },
+  bank: { css: '#f2b430', hex: 0xffbf1f, tone: 310 },
+  natas: { css: '#ff4fd8', hex: 0xff4fd8, tone: 523 },
+};
+const _rollQ = new THREE.Quaternion(), _rollAxis = new THREE.Vector3();
 const REC_LB_TAP = 0.25;
 const REC_LB_CANCEL = 1;
 // Automated / screenshot URLs never get a GRIND FM cutscene on their own (they click NEW GAME headlessly).
@@ -325,13 +337,21 @@ class Game {
       },
       onCrewSync: () => this.stats.noteCrewSync?.(),
       onBoost: () => this.sfx.special?.(),
-      onMagLift: () => {
+      onMagLift: (piece, pad) => {
         const p = this.skater.pos;
         this.recorder.event('maglift');
         this.sfx.pop(1);
         this.sfx.tone(260, 0.22, 'sawtooth', 0.07, 900);
-        this.fx.pop(p.x, p.y + 2.2, p.z, 'MAG-LIFT!', '#24c8f0', false);
+        this.fx.pop(p.x, p.y + 2.2, p.z, pad?.label || 'MAG-LIFT!', '#24c8f0', false);
         this.fx.sparks(p.x, p.y + 0.3, p.z, 0x28d8ff, 22, 7);
+      },
+      // Tier 2/3 council set-piece callouts: HAWSER PULL! / SPIN-CAST LOOP! / TAP OUT! / BOTTOM'S UP!
+      onStunt: (label, kind) => {
+        const p = this.skater.pos, c = STUNT_FX[kind] ?? STUNT_FX.hawser;
+        this.sfx.pop(1);
+        this.sfx.tone(c.tone, 0.2, 'triangle', 0.07, c.tone * 3);
+        this.fx.pop(p.x, p.y + 2.2, p.z, label, c.css, false);
+        this.fx.sparks(p.x, p.y + 0.3, p.z, c.hex, 20, 7);
       },
     };
   }
@@ -652,7 +672,7 @@ class Game {
       const wasInside = this.actor.inside;
       this.actor.interact(this.world, snap.x, snap.y, snap.z, this.skater.trickState(), this.stats, this.fx);
       for (const id of this.actor.inside) if (!wasInside.has(id)) this.stats.gateCombo(this.actor.mult);
-      if (this.skater.mode === 'grind') this.fx.sparks(snap.x, snap.y + 0.05, snap.z, 0xffd23b, 2, 3.5);
+      if (this.skater.mode === 'grind' || this.skater.mode === 'natas') this.fx.sparks(snap.x, snap.y + 0.05, snap.z, this.skater.mode === 'natas' ? 0xff4fd8 : 0xffd23b, 2, 3.5);
       const sk = this.skater;
       const crew = interactPlayerWithCrew(sk.pos, sk.heading, sk.speed, this.ghosts, this.fx, this.time);
       sk.applyCrewDraft(crew.drafting, dt);
@@ -671,6 +691,7 @@ class Game {
       this.hud.toast('⚡ RUSH JACKPOT! +' + rRes.jackpot + ' CRED + SPECIAL!');
     } else if (rRes?.ended && !rRes?.won) this.hud.toast('Freight Rush ended', 'info');
     this.world.update(dt, this.stats, this.craftSink);
+    this.skater.followDynamicRail?.();
     for (const g of this.ghosts) {
       g.actor.bagCap = this.actor.bagCap; // Bigger Bag upgrades the whole crew
       g.update(dt, this.world, this.stats, this.fx, this.time);
@@ -688,7 +709,7 @@ class Game {
     // player model
     const s = this.skater.snapshot();
     this.model.root.position.set(s.x, s.y, s.z);
-    this.model.root.rotation.y = s.yaw;
+    this.model.root.rotation.set(0, s.yaw, 0);
     const sk = this.skater;
     applyPose(this.model, s.pose, s.p1, s.p2, s.boardYaw, this.time, dt, {
       steer: sk.steerSmooth,
@@ -696,7 +717,13 @@ class Game {
       speed: sk.speed,
       vy: sk.vy,
       fakie: sk.fakie,
+      doubleFlip: !!sk.flip?.doubled,
+      manualRoll: sk.manual ? (sk.manualExt?.roll ?? 0) : 0,
+      grindFlip: sk.mode === 'grind' && !!sk.grind?.grindFlip,
     });
+    // Spin-Cast Drum: bank the whole rig around the drum axis so the board stays on the cylinder (upside-down at the crown).
+    const roll = sk.surfaceRoll?.();
+    if (roll) this.model.root.quaternion.premultiply(_rollQ.setFromAxisAngle(_rollAxis.set(roll.axis.x, roll.axis.y, roll.axis.z), roll.angle));
     updateCargo(this.model, this.actor.bag, this.time);
     if (this.ring.visible) { this.ring.children[0].scale.setScalar(1 + Math.sin(this.time * 6) * 0.08); this.ring.rotation.y += dt; }
 
@@ -716,7 +743,7 @@ class Game {
         airTime: sk.airTime,
         grindKind: sk.grind?.kind || 'rail',
       }, dt);
-      this.sfx.setLoops(sk.mode === 'ground' ? Math.min(1, sk.speed / 15) : 0, sk.mode === 'grind' ? 1 : 0);
+      this.sfx.setLoops(sk.mode === 'ground' || sk.mode === 'drum' ? Math.min(1, sk.speed / 15) : 0, sk.mode === 'grind' ? 1 : 0);
     } else {
       this.sfx.updateSkate?.({ mode: 'ground', speed: 0, steer: 0, manual: false, braking: false, pushing: false, airTime: 0 }, dt);
       this.sfx.setLoops(0, 0);

@@ -9,8 +9,10 @@ export const GRID = 160;   // MAP grid is 160 x 160 cells of 2 m (config.js GRID
 export const STATIC_TYPES = [
   'scrapPile', 'boiler', 'container', 'dumpster', 'loadingDock', 'column', 'stairs', 'rubble',
   'keelBlocks', 'bollardLine', 'capacitorBank', 'gangway', 'conduitGantry', 'holoBillboard', 'freightCar',
+  'turbineHusk', 'anchorCradle',
   'starterSpot', 'ladle', 'coolingPond', 'crusherRow', 'theSpur', 'skylineSpine',
   'drydockHull', 'gantryCrane', 'caissonGate', 'ledge',
+  'inversionDock', 'pressureIris', 'spinCastDrum', 'walkingBeam',
 ];
 
 /**
@@ -35,6 +37,7 @@ export const STARTER_TYPES = [
   'rail', 'kicker', 'quarter', 'railCurve', 'railDown', 'bank', 'funbox', 'spine', 'hubba', 'kinkRail', 'rainbowRail',
   'manualPad', 'wallride', 'magLift', 'quarterCornerIn', 'quarterCornerOut', 'catwalkRail', 'pyramidHip', 'rollIn',
   'curvedWall', 'euroGap', 'riggersHarp', 'tailshaftHelix', 'impellerHub', 'hullStitcher', 'slipwayWays',
+  'mooringHawser',
 ];
 /** Feature lists (top level): ore pits (MAP.ore), starter skate pieces (MAP.starter), trick-gated resource nodes
  *  (MAP.resources) and terrain-baked launch kickers (terrain.js KICKERS). */

@@ -5,6 +5,7 @@ import { SKATE_PIECES, railMaterial } from './pieces/skate.js';
 import { PROP_PIECES } from './pieces/props.js';
 import { FACTORY_PIECES } from './pieces/factory.js';
 import { DRYDOCK_PROPS } from './pieces/drydock-props.js';
+import { DRYDOCK_SCRAP } from './pieces/drydock-scrap.js';
 import { DRYDOCK_HULL } from './pieces/drydock-heroes/hull.js';
 import { GANTRY_CRANE } from './pieces/drydock-heroes/crane.js';
 import { CAISSON_GATE } from './pieces/drydock-heroes/caisson.js';
@@ -16,6 +17,11 @@ import { TAILSHAFT_HELIX } from './pieces/council/helix.js';
 import { IMPELLER_HUB } from './pieces/council/impeller.js';
 import { HULL_STITCHER } from './pieces/council/stitcher.js';
 import { SLIPWAY_WAYS } from './pieces/council/slipway.js';
+import { INVERSION_DOCK } from './pieces/council/inversionDock.js';
+import { PRESSURE_IRIS } from './pieces/council/pressureIris.js';
+import { MOORING_HAWSER } from './pieces/council/mooringHawser.js';
+import { SPIN_CAST_DRUM } from './pieces/council/spinCastDrum.js';
+import { WALKING_BEAM } from './pieces/council/walkingBeam.js';
 import { grindMesh } from './pieces/geometry.js';
 import { mergeStaticMeshes } from './batching.js';
 
@@ -24,6 +30,7 @@ export const PIECES = {
   ...PROP_PIECES,
   ...FACTORY_PIECES,
   ...DRYDOCK_PROPS,
+  ...DRYDOCK_SCRAP,
   ...DRYDOCK_HULL,
   ...GANTRY_CRANE,
   ...CAISSON_GATE,
@@ -35,6 +42,11 @@ export const PIECES = {
   ...IMPELLER_HUB,
   ...HULL_STITCHER,
   ...SLIPWAY_WAYS,
+  ...INVERSION_DOCK,
+  ...PRESSURE_IRIS,
+  ...MOORING_HAWSER,
+  ...SPIN_CAST_DRUM,
+  ...WALKING_BEAM,
 };
 
 export function buildPieceMesh(type) {
@@ -60,4 +72,4 @@ export function buildPieceMesh(type) {
 export const PIECE_ORDER = ['rail', 'kicker', 'quarter', 'smelter', 'press', 'mill', 'railCurve', 'railDown', 'bank', 'funbox', 'wallride', 'foundry', 'drawer', 'lathe', 'winder', 'assembler', 'spine', 'hubba', 'kinkRail', 'rainbowRail', 'railBooster', 'manualPad',
   // Drydock kit + Tier 1 Council pieces (open from the start: see progression.js DRYDOCK_PIECES)
   'magLift', 'quarterCornerIn', 'quarterCornerOut', 'catwalkRail', 'pyramidHip', 'rollIn', 'curvedWall', 'euroGap',
-  'riggersHarp', 'tailshaftHelix', 'impellerHub', 'hullStitcher', 'slipwayWays', 'stash'];
+  'riggersHarp', 'tailshaftHelix', 'impellerHub', 'hullStitcher', 'slipwayWays', 'mooringHawser', 'stash'];

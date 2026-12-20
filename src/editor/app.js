@@ -605,7 +605,7 @@ class Editor {
     c.dist += (g.dist - c.dist) * k;
     c.yaw += (g.yaw - c.yaw) * k;
     c.pitch += (g.pitch - c.pitch) * k;
-    const gy = Math.max(this.groundAt(c.target.x, c.target.z), WATER_Y);
+    const gy = this.surfaceAt(c.target.x, c.target.z);
     c.target.y += (gy - c.target.y) * Math.min(1, dt * 4);
     const cp = Math.cos(c.pitch), sp = Math.sin(c.pitch);
     this.camera.position.set(c.target.x - Math.sin(c.yaw) * cp * c.dist, c.target.y + sp * c.dist, c.target.z - Math.cos(c.yaw) * cp * c.dist);
@@ -615,6 +615,10 @@ class Editor {
   }
 
   // ======================================================================================== picking
+  /** Surface height for camera/ray-marching: sea level only over actual water, not dry below-sea-level bowls. */
+  surfaceAt(x, z) {
+    return this.terrain.isWaterAt(x, z) ? WATER_Y : this.groundAt(x, z);
+  }
   ray(e) {
     const r = this.canvas.getBoundingClientRect();
     const ndc = new THREE.Vector2(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
@@ -626,7 +630,7 @@ class Editor {
   groundHit(ray) {
     const o = ray.origin, d = ray.direction;
     let t = 0, prev = 0;
-    const above = (tt) => o.y + d.y * tt - Math.max(this.groundAt(o.x + d.x * tt, o.z + d.z * tt), WATER_Y);
+    const above = (tt) => o.y + d.y * tt - this.surfaceAt(o.x + d.x * tt, o.z + d.z * tt);
     if (above(0) < 0) return null;
     for (let n = 0; n < 900 && t < 2400; n++) {
       const h = above(t);
@@ -634,7 +638,7 @@ class Editor {
         let a = prev, b = t;
         for (let s = 0; s < 22; s++) { const m = (a + b) / 2; if (above(m) > 0) a = m; else b = m; }
         const x = o.x + d.x * b, z = o.z + d.z * b;
-        return { x, y: Math.max(this.groundAt(x, z), WATER_Y), z };
+        return { x, y: this.surfaceAt(x, z), z };
       }
       prev = t;
       t += THREE.MathUtils.clamp(h * 0.6, 0.15, 12);
@@ -1621,7 +1625,7 @@ class Editor {
     const kindName = kindLabel(ref);
     const blurb = scen ? SCENERY_KINDS[ref.list].blurb : fk ? fk.blurb : PIECES[e.type]?.blurb ?? '';
     const cat = scen ? 'Scenery' : ref.list === 'starter' ? 'Starter Skate' : ref.list === 'ore' ? 'Ore Pit' : ref.list === 'kickers' ? 'Terrain Kicker' : ref.list === 'resources' ? 'Resource Node'
-      : { props: 'Static Prop', landmarks: 'Landmark', dispatch: 'Dispatch Terminal' }[STATIC_KINDS[e.type]?.group] ?? 'Static';
+      : { props: 'Static Prop', scrap: 'Collectible Scrap', landmarks: 'Landmark', dispatch: 'Dispatch Terminal' }[STATIC_KINDS[e.type]?.group] ?? 'Static';
     const startZone = ref.list === 'starter' ? MAP.zones.find((z) => z.id === zoneIdAtCell(e.i, e.j)) : null;
     el.innerHTML = `
       <div class="ed-sec">

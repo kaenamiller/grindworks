@@ -116,7 +116,7 @@ export class CruiseInput {
       case 'flip': return this._flip || raw.pressed('flip');
       case 'grab': return raw.pressed('grab');
       case 'manual': return this._manual || raw.pressed('manual');
-      case 'grind': case 'revert': case 'rotCamL': case 'rotCamR': return false;
+      case 'grind': case 'revert': case 'rotCamL': case 'rotCamR': case 'spinL': case 'spinR': return false;
       default: return raw.pressed(action);
     }
   }
@@ -127,7 +127,7 @@ export class CruiseInput {
       case 'ollie': return !this.swallow && raw.held('ollie');
       case 'grab': return this.grabbing || raw.held('grab');
       case 'grind': return sk?.mode === 'air' || sk?.mode === 'grind';
-      case 'rotCamL': case 'rotCamR': return false;
+      case 'rotCamL': case 'rotCamR': case 'spinL': case 'spinR': return false;
       default: return raw.held(action);
     }
   }

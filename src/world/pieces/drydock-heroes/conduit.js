@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { mergeGeometries } from 'three/examples/jsm/utils/BufferGeometryUtils.js';
 import { toon } from '../../../render/toon.js';
-import { Kit, chamferBox, iBeam, lathe } from '../geometry.js';
+import { Kit, chamferBox, iBeam } from '../geometry.js';
 
 const cream = '#efe2c8', white = '#f2f1ec', navy = '#252d40', slate = '#7488ad';
 const shadow = '#4a5878', coral = '#f06438', amber = '#f2b430', cyan = '#24c8f0';
@@ -75,17 +75,16 @@ function bridge(k) {
       strut(k, [x, i % 2 ? 5.21 : y(x), z], [end, i % 2 ? y(end) : 5.21, z], .095, .11, slate);
     }
     k.box(4.78, .44, .12, 0, 4.96, face * 1.31, { color: navy });
-  }
-  for (const x of [-4.6, -2.65, 0, 2.65, 4.6]) {
-    k.box(.14, .18, 2.64, x, 5.2, 0, { color: shadow });
-    for (const [z, h] of [[.86, .16], [-.86, .28], [0, .46]]) {
-      k.box(.2, h, .27, x, 5.28 + h / 2, z, { color: slate });
+    // Seat the utilities on the outside trusses, leaving the chase view open.
+    for (const x of [-4.6, -2.65, 0, 2.65, 4.6]) {
+      const h = face > 0 ? .16 : .28;
+      k.box(.2, h, .27, x, 5.27 + h / 2, z, { color: slate });
     }
   }
   // End slings attach to the beam web below the grind surface.
   for (const s of [-1, 1]) {
     for (const face of [-1, 1]) {
-      strut(k, [s * 4.72, 5.14, face * .8], [s * 4.68, 2.96, face * .1], .095, .1, navy);
+      strut(k, [s * 5, 5.14, face * .8], [s * 4.68, 2.96, face * .1], .095, .1, navy);
     }
     k.box(.3, .16, .32, s * 4.65, 2.97, 0, { color: amber });
   }
@@ -94,32 +93,21 @@ function bridge(k) {
 }
 
 function utilities(k) {
-  // Central insulated main with two corrugated expansion joints between spool sections.
-  for (const [a, b] of [[-5.12, -3.48], [-2.82, 2.82], [3.48, 5.12]]) {
-    pipe(k, (a + b) / 2, 5.8, 0, .39, b - a, white, 20);
-  }
-  for (const x of [-3.15, 3.15]) {
-    const profile = [[.35, -.33]];
-    for (let i = 0; i < 5; i++) profile.push([.418, -.30 + i * .13], [.35, -.235 + i * .13]);
-    profile.push([.35, .33]);
-    k.add(lathe(profile, 16), { at: [x, 5.8, 0], rot: [0, 0, Math.PI / 2], color: slate });
-    for (const dx of [-.35, .35]) pipe(k, x + dx, 5.8, 0, .46, .1, steel, 16);
-  }
-  pipe(k, 0, 5.61, .86, .225, 10.2, coral, 16);
+  pipe(k, 0, 5.61, 1.18, .225, 10.2, coral, 16);
   for (const x of [-4.55, -3.6, -2.65, -.94, 0, .94, 2.65, 3.6, 4.55]) {
-    pipe(k, x, 5.61, .86, .255, .105, coral);
+    pipe(k, x, 5.61, 1.18, .255, .105, coral);
   }
   for (const x of [-1.85, 1.85]) {
-    pipe(k, x, 5.61, .86, .29, .48, shadow);
-    for (const dx of [-.26, .26]) pipe(k, x + dx, 5.61, .86, .33, .08, coral);
-    k.cyl(.09, .12, .48, x, 5.82, .86, { color: steel, seg: 8 });
-    k.add(new THREE.TorusGeometry(.245, .039, 6, 14), { at: [x, 6.06, .86], rot: [Math.PI / 2, 0, 0], color: amber });
+    pipe(k, x, 5.61, 1.18, .29, .48, shadow);
+    for (const dx of [-.26, .26]) pipe(k, x + dx, 5.61, 1.18, .33, .08, coral);
+    k.cyl(.09, .12, .48, x, 5.82, 1.18, { color: steel, seg: 8 });
+    k.add(new THREE.TorusGeometry(.245, .039, 6, 14), { at: [x, 6.06, 1.18], rot: [Math.PI / 2, 0, 0], color: amber });
     for (let i = 0; i < 3; i++) {
-      k.box(.47, .045, .042, x, 6.06, .86, { color: amber, rot: [0, i * Math.PI / 3, 0] });
+      k.box(.47, .045, .042, x, 6.06, 1.18, { color: amber, rot: [0, i * Math.PI / 3, 0] });
     }
   }
 
-  const busZ = -.86, busY = 5.67;
+  const busZ = -1.18, busY = 5.67;
   k.cyl(.126, .126, 10.2, 0, busY, busZ, { color: cyan, glow: 2, seg: 12, rot: [0, 0, Math.PI / 2] });
   for (const dz of [-.21, .21]) {
     for (const dy of [-.19, .19]) k.box(10.2, .055, .055, 0, busY + dy, busZ + dz, { color: steel });
@@ -158,10 +146,11 @@ function build() {
   for (const side of [-1, 1]) pier(k, side);
   bridge(k);
   utilities(k);
-  group.add(k.mesh());
+  const headless = typeof document === 'undefined';
+  group.add(k.mesh(headless ? toon(0xffffff, { kit: true, emissive: 0xffffff }) : undefined));
   const faces = [-1, 1].map(s => new THREE.PlaneGeometry(4.66, .36)
     .rotateY(s < 0 ? Math.PI : 0).translate(0, 4.96, s * 1.372));
-  const signs = new THREE.Mesh(mergeGeometries(faces), stencil());
+  const signs = new THREE.Mesh(mergeGeometries(faces), headless ? toon(cream) : stencil());
   faces.forEach(g => g.dispose());
   signs.userData.noOutline = true;
   group.add(signs);
@@ -171,7 +160,7 @@ function build() {
 export const CONDUIT_GANTRY = {
   conduitGantry: {
     name: 'Conduit Gantry Arch', fw: 6, fd: 2, category: 'prop', static: true, color: cyan,
-    blurb: 'Grind the suspended maintenance beam or skim the pier ledges beneath three live utility lines.',
+    blurb: 'Grind the suspended maintenance beam or skim the pier ledges beneath two live utility lines.',
     height, grind, build,
   },
 };

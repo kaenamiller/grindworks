@@ -852,9 +852,10 @@ class Game {
       manualRoll: sk.manual ? (sk.manualExt?.roll ?? 0) : 0,
       grindFlip: sk.mode === 'grind' && !!sk.grind?.grindFlip,
     });
-    // Spin-Cast Drum: bank the whole rig around the drum axis so the board stays on the cylinder (upside-down at the crown).
+    // Spin-Cast Drum: bank the whole rig around the drum axis; otherwise apply ramp-transition / 90° vert-air tilt.
     const roll = sk.surfaceRoll?.();
     if (roll) this.model.root.quaternion.premultiply(_rollQ.setFromAxisAngle(_rollAxis.set(roll.axis.x, roll.axis.y, roll.axis.z), roll.angle));
+    else if (sk.surfaceTilt) this.model.root.quaternion.premultiply(sk.surfaceTilt);
     updateCargo(this.model, this.actor.bag, this.time);
     if (this.ring.visible) { this.ring.children[0].scale.setScalar(1 + Math.sin(this.time * 6) * 0.08); this.ring.rotation.y += dt; }
 

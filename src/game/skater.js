@@ -73,6 +73,10 @@ const SPINE_TRANSFER = { reach: 5.2, points: 400 };
 const ACID_DROP = { minHeight: 1.2, reach: 3.0, minSlope: 0.40, acidSlope: 0.85, acidPts: 350, bankPts: 250, pullVy: -12 };
 const AIR_OUT = { points: 150, minSpeed: 6.5, speedFrac: 0.76, vyFrac: 0.9, nudge: 0.35 };
 
+const _tiltAxis = new THREE.Vector3();
+const _tiltTarget = new THREE.Quaternion();
+const _tiltIdentity = new THREE.Quaternion();
+
 export class Skater {
   constructor(world, actor, hooks = {}) {
     this.world = world;
@@ -87,6 +91,7 @@ export class Skater {
     this.heading = 0;
     this.bodyYaw = 0;
     this.yawOffset = 0;
+    this.surfaceTilt = new THREE.Quaternion();
     this.speed = 0;
     this.vy = 0;
     this.mode = 'ground';
@@ -208,6 +213,7 @@ export class Skater {
     this.predictedLanding = null;
     this.charging = false; this.charge = 0; this.release = null;
     this.yawOffset = this.boardYaw = 0;
+    this.surfaceTilt.identity();
     this.fakie = false;
     this.nollie = false;
     this.endManual();
@@ -806,7 +812,38 @@ export class Skater {
     if (this.mode !== 'air') this.coyoteT = this.jumpBufferT = 0;
     if (this.mode !== 'ground' || this.speed === 0) this.isCarving = 0;
     if (this.mode !== 'ground') this.isBraking = false;
+    this.updateSurfaceTilt(dt);
     this.predictedLanding = this.predictLanding();
+  }
+
+  /**
+   * Smooth world-space tilt quaternion matching ramp transitions on the ground and holding the skater
+   * sideways (board perpendicular / 90° to the ground, parallel to the vert wall) during vert air.
+   */
+  updateSurfaceTilt(dt) {
+    if (this.mode === 'drum') { this.surfaceTilt.identity(); return; }
+    let rate = 18;
+    if (this.mode === 'air' && this.vert) {
+      const h = this.vert.heading;
+      _tiltAxis.set(Math.cos(h), 0, -Math.sin(h));
+      _tiltTarget.setFromAxisAngle(_tiltAxis, -Math.PI / 2);
+      rate = 14;
+    } else if (this.mode === 'ground' && !this.walking) {
+      const sl = this.slopeInfo();
+      const raw = Math.atan(sl.slope);
+      const pitch = Math.abs(raw) < 0.03 ? 0 : Math.max(-1.4, Math.min(1.4, raw));
+      if (pitch !== 0) {
+        _tiltAxis.set(Math.cos(this.heading), 0, -Math.sin(this.heading));
+        _tiltTarget.setFromAxisAngle(_tiltAxis, -pitch);
+      } else {
+        _tiltTarget.copy(_tiltIdentity);
+      }
+      rate = 18;
+    } else {
+      _tiltTarget.copy(_tiltIdentity);
+      rate = this.mode === 'air' ? 9 : 20;
+    }
+    this.surfaceTilt.slerp(_tiltTarget, Math.min(1, dt * rate));
   }
 
   slopeInfo() {

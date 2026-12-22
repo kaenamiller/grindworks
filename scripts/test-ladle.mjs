@@ -62,12 +62,16 @@ function ride(speed, side, degrees, fps, pump = false, entry = false, airOut = f
         start = sk.pos.clone();
         count++;
       }
-      assert(Math.hypot(start.x - sk.pos.x, start.z - sk.pos.z) < .001, message);
+      if (sk.pos.z >= 0 && sk.pos.z <= 20) assert(Math.abs(start.x - sk.pos.x) < .001, message);
+      if (degrees === 0) assert(Math.abs(start.z - sk.pos.z) < .001, message);
     } else if (start) {
-      assert(Math.hypot(start.x - sk.pos.x, start.z - sk.pos.z) < .001, message);
+      if (sk.pos.z >= 0 && sk.pos.z <= 20) assert(Math.abs(start.x - sk.pos.x) < .001, message);
+      if (degrees === 0) assert(Math.abs(start.z - sk.pos.z) < .001, message);
+      else assert((sk.pos.z - start.z) * Math.sign(Math.cos(side * (Math.PI / 2 - a))) > 0.05, 'angled vert should drift along coping ' + message);
       assert(sk.mode === 'ground' && sk.dir().x * side < 0, message);
       start = null;
       side *= -1;
+      if (sk.pos.z < 0 || sk.pos.z > 20) return; // angled launch arced cleanly out an open end
       if (++landed === (pump ? 6 : 1)) return;
     }
   }

@@ -1120,20 +1120,54 @@ export class Skater {
       this.gain('lift', 1);
       this.hooks.onLaunch?.(false);
     } else if (sb > 1.6 || isBackstop) {
-      // Dispatch backstops always launch vert (even off-angle / slow), so every line turns back toward the terminal.
-      // Vert turns travel down the ramp; the landing pivot adds Revert separately.
+      // Vert launch: decompose approach velocity into wall-normal (upward vy) and coping-tangent (lateral arc).
+      const oldHeading = this.heading;
       const { x: dx, z: dz } = this.dir();
-      this.vert = { speed: this.speed, heading: this.heading };
-      this.pos.x -= dx * 0.32; this.pos.z -= dz * 0.32;
+      const { nx, nz } = this.vertWallNormal(dx, dz);
+      const cosA = dx * nx + dz * nz;
+      const tx = dx - cosA * nx, tz = dz - cosA * nz;
+      const sinA = Math.hypot(tx, tz);
+      let vx = 0, vz = 0;
+      if (sinA >= 0.08) {
+        const vLat = Math.min(this.speed * sinA, this.speed * 0.78);
+        vx = (tx / sinA) * vLat;
+        vz = (tz / sinA) * vLat;
+      }
+      const wallHeading = Math.atan2(nx, nz);
+      // Mirror approach across the wall normal so landing continues along the reflected diagonal.
+      const rx = dx - 2 * cosA * nx, rz = dz - 2 * cosA * nz;
+      const exitHeading = Math.hypot(rx, rz) > 1e-4 ? Math.atan2(rx, rz) : oldHeading + Math.PI;
+      const turn = wrap(exitHeading - oldHeading);
+      this.vert = { speed: this.speed, heading: wallHeading, approachHeading: oldHeading, vx, vz };
+      this.pos.x -= nx * 0.32; this.pos.z -= nz * 0.32;
       this.startAir((this.speed * sin * 1.12 + extra) * this.mod('pop'), 0);
-      this.heading += Math.PI;
-      this.bodyYaw += Math.PI;
-      this.yawOffset -= Math.PI;
+      this.heading = exitHeading;
+      this.bodyYaw += turn;
+      this.yawOffset -= turn;
       this.hooks.onLaunch?.(true);
     } else {
       this.startAir((this.speed * sin * PHYS.launchBoost + extra) * this.mod('pop'), this.speed * cos);
       this.hooks.onLaunch?.(false);
     }
+  }
+
+  /** Unit horizontal vector pointing straight up the ramp face at the skater's launch point. */
+  vertWallNormal(dx, dz) {
+    const q = this.world.terrain?.backstopAt?.(this.pos.x, this.pos.z);
+    if (q) {
+      const s = q.rise[0] === '-' ? -1 : 1;
+      const nx = q.rise[1] === 'x' ? s : 0, nz = q.rise[1] === 'z' ? s : 0;
+      if (nx * dx + nz * dz > 0.05) return { nx, nz };
+    }
+    const w = this.world, yRef = this.pos.y;
+    const sx = this.pos.x - dx * 0.45, sz = this.pos.z - dz * 0.45, e = 0.2;
+    const hxp = w.heightAt(sx + e, sz, yRef), hxm = w.heightAt(sx - e, sz, yRef);
+    const hzp = w.heightAt(sx, sz + e, yRef), hzm = w.heightAt(sx, sz - e, yRef);
+    const gx = Math.abs(hxp - hxm) < 2.2 ? (hxp - hxm) / (2 * e) : 0;
+    const gz = Math.abs(hzp - hzm) < 2.2 ? (hzp - hzm) / (2 * e) : 0;
+    const mag = Math.hypot(gx, gz);
+    if (mag > 0.3 && (gx * dx + gz * dz) > 0.05 * mag) return { nx: gx / mag, nz: gz / mag };
+    return { nx: dx, nz: dz };
   }
 
   popOllie(charge, slope = null, boneless = false) {
@@ -1392,8 +1426,8 @@ export class Skater {
     if (this.mode !== 'air' || this.wall || this.plant) return null;
     const p = this.pos;
     const angle = this.airHeading ?? this.heading;
-    const speed = this.vert ? 0 : this.speed;
-    const vx = Math.sin(angle) * speed, vz = Math.cos(angle) * speed;
+    const vx = this.vert ? this.vert.vx : Math.sin(angle) * this.speed;
+    const vz = this.vert ? this.vert.vz : Math.cos(angle) * this.speed;
     const { step, horizon, refinements, sideHeight } = LANDING;
     for (let i = 1; i <= horizon / step; i++) {
       let hi = i * step;
@@ -1546,8 +1580,10 @@ export class Skater {
     const angle = this.airHeading ?? this.heading;
     const dx = Math.sin(angle), dz = Math.cos(angle);
     const lateral = wantsGrind ? this.railAssist(dt, dx, dz, vy) : 0;
-    const nx = this.pos.x + dx * this.speed * dt + dz * lateral;
-    const nz = this.pos.z + dz * this.speed * dt - dx * lateral;
+    const vx = this.vert ? this.vert.vx : dx * this.speed;
+    const vz = this.vert ? this.vert.vz : dz * this.speed;
+    const nx = this.pos.x + vx * dt + dz * lateral;
+    const nz = this.pos.z + vz * dt - dx * lateral;
     const ny = this.pos.y + this.vy * dt;
     // feet height before this step: a roof we were above (or just landing on) still counts after a fast drop
     const hn = this.world.heightAt(nx, nz, this.pos.y);
@@ -1571,8 +1607,11 @@ export class Skater {
         this.land(input);
       }
     } else {
-      // A vertical return is stationary. Side probes would shove it off the curved face.
-      if (this.vert && this.launchPiece?.def?.vertLip) { this.pos.y = ny; return; }
+      // On curved vert faces (e.g. The Ladle), side probes would shove the skater off the coping; keep lateral coping arc clean.
+      if (this.vert && this.launchPiece?.def?.vertLip && samePiece(this.world.pieceAt?.(nx, nz), this.launchPiece)) {
+        this.pos.set(nx, ny, nz);
+        return;
+      }
       const c = this.clearBody(nx, nz, ny, LANDING.sideHeight);
       this.pos.set(c.x, ny, c.z);
     }

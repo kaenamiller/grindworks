@@ -85,7 +85,7 @@ const PLATEAUS = [
   P('seawallBay', 148, -70, 150, 118, 0, 17),
   P('seawallSea', 60, 116, 150, 118, 0, 17),
   P('bridge', 56, 74, 76, 86, 0, 17),
-  P('pier', 6, 116, 22, 148, 0, 0),
+  P('pier', 6, 116, 28, 148, 0, 0),
 ];
 
 // Straight eased ramps. yA at the min coordinate along `axis`, yB at the max.
@@ -224,8 +224,8 @@ export const HUB_CHEEK_W = 0.4, HUB_CHEEK_H = 1.0;
 const HQ = (q) => ({ skin: 5, backstop: true, ...q });
 export const HUB_QUARTERS = [
   // Harbor Pier tip (deck y 0): toe z 142, coping z 146.5, 1.5 m deck flush with the pier end at z 148, wall to wall
-  // across the 16 m pier (the pier guardrails stop at the toe; the cheeks take over).
-  { id: 'pierEndQuarter', rise: '+z', toe: 142, a0: 6, a1: 22, base: 0, deck: 1.5, skin: 5, taper: 0, cheeks: true, parapet: true },
+  // across the 22 m pier (the pier guardrails stop at the toe; the cheeks take over).
+  { id: 'pierEndQuarter', rise: '+z', toe: 142, a0: 6, a1: 28, base: 0, deck: 1.5, skin: 5, taper: 0, cheeks: true, parapet: true },
   // NW Drydock Freight Station terminus (Scrap High, deck y +6): the 48 m buffer wall at the end of Track 2. Toe z -138,
   // coping z -142.5, deck runs back under the north berm (no water: the ends just ease out). The hydraulic buffer stops
   // (NW_STATION.buffers) + the NORTH TERMINAL marquee stand on that deck, past the coping.
@@ -327,7 +327,7 @@ const PLINTHS = [
  * Waterfront guardrails along the quay / apron / canal drop-offs. One source of truth: environment.js draws the
  * steel from these runs, buildSolids() makes them a blocking wall (ollie over: 1.0 m) and buildSceneryGrinds()
  * registers the top bar as a grindable rail at exactly the drawn height. y = deck height under the run.
- * Gaps: the pier mouth (x 6..22 on the south edge) and the canal bridge deck (z 73.6..86.4).
+ * Gaps: the pier mouth (x 6..28 on the south edge) and the canal bridge deck (z 73.6..86.4).
  */
 export const QUAY_RAIL_H = 1.0;       // top bar height above the deck
 export const QUAY_RAIL_POST_GAP = 3;
@@ -339,10 +339,10 @@ export const QUAY_RAILS = [
   QR('harborWestApron', -133.9, 125.9, -18.2, 125.9, 0), QR('harborWestEnd', -142, 125.9, -140.1, 125.9, 0),
   QR('harborWestReturn', -18.1, 117.9, -18.1, 125.9, 0),
   QR('harborW', -17.8, 117.9, 1.7, 117.9, 0.8), QR('harborApronW', 2.3, 117.9, 6, 117.9, 0),
-  QR('harborApronE', 22, 117.9, 37.7, 117.9, 0), QR('harborE', 38.3, 117.9, 59.7, 117.9, 0.8),
+  QR('harborApronE', 28, 117.9, 37.7, 117.9, 0), QR('harborE', 38.3, 117.9, 59.7, 117.9, 0.8),
   // pier edges extending out toward the boats
   // (they stop at the pier-end quarter's toe: its cheek walls carry on to the tip)
-  QR('pierW', 6.2, 117.9, 6.2, 141.8, 0), QR('pierE', 21.8, 117.9, 21.8, 141.8, 0),
+  QR('pierW', 6.2, 117.9, 6.2, 141.8, 0), QR('pierE', 27.8, 117.9, 27.8, 141.8, 0),
   // canal banks
   QR('canalWQuay', 59.7, 88.3, 59.7, 117.9, 0.8), QR('canalWN', 59.7, 20.3, 59.7, 73.6, 0),
   QR('canalEN', 72.3, 20.3, 72.3, 73.6, 0), QR('canalES', 72.3, 86.4, 72.3, 116.3, 0),
@@ -819,7 +819,7 @@ export const SCENERY = {
   // Split-shell induction-ring portals (kit DrydockPortalArch: pylons at local x ±11.5).
   PORTALS: [
     { x: -2, y: 6, z: -3.2, ry: 0, s: 0.85, neon: true },   // frames the Harbor Steps, lintel clears the gate sign
-    { x: 14, y: 0, z: 116.6, ry: Math.PI, s: 0.8 },          // pier mouth
+    { x: 17.9, y: 0, z: 116.5, ry: Math.PI, s: 0.8, sx: 1.425 },  // clear the west terrace and the new east lane
   ],
   // Overhead pipe bridges (12 m bays, chained end to end): along the overpass deck edge either side of the Harbor Steps
   // portal, and flanking the Long Climb's west cheek across the plaza. Their pipe tops are a grindable catwalk.
@@ -901,6 +901,7 @@ export const OVERHANG_BODY = 1.0;     // feet within this of a roof's underside 
 
 /** Local (lx, lz) of a kit pose -> world [x, z]. */
 function poseXZ(p, lx, lz) {
+  lx *= p.sx ?? 1; // match the kit's horizontal stretch for portal solids and grind loops
   const s = p.s ?? 1, c = Math.cos(p.ry ?? 0), n = Math.sin(p.ry ?? 0);
   return [p.x + (lx * c + lz * n) * s, p.z + (-lx * n + lz * c) * s];
 }
@@ -991,14 +992,14 @@ function buildSolids(terrain) {
   const box = (p, lx0, lz0, lx1, lz1, h, y = p.y) => {
     const s = p.s ?? 1, c = Math.cos(p.ry ?? 0), n = Math.sin(p.ry ?? 0);
     const [cx, cz] = poseXZ(p, (lx0 + lx1) / 2, (lz0 + lz1) / 2);
-    out.push({ cx, cz, ux: c, uz: -n, hu: Math.max(MIN_HALF, Math.abs(lx1 - lx0) / 2 * s), hv: Math.max(MIN_HALF, Math.abs(lz1 - lz0) / 2 * s), top: y + h * s });
+    out.push({ cx, cz, ux: c, uz: -n, hu: Math.max(MIN_HALF, Math.abs(lx1 - lx0) / 2 * s * (p.sx ?? 1)), hv: Math.max(MIN_HALF, Math.abs(lz1 - lz0) / 2 * s), top: y + h * s });
   };
   const post = (p, lx, lz, h, r = 0.15) => box(p, lx - r, lz - r, lx + r, lz + r, h);
   // overhang slab over local rect, top running linearly from yA (at lz0) to yB (at lz1), `thick` deep (pose-scaled)
   const roof = (p, lx0, lz0, lx1, lz1, yA, yB, thick) => {
     const s = p.s ?? 1, c = Math.cos(p.ry ?? 0), n = Math.sin(p.ry ?? 0);
     const [cx, cz] = poseXZ(p, (lx0 + lx1) / 2, (lz0 + lz1) / 2);
-    oh.push({ cx, cz, ux: c, uz: -n, hu: Math.abs(lx1 - lx0) / 2 * s, hv: Math.abs(lz1 - lz0) / 2 * s,
+    oh.push({ cx, cz, ux: c, uz: -n, hu: Math.abs(lx1 - lx0) / 2 * s * (p.sx ?? 1), hv: Math.abs(lz1 - lz0) / 2 * s,
       top: p.y + s * (yA + yB) / 2, gv: (yB - yA) / (lz1 - lz0), thick: thick * s });
   };
   const A = KIOSK_AWNING;

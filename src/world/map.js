@@ -11,10 +11,10 @@ export const MAP = {
   zones: [
     // `rect` is the primary block (zone centre/labels); `rects` adds the rest of the district.
     { id: 'dock', name: 'Harbor Plaza', rect: [60, 80, 109, 139], rects: [[0, 100, 59, 159], [60, 140, 109, 159], [110, 140, 159, 159]], unlocked: true },
-    { id: 'smelt_hall', name: 'Upper Foundry', rect: [60, 0, 159, 44], rects: [[100, 45, 109, 79]], unlocked: false },
+    { id: 'smelt_hall', name: 'Upper Foundry', rect: [101, 0, 159, 44], rects: [[101, 45, 109, 79]], unlocked: false },
     { id: 'east_bay', name: 'Sunken Bowl Yard', rect: [110, 45, 159, 139], unlocked: false },
     { id: 'scrapyard', name: 'Scrap Terraces', rect: [0, 0, 59, 99], unlocked: false },
-    { id: 'rail_spur', name: 'Overpass Deck', rect: [60, 45, 99, 79], unlocked: false },
+    { id: 'rail_spur', name: 'Overpass Deck', rect: [60, 45, 100, 79], rects: [[60, 0, 100, 44]], unlocked: false },
   ],
   // Choke-point gates (world metres). `axis` is the direction the gate line runs along.
   gates: [
@@ -23,7 +23,7 @@ export const MAP = {
     { zone: 'east_bay', name: 'FOUNDRY DROP', kind: 'energy', x: 138, z: -70, w: 16, axis: 'x' },
     { zone: 'scrapyard', name: 'SCRAP GATE', kind: 'energy', x: -98, z: 40, w: 14, axis: 'x' },
     { zone: 'rail_spur', name: 'VIADUCT', kind: 'energy', x: -40, z: -57, w: 18, axis: 'z' },
-    { zone: 'rail_spur', name: 'DECK RAMP', kind: 'energy', x: 9, z: -70, w: 14, axis: 'x' },
+    { zone: 'rail_spur', name: 'WEST TERRACE', kind: 'energy', x: 42, z: -98, w: 16, axis: 'z' },
     { zone: 'rail_spur', name: 'HARBOR STEPS', kind: 'energy', x: -2, z: 0, w: 16, axis: 'x' },
   ],
   // Permanent static props + landmarks and the extra starting scrap heaps live in level-layout.json (edited with the

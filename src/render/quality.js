@@ -85,7 +85,8 @@ export class QualityController {
   /** Per-frame: shadow-map throttling, and a slow sweep so late-streamed kit textures get the filtering setting. */
   frame(dt) {
     this._frame++;
-    if (this.shadowThrottle) this.renderer.shadowMap.needsUpdate = (this._frame & 1) === 0;
+    // Preserve the initial refresh requested by apply(). Three clears the flag after rendering.
+    if (this.shadowThrottle && (this._frame & 1) === 0) this.renderer.shadowMap.needsUpdate = true;
     this._texTimer += dt;
     if (this._texTimer > 5) { this._texTimer = 0; this.refreshTextures(); }
   }

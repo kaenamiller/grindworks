@@ -187,7 +187,9 @@ export class GuideFx {
       this.trail.push(c);
     }
 
-    this.root.add(this.core, this.coreInk, this.shaft, ...this.pulses, this.marker, this.ring, ...this.chevrons, ...this.trail);
+    this.destGroup = new THREE.Group();
+    this.destGroup.add(this.core, this.coreInk, this.shaft, ...this.pulses, this.marker, this.ring, ...this.chevrons);
+    this.root.add(this.destGroup, ...this.trail);
     this.root.traverse((o) => { if (o.isMesh) { o.renderOrder = 10; o.castShadow = o.receiveShadow = false; o.frustumCulled = false; } });
     this.root.visible = false;
   }
@@ -226,20 +228,69 @@ export class GuideFx {
     return this._roofTop;
   }
 
+  _updateTrail(dt, sk, gx, gz, world, skater, actor, minDist, fullDist) {
+    let dx = gx - sk.x, dz = gz - sk.z;
+    const L = Math.hypot(dx, dz);
+    if (L > 1e-3) { dx /= L; dz /= L; } else { dx = 0; dz = 1; }
+    const yaw = Math.atan2(dx, dz); // local +Z (the V-tip) -> (dx, dz): pointing AT the target
+    const tricking = skater.mode === 'air' || skater.mode === 'grind' || skater.mode === 'bail' || (actor?.mult ?? 1) > 1;
+    this._trailK += ((tricking ? 0 : 1) - this._trailK) * Math.min(1, dt * (tricking ? 10 : 3));
+    const far = Math.min(1, Math.max(0, (L - minDist) / Math.max(0.5, fullDist - minDist)));
+    const tk = this._trailK * far * far * (3 - 2 * far);
+    for (let k = 0; k < TRAIL_N; k++) {
+      const c = this.trail[k];
+      const ph = (this.t * TRAIL_SPEED + k / TRAIL_N) % 1;        // scrolls away from the rider, toward the target
+      const s = TRAIL_SCALE * tk * Math.min(1, Math.sin(ph * Math.PI) * 1.8);
+      if (s < 0.05) { c.visible = false; continue; }
+      const d = TRAIL_NEAR + (TRAIL_FAR - TRAIL_NEAR) * ph;
+      const x = sk.x + dx * d, z = sk.z + dz * d;
+      c.visible = true;
+      c.position.set(x, world.baseHeightAt(x, z) + 0.1, z);
+      c.rotation.y = yaw;
+      c.scale.setScalar(s);
+    }
+    return { dx, dz, L, yaw };
+  }
+
   /**
    * @param {number} dt
    * @param {object} st  guide state from game/guide.js
-   * @param {object} game  { world, skater, actor, camera, mode }
+   * @param {object} game  { world, skater, actor, camera, mode, tutorial }
    */
   update(dt, st, game) {
     this.t += dt;
+    const world = game.world, skater = game.skater, sk = skater?.pos;
+
+    // Tutorial steps with a world target: show the skater-side animated ground chevron trail leading toward it
+    // (the tutorial marker itself handles the destination indicator). On Ghost recording steps ('ghost' / 'crew'),
+    // only show the trail once the player actually starts recording a Ghost so it never misleads them while watching.
+    if (st?.mode === 'tutorial' && game.mode !== 'build' && world && sk) {
+      const tutStep = game.tutorial?.current?.();
+      const recStep = tutStep?.id === 'ghost' || tutStep?.id === 'crew';
+      const showTutTrail = !recStep || !!game.recorder?.active;
+      const tutPos = showTutTrail ? game.tutorial?.worldTarget?.(game) : null;
+      if (tutPos) {
+        const tgt = tutStep?.target;
+        const pal = tgt === 'dispatch' ? { kind: 'ship', item: '' }
+          : tgt === 'smelter' ? { kind: 'drop', item: '' }
+          : tgt === 'smelterBay' ? { kind: 'pickup', item: '' }
+          : { kind: 'mine', item: 'ore' };
+        this.root.visible = true;
+        this.destGroup.visible = false;
+        this._clearHighlight();
+        this._setColor(pal);
+        this._updateTrail(dt, sk, tutPos.x, tutPos.z, world, skater, game.actor, 7, 13);
+        return;
+      }
+    }
+
     const P = st?.primary;
     const on = !!P?.active && st.mode === 'skate' && game.mode !== 'build';
     if (!on) { this.root.visible = false; this._clearHighlight(); this._trailK = 0; return; }
     this.root.visible = true;
+    this.destGroup.visible = true;
     this._setColor(P);
     const t = this.t, pulse = 0.5 + 0.5 * Math.sin(t * 7.5);
-    const world = game.world, skater = game.skater, sk = skater.pos;
 
     // building glow pulse via the World hook (cleared on the previous target when it changes)
     const piece = P.piece;
@@ -297,28 +348,13 @@ export class GuideFx {
     }
     this.ringMat.color.copy(this._base).multiplyScalar(1.2 + 1.0 * pulse);
 
+    // Skater-side chevron trail is tutorial-only; after the tutorial, keep the beacon/ring/approach chevrons clean.
+    for (const c of this.trail) c.visible = false;
+    this._trailK = 0;
     let dx = gx - sk.x, dz = gz - sk.z;
     const L = Math.hypot(dx, dz);
     if (L > 1e-3) { dx /= L; dz /= L; } else { dx = 0; dz = 1; }
-    const yaw = Math.atan2(dx, dz); // local +Z (the V-tip) -> (dx, dz): pointing AT the target
-
-    // ---- skater-side trail: 4-12 m ahead of the rider, toward the target, only when it is far away ----
-    const tricking = skater.mode === 'air' || skater.mode === 'grind' || skater.mode === 'bail' || (game.actor?.mult ?? 1) > 1;
-    this._trailK += ((tricking ? 0 : 1) - this._trailK) * Math.min(1, dt * (tricking ? 10 : 3));
-    const far = Math.min(1, Math.max(0, (L - TRAIL_MIN) / (TRAIL_FULL - TRAIL_MIN)));
-    const tk = this._trailK * far * far * (3 - 2 * far);
-    for (let k = 0; k < TRAIL_N; k++) {
-      const c = this.trail[k];
-      const ph = (t * TRAIL_SPEED + k / TRAIL_N) % 1;           // scrolls away from the rider, toward the target
-      const s = TRAIL_SCALE * tk * Math.min(1, Math.sin(ph * Math.PI) * 1.8);
-      if (s < 0.05) { c.visible = false; continue; }
-      const d = TRAIL_NEAR + (TRAIL_FAR - TRAIL_NEAR) * ph;
-      const x = sk.x + dx * d, z = sk.z + dz * d;
-      c.visible = true;
-      c.position.set(x, world.baseHeightAt(x, z) + 0.1, z);
-      c.rotation.y = yaw;
-      c.scale.setScalar(s);
-    }
+    const yaw = Math.atan2(dx, dz);
 
     // ---- approach chevrons: on the lane from the player to the target, tips toward the target, scrolling inward ----
     const lane = Math.min(CHEV_SPAN, L - R - 1.5);

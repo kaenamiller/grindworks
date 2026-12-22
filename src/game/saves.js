@@ -8,6 +8,16 @@
 // Every read is wrapped: a corrupt or foreign record degrades to an unreadable (`corrupt`) entry
 // instead of throwing into the menu.
 
+// Early v3 recordings stored the start offset in seconds, before loops had a wait segment.
+export function ghostTiming(record) {
+  const offset = num(record.offset);
+  const duration = num(record.duration);
+  return {
+    offset: record.offsetUnit === 'cycle' ? offset : duration > 0 ? offset / duration : 0,
+    waitDelay: num(record.waitDelay),
+  };
+}
+
 export const SAVE_VERSION = 3;
 export const SAVE_PREFIX = 'grindworks-v3:slot:';
 export const AUTO_SLOT = 'auto';

@@ -192,7 +192,7 @@ function build() {
 
 export const TAILSHAFT_HELIX = {
   tailshaftHelix: {
-    name: 'Tailshaft Helix', fw: 2, fd: 2, category: 'skate', color: coral,
+    name: 'Tailshaft Helix', fw: 2, fd: 2, category: 'skate', static: true, color: coral,
     blurb: 'Vertical propeller tailshaft wrapped in a screw-thread grind rail climbing from 0.7 m to a 2.6 m Catwalk deck.',
     height: () => 0, solids,
     grind: [{ pts: rail, kind: 'rail' }, { pts: rim, kind: 'coping' }],

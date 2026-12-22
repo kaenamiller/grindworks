@@ -70,6 +70,6 @@ export function buildPieceMesh(type) {
 // 'ledge' (Dispatch Terminal) is world-owned now: two fixed terminals stand on the map (MAP.statics), so it is
 // not in the build crate. `def.fixed` keeps it out of every palette / unlock list.
 export const PIECE_ORDER = ['rail', 'kicker', 'quarter', 'smelter', 'press', 'mill', 'railCurve', 'railDown', 'bank', 'funbox', 'wallride', 'foundry', 'drawer', 'lathe', 'winder', 'assembler', 'spine', 'hubba', 'kinkRail', 'rainbowRail', 'railBooster', 'manualPad',
-  // Drydock kit + Tier 1 Council pieces (open from the start: see progression.js DRYDOCK_PIECES)
+  // Drydock skate kit (unlocked via optional skate contracts in progression.js)
   'magLift', 'quarterCornerIn', 'quarterCornerOut', 'catwalkRail', 'pyramidHip', 'rollIn', 'curvedWall', 'euroGap',
-  'riggersHarp', 'tailshaftHelix', 'impellerHub', 'hullStitcher', 'slipwayWays', 'mooringHawser', 'stash'];
+  'stash'];

@@ -687,6 +687,7 @@ class Editor {
   }
   onPointerDown(e) {
     if (this.mode !== 'edit') return;
+    if (e.button === 1) e.preventDefault();
     this.canvas.focus();
     if (this.typing()) document.activeElement.blur();
     const ray = this.ray(e);
@@ -714,9 +715,9 @@ class Editor {
       }
       if (p.moved) {
         const mx = e.movementX ?? 0, my = e.movementY ?? 0, c = this.cam, g = c.goal;
-        if (p.button === 2 || (p.button === 0 && e.altKey && !this.drag)) {
+        if (p.button === 1 || (p.button === 0 && e.altKey && !this.drag)) {
           g.yaw -= mx * 0.006; g.pitch = THREE.MathUtils.clamp(g.pitch + my * 0.004, 0.12, 1.5);
-        } else if (p.button === 1 || p.pan) {
+        } else if (p.button === 2 || p.pan) {
           const kk = c.dist * 0.0016, f = [Math.sin(c.yaw), Math.cos(c.yaw)], r = [-Math.cos(c.yaw), Math.sin(c.yaw)];
           g.x += (-r[0] * mx + f[0] * my) * kk; g.z += (-r[1] * mx + f[1] * my) * kk;
         }
@@ -1458,9 +1459,9 @@ class Editor {
       })[b.dataset.act]?.();
     });
     $('#ed-status').innerHTML = '<span>cursor <b id="st-xyz">—</b></span><span>cell <b id="st-cell">—</b></span><span id="st-zone">—</span>'
-      + '<span class="hint"><span><kbd>WASD</kbd> pan</span><span><kbd>Q</kbd><kbd>E</kbd>/<kbd>RMB</kbd> orbit</span><span><kbd>R</kbd> rotate</span><span><kbd>Ctrl+D</kbd> dup</span><span><kbd>Del</kbd> delete</span><span><kbd>H</kbd> help</span><span id="st-fps"></span></span>';
+      + '<span class="hint"><span><kbd>WASD</kbd>/<kbd>RMB</kbd> pan</span><span><kbd>Q</kbd><kbd>E</kbd>/<kbd>MMB</kbd> orbit</span><span><kbd>R</kbd> rotate</span><span><kbd>Ctrl+D</kbd> dup</span><span><kbd>Del</kbd> delete</span><span><kbd>H</kbd> help</span><span id="st-fps"></span></span>';
     $('#ed-help').innerHTML = `<div class="ed-glass"><h2>LEVEL DESIGNER · SHORTCUTS</h2><div class="cols">${[
-      ['Pan camera', 'WASD · LMB-drag empty ground · MMB-drag'], ['Fast pan', 'Shift + WASD'], ['Orbit', 'Q / E · RMB-drag · Alt+LMB-drag'],
+      ['Pan camera', 'WASD · LMB-drag empty ground · RMB-drag'], ['Fast pan', 'Shift + WASD'], ['Orbit', 'Q / E · MMB-drag · Alt+LMB-drag'],
       ['Zoom', 'Mouse wheel'], ['District jump', '1 – 5 · minimap click'], ['Select', 'LMB on a structure'], ['Move', 'LMB-drag a structure'],
       ['Nudge', 'Arrow keys: one snap step (Free 0.25 m) · Shift fine 0.25 / 0.1 m · ore 1 cell'], ['Rotate 90°', 'R'], ['Fine rotate 15°', 'Shift+R · Shift+wheel (statics: back 90°)'],
       ['Duplicate', 'Ctrl+D'], ['Delete', 'Del / Backspace / RMB-click'], ['Undo / Redo', 'Ctrl+Z / Ctrl+Y (Ctrl+Shift+Z)'],
@@ -1636,7 +1637,6 @@ class Editor {
         ${ref.list === 'statics' && e.type === 'ledge' ? '<div class="ed-note">Fixed Dispatch Terminal (2 hubs: Harbor Pier + NW Freight Station): its rail exit is lined up with a HUB_QUARTERS backstop in terrain.js — moving it leaves that backstop behind.</div>' : ''}
         ${(ref.list === 'planters' || ref.list === 'ringPylons') && plinthSig(LEVEL) !== this.bakedPlinthSig ? '<div class="ed-note">Its terrain plinth is baked — press <b>B</b> to rebake after moving.</div>' : ''}
         ${ref.list === 'kickers' ? `<div class="ed-note">${plinthSig(LEVEL) !== this.bakedPlinthSig ? '⟳ Terrain is stale: the wedge is baked into the heightfield — press <b>B</b> to rebake (the skin + steel lip already show the edit).' : 'Baked into the terrain heightfield: edits need a rebake (<b>B</b>).'}</div>` : ''}
-        ${startZone && !startZone.unlocked ? `<div class="ed-warn">⚠ ${esc(startZone.name)} is locked on a new game: starter pieces only spawn in unlocked districts (Harbor Plaza).</div>` : ''}
         ${ref.list === 'resources' && zoneHere && zoneHere !== e.zone ? `<div class="ed-note">Sits in <b>${esc(MAP.zones.find((z) => z.id === zoneHere)?.name ?? zoneHere)}</b> but is gated by zone <code>${esc(e.zone)}</code> — set Zone if it moved districts.</div>` : ''}
       </div>
       <div class="ed-sec"><div class="ed-h">Transform <small>${scen ? 'world m · deg' : feat ? (ref.list === 'ore' ? 'grid cells' : 'world m') : 'grid cells (2 m, fractional ok)'}</small></div><div class="ed-grid">${fields}</div></div>

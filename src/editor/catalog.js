@@ -55,6 +55,12 @@ export const STATIC_KINDS = {
   drydockHull:   { group: 'landmarks', color: '#34529a', list: 'statics' },
   gantryCrane:   { group: 'landmarks', color: '#f2b430', list: 'statics' },
   caissonGate:   { group: 'landmarks', color: '#4a5878', list: 'statics' },
+  riggersHarp:   { group: 'landmarks', color: '#24c8f0', list: 'statics' },
+  tailshaftHelix:{ group: 'landmarks', color: '#f06438', list: 'statics' },
+  impellerHub:   { group: 'landmarks', color: '#f2b430', list: 'statics' },
+  hullStitcher:  { group: 'landmarks', color: '#f06438', list: 'statics' },
+  slipwayWays:   { group: 'landmarks', color: '#f2b430', list: 'statics' },
+  mooringHawser: { group: 'landmarks', color: '#24c8f0', list: 'statics' },
   inversionDock: { group: 'landmarks', color: '#34529a', list: 'statics' },
   pressureIris:  { group: 'landmarks', color: '#24c8f0', list: 'statics' },
   spinCastDrum:  { group: 'landmarks', color: '#f06438', list: 'statics' },
@@ -64,19 +70,15 @@ export const STATIC_KINDS = {
 
 /** Starter skate kit (MAP.starter / level-layout.json `starter`): player-placeable skate pieces seeded on a new game. */
 export const STARTER_COLOR = '#b6f04a';
-/** Tier 1 council set pieces: starter-list placements shown under Static Props in the palette. */
-export const COUNCIL_STARTERS = ['riggersHarp', 'tailshaftHelix', 'impellerHub', 'hullStitcher', 'slipwayWays', 'mooringHawser'];
 const staticKinds = (group) => Object.keys(STATIC_KINDS).filter((t) => STATIC_KINDS[t].group === group).map((t) => ({ type: t }));
 
 export const PALETTE_GROUPS = [
   { id: 'scenery', title: 'Scenery', kinds: Object.keys(SCENERY_KINDS).map((k) => ({ scenery: k })) },
-  // Static Props also lists the Tier 1 council set pieces. They stay `starter` placements (MAP.starter / STARTER_TYPES,
-  // so existing layouts keep validating and Build Mode can still offer them) — only their palette home moved.
-  { id: 'props', title: 'Static Props', kinds: [...staticKinds('props'), ...COUNCIL_STARTERS.map((t) => ({ starter: t }))] },
+  { id: 'props', title: 'Static Props', kinds: staticKinds('props') },
   { id: 'scrap', title: 'Collectible Scrap', kinds: staticKinds('scrap') },
   { id: 'landmarks', title: 'Landmarks', kinds: staticKinds('landmarks') },
   { id: 'dispatch', title: 'Dispatch Terminals', kinds: [{ type: 'ledge' }] },
-  { id: 'starter', title: 'Starter Skate', kinds: [...STARTER_TYPES.filter((t) => !COUNCIL_STARTERS.includes(t)).map((t) => ({ starter: t })), { feature: 'kickers' }] },
+  { id: 'starter', title: 'Starter Skate', kinds: [...STARTER_TYPES.map((t) => ({ starter: t })), { feature: 'kickers' }] },
   { id: 'resources', title: 'Resource Nodes', kinds: [{ feature: 'ore' }, { feature: 'copper' }, { feature: 'carbon' }, { feature: 'resin' }] },
 ];
 

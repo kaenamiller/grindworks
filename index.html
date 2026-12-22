@@ -4,6 +4,7 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover" />
     <title>GRINDWORKS</title>
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%2319283d'/%3E%3Cpath fill='%23f59e2d' d='M16 3 28 10v12l-12 7-12-7V10z'/%3E%3C/svg%3E" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:ital,wght@0,600;0,700;1,600;1,700&family=Rajdhani:wght@600;700&family=Rubik:wght@400;500;700&display=swap" rel="stylesheet" />
@@ -18,10 +19,15 @@
       <div id="hud-tl" class="hud-col">
         <div id="hud-head">
           <div class="brand" aria-label="GRINDWORKS"><span class="brand-mark"></span><span class="brand-txt">GRIND<em>WORKS</em></span></div>
-          <div id="mode-badge"></div>
+          <div id="mode-badge" role="group" aria-label="View">
+            <button type="button" data-view="skate" aria-pressed="true">SKATE</button>
+            <button type="button" data-view="build" aria-pressed="false">BUILD</button>
+            <button type="button" data-view="factory" aria-pressed="false">FACTORY</button>
+          </div>
           <button type="button" id="rush-widget" class="empty" title="Freight Rush"></button>
-          <button type="button" id="gm-btn" title="Ghost Manager"><span class="pt-ico ico-crew"></span><span class="gm-lbl">GHOSTS</span><span id="gm-count">0</span><kbd data-kb="M" data-pad="RS">M</kbd></button>
-          <span id="cred-row" title="CRED — spend at the Skate Shop"><span class="label">CRED</span><span id="cred">0</span><span id="cred-stamp" class="hidden"></span></span>
+          <button type="button" id="gm-btn" title="Factory crew"><span class="pt-ico ico-crew"></span><span class="gm-lbl">GHOSTS</span><span id="gm-count">0/3</span><kbd data-kb="M" data-pad="RS">M</kbd></button>
+          <span id="xp-row" title="LEVEL — complete Jobs for XP; each level-up lets you pick 1 of 3 upgrades"><span class="label">LVL</span><b id="xp-lvl">1</b><span id="xp-bar"><i id="xp-fill"></i></span><span id="xp-ready" class="hidden">LEVEL UP READY!</span></span>
+          <span id="cred-row" title="CRED — earned by Shipping &amp; Bounties, spent on cosmetics at the Skate Shop (G)"><span class="label">CRED</span><span id="cred">0</span><span id="cred-stamp" class="hidden"></span></span>
         </div>
         <div id="rec" class="hidden"></div>
 
@@ -48,19 +54,18 @@
 
       </div>
 
-      <!-- ============ TOP-RIGHT: minimap (skate, injected by ui/minimap.js) · crew (build) ============ -->
+      <!-- ============ TOP-RIGHT: minimap (skate, injected by ui/minimap.js) · crew (factory) ============ -->
       <div id="hud-tr" class="hud-col">
-        <div id="ghost-panel" class="panel glass">
-          <div class="panel-title"><span class="pt-ico ico-crew"></span><span class="pt-txt">CREW</span><button type="button" class="pt-btn" data-gm="open" title="Open Ghost Manager">MANAGE <kbd data-kb="M" data-pad="RS">M</kbd></button></div>
-          <div class="panel-tabs" id="crew-tabs">
-            <button type="button" class="on" data-crew="ghosts">GHOSTS</button>
-            <button type="button" data-crew="factory">FACTORY</button>
+        <section id="ghost-panel" class="panel glass" aria-label="Factory crew">
+          <div class="gm-head">
+            <span class="gm-title">FACTORY · CREW</span>
+            <button type="button" data-view="build">← BUILD</button>
+            <button type="button" data-view="skate">SKATE</button>
           </div>
-          <div id="factory-totals" class="factory-totals hidden"></div>
-          <div id="ghost-list"></div>
-          <div id="factory-list" class="hidden"></div>
-          <div class="crew-hint"><span class="kb-only"><kbd data-kb="M" data-pad="RS">M</kbd> manager · click a row to pick · drag phase</span><span class="pad-only"><kbd data-kb="LT" data-pad="LT">LT</kbd> tab · D-pad pick/phase · <kbd data-kb="X" data-pad="X">X</kbd> on/off · <kbd data-kb="Start" data-pad="Start">Start</kbd> find · <kbd data-kb="RS" data-pad="RS">RS</kbd> manager</span></div>
-        </div>
+          <div id="gm-sub"></div>
+          <div id="gm-list"></div>
+          <button type="button" id="gm-new">+ RECORD NEW GHOST</button>
+        </section>
       </div>
 
       <!-- ============ BOTTOM-LEFT: bag inventory above production analytics ============ -->
@@ -78,6 +83,11 @@
             <defs><linearGradient id="an-grad" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#3AE8B0" stop-opacity="0.55"/><stop offset="1" stop-color="#36E2FF" stop-opacity="0"/></linearGradient></defs>
             <path id="an-area" d="" fill="url(#an-grad)"/><path id="an-line" d="" fill="none"/>
           </svg><span id="an-rate"></span></div>
+          <section id="factory-machines" aria-label="Machine status">
+            <div id="factory-totals" class="factory-totals"></div>
+            <h3>MACHINE STATUS <small>Tap to focus</small></h3>
+            <div id="factory-list"></div>
+          </section>
         </div>
       </div>
 
@@ -97,6 +107,8 @@
         </div>
         <div id="tally"></div>
       </div>
+      <!-- player event stickers (ui/popLayer.js): fixed viewport overlay, transform/opacity only -->
+      <div id="pop-layer" aria-hidden="true"></div>
       <div id="balance"><div class="zone a"></div><div class="zone b"></div><div class="mid"></div><div id="balance-needle"></div></div>
 
       <!-- ============ BOTTOM-RIGHT: control pills ============ -->
@@ -135,23 +147,9 @@
       </div>
       <div id="tooltip" class="hidden"></div>
       <div id="loop-locked" class="hidden" aria-live="polite"><span class="ll-tag">LOOP LOCKED!</span><span class="ll-sub"></span></div>
-      <div id="ghost-mgr" class="hidden" role="dialog" aria-label="Ghost Manager">
-        <div id="ghost-mgr-card" class="glass">
-          <div class="gm-head">
-            <span class="pt-ico ico-crew"></span>
-            <span class="gm-title">GHOST MANAGER</span>
-            <span id="gm-sub"></span>
-            <button type="button" class="gm-x" data-gm="close" title="Close">CLOSE <kbd data-kb="Esc" data-pad="B">Esc</kbd></button>
-          </div>
-          <div id="gm-list"></div>
-          <div class="gm-foot">
-            <button type="button" id="gm-new" data-gm="new"><span class="gm-rec"></span>RECORD NEW GHOST <kbd data-kb="N" data-pad="Y">N</kbd></button>
-            <div id="gm-keys"></div>
-          </div>
-        </div>
-      </div>
       <div id="vhs-rewind" class="hidden" aria-hidden="true"><span class="vhs-label">◀◀ REWIND</span></div>
       <div id="retake-modal" class="hidden" role="dialog" aria-label="Retake result"></div>
+      <div id="levelup-modal" class="hidden" role="dialog" aria-label="Level up — choose an upgrade"></div>
       <div id="world-mark" class="hidden"><span class="wm-ring"></span><span class="wm-arrow"></span></div>
       <!-- next-stop guidance: projected building tags (moved only via transform) -->
       <div id="guide-layer" aria-hidden="true">
@@ -222,6 +220,15 @@
         <div class="poster">
           <div class="logo"><span>GRIND</span><span>WORKS</span></div>
         </div>
+        <div id="title-loading" role="status" aria-live="polite">
+          <div class="tl-rail" aria-hidden="true">
+            <span class="tl-bar"></span>
+            <span class="tl-stanchion l"></span>
+            <span class="tl-stanchion r"></span>
+            <span class="tl-runner"><i></i><i></i><i></i></span>
+          </div>
+          <div class="tl-txt">LOADING<span class="tl-dots"><i>.</i><i>.</i><i>.</i></span></div>
+        </div>
         <div id="title-actions" role="group" aria-label="Main menu">
           <button type="button" id="start-btn" class="tbtn primary" data-title="primary"><span class="tb-lbl">NEW GAME</span><span class="tb-sub hidden"></span></button>
           <button type="button" id="title-new" class="tbtn" data-title="new"><span class="tb-lbl">NEW GAME</span></button>
@@ -235,21 +242,38 @@
       <div class="menu-inner panel glass">
         <div class="panel-title big">PAUSED</div>
         <button type="button" data-act="resume">RESUME</button>
-        <button type="button" data-act="save">SAVE GAME</button>
-        <button type="button" data-act="load">LOAD GAME</button>
-        <button type="button" data-act="newgame">NEW GAME</button>
-        <button type="button" data-act="shop">SKATE SHOP</button>
+        <button type="button" data-act="shop" class="menu-shop-hero">
+          <span class="msh-stripe" aria-hidden="true"></span>
+          <span class="msh-main">
+            <span class="msh-title">SKATE SHOP</span>
+            <span class="msh-sub">Decks · Skaters · Grind Trails</span>
+          </span>
+          <span class="msh-cred" id="menu-shop-cred">0 CRED</span>
+        </button>
         <div class="menu-touch">
           <button type="button" data-act="t-rush">FREIGHT RUSH</button>
           <button type="button" data-act="t-walk">WALK / RIDE</button>
           <button type="button" data-act="t-bag">SHOW BAG</button>
         </div>
-        <button type="button" data-act="settings">SETTINGS</button>
-        <button type="button" data-act="skip-tut">SKIP TUTORIAL</button>
-        <button type="button" data-act="replay-tut">REPLAY TUTORIAL</button>
-        <button type="button" data-act="replay-intro">REPLAY INTRO</button>
-        <button type="button" data-act="controls">CONTROLS</button>
-        <button type="button" data-act="mainmenu" class="danger">MAIN MENU</button>
+        <div class="menu-sec-lbl">REFERENCE</div>
+        <div class="menu-grid-2">
+          <button type="button" data-act="controls">CONTROLS</button>
+          <button type="button" data-act="tree">PRODUCTION TREE</button>
+        </div>
+        <div class="menu-sec-lbl">OPTIONS</div>
+        <div class="menu-grid-2">
+          <button type="button" data-act="settings">SETTINGS</button>
+          <button type="button" data-act="skip-tut">SKIP TUTORIAL</button>
+          <button type="button" data-act="replay-tut">REPLAY TUTORIAL</button>
+          <button type="button" data-act="replay-intro">REPLAY INTRO</button>
+        </div>
+        <div class="menu-sec-lbl">SESSION</div>
+        <div class="menu-grid-3">
+          <button type="button" data-act="save">SAVE</button>
+          <button type="button" data-act="load">LOAD</button>
+          <button type="button" data-act="newgame">NEW GAME</button>
+        </div>
+        <button type="button" data-act="mainmenu" class="danger menu-exit">MAIN MENU</button>
       </div>
     </div>
 
@@ -319,7 +343,7 @@
             <div class="card c1">
               <h3>SKATE</h3>
               <p><b>W</b> push · <b>S</b> brake · <b>A/D</b> steer &amp; spin</p>
-              <p><b>SPACE</b> hold crouch, release ollie (<b>W+SPACE</b> at ramp lip: <b>Air Out</b>) · <b>J</b> flip (<b>J,J</b> double) · <b>K</b> grab (<b>K,K</b> tweak) · <b>L</b> grind / <b>Natas Spin</b> on posts · <b>SHIFT</b> tap manual</p>
+              <p><b>SPACE</b> hold crouch, release ollie (<b>W+SPACE</b> at ramp lip: <b>Air Out</b>) · <b>J</b> flip (<b>J,J</b> double) · <b>K</b> grab (<b>K,K</b> tweak) · <b>L</b> grind · <b>SHIFT</b> tap manual</p>
               <p>In manuals/grinds: <b>J/K/L</b> trick extensions. <b>N</b> toggle <b>Nollie / Fakie</b> stance. <b>Q/E</b> air spin (without drifting). Balance: <b>A/D</b> on rails, <b>W/S</b> in manuals.</p>
               <p class="touch-help">Touchscreen (Cruise): hold the left side to roll and steer. Tap the right side to jump, and tap again in the air for flips. Swipe down on the right for a manual (up for a nose manual). Grabs, grinds, balance and specials happen on their own. Switch to Pro in Settings → Gameplay → Control Style.</p>
               <p><b>R</b> record Ghost · <b>T</b> respawn / retry · <b>Z</b> rewind (while recording) · <b>F</b> Freight Rush · <b>B</b> recipe book · <b>G</b> skate shop · <b>ESC</b> menu</p>
@@ -334,17 +358,196 @@
             <div class="card c3">
               <h3>BUILD</h3>
               <p><b>TAB</b> skate / build. Contracts in the top-left unlock pieces and zones.</p>
-              <p><b>C</b> skate / factory · <b>1–9</b> pick · <b>V</b> snap (Smart / Grid / Free) · hold <b>ALT</b> freeform.</p>
-              <p><b>R</b> rotate 15° (<b>Shift+Wheel</b> fine) · <b>LMB</b> place (drag freeform rails) · <b>RMB / X</b> delete</p>
+              <p><b>C</b> skate / machine tools · <b>1–9</b> pick · <b>V</b> snap (Smart / Grid / Free) · hold <b>ALT</b> freeform.</p>
+              <p><b>R</b> rotate 90° · hold for free rotation (<b>Shift+Wheel</b> fine) · <b>LMB</b> place (drag freeform rails) · <b>RMB / X</b> delete</p>
               <p><b>WASD</b> pan · <b>Q/E</b> turn · <b>F</b> filter crate · <b>U / Ctrl+Z</b> undo · <b>B</b> recipes</p>
+              <h3>FACTORY</h3>
+              <p><b>M</b> open / back to Build · <b>↑↓</b> Ghost · <b>←→</b> action · <b>Enter</b> activate · <b>Space</b> pause / resume · <b>Y</b> clone · <b>T</b> retake · <b>Del</b> twice to delete</p>
+              <p><b>Cycle</b> · <b>↑↓</b> sync / offset / wait · <b>Enter</b> adjust / finish · <b>Backspace</b> back · <b>←→</b> ±5% / 0.5s · <b>Shift + ←→</b> ±1% / 0.1s</p>
+              <p><b>− / +</b> step once · <b>Sync Cycle</b> match longest loop (up to 15s wait)</p>
+              <p><b>WASD</b> or drag to pan · wheel to zoom · <b>Tab / Esc</b> skate</p>
             </div>
             <div class="card c4">
               <h3>PAD</h3>
-              <p><b>A</b> ollie / wallie / plant · <b>X</b> flip (<b>X,X</b> dbl) · <b>B</b> grab (<b>B,B</b> tweak) · <b>Y</b> grind / natas / wallride · <b>LB/RB</b> air spin · <b>LT/RT</b> revert / spine / acid (<b>LT+RT</b> nollie) · stick <b>Up-Down</b> manual</p>
+              <p><b>A</b> ollie / wallie / plant · <b>X</b> flip (<b>X,X</b> dbl) · <b>B</b> grab (<b>B,B</b> tweak) · <b>Y</b> grind / wallride · <b>LB/RB</b> air spin · <b>LT/RT</b> revert / spine / acid (<b>LT+RT</b> nollie) · stick <b>Up-Down</b> manual</p>
               <p><b>START</b> pause menu · <b>LS+RS</b> record · <b>SELECT</b> build</p>
-              <p>Build: stick cursor · <b>A</b> place · <b>B</b> delete · <b>Y</b> rotate · <b>X</b> snap · <b>LB/RB</b> piece · <b>LS</b> category</p>
+              <p>Build · D-pad / stick cursor · <b>A</b> place · <b>B</b> delete · <b>Y</b> rotate · <b>X</b> snap · <b>LB/RB</b> piece · <b>LS</b> category</p>
+              <p><b>RS click</b> Factory / Build · <b>SELECT</b> skate · D-pad ↑↓ Ghost / ←→ action · left stick pan · right stick zoom</p>
+              <p><b>A</b> activate · <b>X</b> pause / resume · <b>Y</b> clone or retake when locked or maxed · <b>B</b> twice to delete</p>
+              <p><b>Cycle</b> · <b>↑↓</b> sync / offset / wait · <b>A</b> adjust / finish · <b>←→</b> ±5% / 0.5s · <b>LB/RB</b> ±1% / 0.1s · <b>B</b> back to crew</p>
+              <p><b>A</b> on − / + steps once (←→ to select) · <b>Sync Cycle</b> match longest loop (up to 15s wait)</p>
             </div>
           </div>
+        </div>
+      </div>
+    </div>
+
+    <div id="tree-modal" class="hidden" role="dialog" aria-modal="true" aria-label="Production Tree">
+      <div id="tree-card" class="glass">
+        <div class="sv-head">
+          <span class="sv-tag">REFERENCE</span>
+          <span class="sv-title">PRODUCTION TREE</span>
+          <span class="ctl-fill"></span>
+          <button type="button" class="sv-x" data-tree="close" title="Close">CLOSE <kbd data-kb="Esc" data-pad="B">Esc</kbd></button>
+        </div>
+        <div id="tree-body">
+          <svg class="tree-svg" viewBox="0 0 1040 430" role="img" aria-label="Crafting production tree showing raw materials, machines, and finished goods">
+            <defs>
+              <marker id="tree-arr" viewBox="0 0 10 10" refX="8.5" refY="5" markerWidth="6.5" markerHeight="6.5" orient="auto-start-reverse">
+                <path d="M 0 1.5 L 9 5 L 0 8.5 z" fill="#6fd8f2"/>
+              </marker>
+            </defs>
+
+            <!-- Column tier headers -->
+            <g class="tree-cols">
+              <text x="86" y="22">RAW HARVEST</text>
+              <text x="276" y="22">REFINED</text>
+              <text x="466" y="22">SHAPED</text>
+              <text x="646" y="22">PRECISION</text>
+              <text x="802" y="22">ASSEMBLIES</text>
+              <text x="958" y="22">FINALE</text>
+            </g>
+
+            <!-- Connectors (zero crossing edges) -->
+            <g class="tree-edges" fill="none" stroke="#53c5e6" stroke-opacity="0.65" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
+              <!-- Copper -> Wire -->
+              <path d="M 156 76 L 204 76" marker-end="url(#tree-arr)"/>
+              <!-- Wire -> Motor -->
+              <path d="M 346 76 L 700 76 Q 714 76 714 90 L 714 114 Q 714 126 728 126 L 732 126" marker-end="url(#tree-arr)"/>
+              <!-- Ore -> Ingot -->
+              <path d="M 156 176 L 204 176" marker-end="url(#tree-arr)"/>
+              <!-- Ingot -> Plate -->
+              <path d="M 346 176 L 394 176" marker-end="url(#tree-arr)"/>
+              <!-- Ingot -> Steel (branch down) -->
+              <path d="M 346 190 L 366 190 Q 376 190 376 200 L 376 266 Q 376 276 386 276 L 394 276" marker-end="url(#tree-arr)"/>
+              <!-- Carbon -> Steel -->
+              <path d="M 156 290 L 394 290" marker-end="url(#tree-arr)"/>
+              <!-- Plate -> Gear -->
+              <path d="M 536 176 L 574 176" marker-end="url(#tree-arr)"/>
+              <!-- Gear -> Motor -->
+              <path d="M 716 176 L 722 176 Q 726 176 726 164 L 726 154 Q 726 146 732 146" marker-end="url(#tree-arr)"/>
+              <!-- Steel -> Bearing -->
+              <path d="M 536 286 L 706 286 Q 716 286 716 296 L 716 306 Q 716 314 726 314 L 732 314" marker-end="url(#tree-arr)"/>
+              <!-- Resin -> Bearing -->
+              <path d="M 156 386 L 706 386 Q 716 386 716 376 L 716 346 Q 716 336 726 336 L 732 336" marker-end="url(#tree-arr)"/>
+              <!-- Motor -> Truck -->
+              <path d="M 870 136 L 882 136 Q 890 136 890 146 L 890 212 Q 890 222 898 222 L 902 222" marker-end="url(#tree-arr)"/>
+              <!-- Bearing -> Truck -->
+              <path d="M 870 326 L 882 326 Q 890 326 890 316 L 890 250 Q 890 240 898 240 L 902 240" marker-end="url(#tree-arr)"/>
+            </g>
+
+            <!-- COL 1: RAW MATERIALS -->
+            <g class="tree-node raw" transform="translate(16,44)">
+              <rect width="140" height="64" rx="10"/>
+              <rect class="swatch" x="0" y="0" width="7" height="64" rx="3" fill="#3d8a7a"/>
+              <text class="tn-name" x="18" y="24">COPPER</text>
+              <text class="tn-cred" x="130" y="24">2 CR</text>
+              <text class="tn-meta" x="18" y="42">Vert Grab</text>
+              <text class="tn-sub" x="18" y="56">Sunken Bowl Yard</text>
+            </g>
+            <g class="tree-node raw" transform="translate(16,144)">
+              <rect width="140" height="64" rx="10"/>
+              <rect class="swatch" x="0" y="0" width="7" height="64" rx="3" fill="#c45a8a"/>
+              <text class="tn-name" x="18" y="24">ORE</text>
+              <text class="tn-cred" x="130" y="24">1 CR</text>
+              <text class="tn-meta" x="18" y="42">Grind Rail</text>
+              <text class="tn-sub" x="18" y="56">Harbor Plaza</text>
+            </g>
+            <g class="tree-node raw" transform="translate(16,256)">
+              <rect width="140" height="64" rx="10"/>
+              <rect class="swatch" x="0" y="0" width="7" height="64" rx="3" fill="#e88a28"/>
+              <text class="tn-name" x="18" y="24">CARBON</text>
+              <text class="tn-cred" x="130" y="24">2 CR</text>
+              <text class="tn-meta" x="18" y="42">Manual Grates</text>
+              <text class="tn-sub" x="18" y="56">Upper Foundry</text>
+            </g>
+            <g class="tree-node raw" transform="translate(16,354)">
+              <rect width="140" height="64" rx="10"/>
+              <rect class="swatch" x="0" y="0" width="7" height="64" rx="3" fill="#b6df3b"/>
+              <text class="tn-name" x="18" y="24">RESIN</text>
+              <text class="tn-cred" x="130" y="24">3 CR</text>
+              <text class="tn-meta" x="18" y="42">Flip Gap</text>
+              <text class="tn-sub" x="18" y="56">Scrap Terraces</text>
+            </g>
+
+            <!-- COL 2: REFINED -->
+            <g class="tree-node" transform="translate(206,44)">
+              <rect width="140" height="64" rx="10"/>
+              <rect class="swatch" x="0" y="0" width="7" height="64" rx="3" fill="#4a8a82"/>
+              <text class="tn-name" x="18" y="24">WIRE</text>
+              <text class="tn-cred" x="130" y="24">8 CR</text>
+              <text class="tn-bld" x="18" y="42">DRAWER</text>
+              <text class="tn-sub" x="18" y="56">Manual · 1 Copper</text>
+            </g>
+            <g class="tree-node" transform="translate(206,144)">
+              <rect width="140" height="64" rx="10"/>
+              <rect class="swatch" x="0" y="0" width="7" height="64" rx="3" fill="#b8743c"/>
+              <text class="tn-name" x="18" y="24">INGOT</text>
+              <text class="tn-cred" x="130" y="24">4 CR</text>
+              <text class="tn-bld" x="18" y="42">SMELTER</text>
+              <text class="tn-sub" x="18" y="56">Grind · 1 Ore</text>
+            </g>
+
+            <!-- COL 3: SHAPED -->
+            <g class="tree-node" transform="translate(396,144)">
+              <rect width="140" height="64" rx="10"/>
+              <rect class="swatch" x="0" y="0" width="7" height="64" rx="3" fill="#6e7c86"/>
+              <text class="tn-name" x="18" y="24">PLATE</text>
+              <text class="tn-cred" x="130" y="24">7 CR</text>
+              <text class="tn-bld" x="18" y="42">PRESS</text>
+              <text class="tn-sub" x="18" y="56">Manual · 1 Ingot</text>
+            </g>
+            <g class="tree-node" transform="translate(396,254)">
+              <rect width="140" height="64" rx="10"/>
+              <rect class="swatch" x="0" y="0" width="7" height="64" rx="3" fill="#6a7078"/>
+              <text class="tn-name" x="18" y="24">STEEL</text>
+              <text class="tn-cred" x="130" y="24">12 CR</text>
+              <text class="tn-bld" x="18" y="42">FOUNDRY</text>
+              <text class="tn-sub" x="18" y="56">Grind · Ingot + Carbon</text>
+            </g>
+
+            <!-- COL 4: PRECISION -->
+            <g class="tree-node" transform="translate(576,144)">
+              <rect width="140" height="64" rx="10"/>
+              <rect class="swatch" x="0" y="0" width="7" height="64" rx="3" fill="#9a8648"/>
+              <text class="tn-name" x="18" y="24">GEAR</text>
+              <text class="tn-cred" x="130" y="24">12 CR</text>
+              <text class="tn-bld" x="18" y="42">MILL</text>
+              <text class="tn-sub" x="18" y="56">Flip · 1 Plate</text>
+            </g>
+
+            <!-- COL 5: ASSEMBLIES -->
+            <g class="tree-node fin" transform="translate(734,104)">
+              <rect width="136" height="64" rx="10"/>
+              <rect class="swatch" x="0" y="0" width="7" height="64" rx="3" fill="#5a6a42"/>
+              <text class="tn-name" x="18" y="24">MOTOR</text>
+              <text class="tn-cred" x="126" y="24">30 CR</text>
+              <text class="tn-bld" x="18" y="42">WINDER</text>
+              <text class="tn-sub" x="18" y="56">Grab · Wire + Gear</text>
+            </g>
+            <g class="tree-node fin" transform="translate(734,294)">
+              <rect width="136" height="64" rx="10"/>
+              <rect class="swatch" x="0" y="0" width="7" height="64" rx="3" fill="#8a7a62"/>
+              <text class="tn-name" x="18" y="24">BEARING</text>
+              <text class="tn-cred" x="126" y="24">30 CR</text>
+              <text class="tn-bld" x="18" y="42">LATHE</text>
+              <text class="tn-sub" x="18" y="56">Flip · Steel + Resin</text>
+            </g>
+
+            <!-- COL 6: FINALE -->
+            <g class="tree-node hero" transform="translate(904,196)">
+              <rect width="124" height="72" rx="11"/>
+              <rect class="swatch" x="0" y="0" width="7" height="72" rx="3" fill="#f2b830"/>
+              <text class="tn-name" x="17" y="25">TRUCK</text>
+              <text class="tn-cred" x="115" y="25">55 CR</text>
+              <text class="tn-bld" x="17" y="44">ASSEMBLER</text>
+              <text class="tn-sub" x="17" y="59">Combo ×3</text>
+            </g>
+          </svg>
+        </div>
+        <div class="tree-foot">
+          <span><b>Building</b> shown in cyan · deposit with the listed trick · pick up finished goods at the side Output Bay</span>
+          <span>Ship any item at a <b>Dispatch Terminal</b> (Grind) for CRED · higher combos multiply payout</span>
         </div>
       </div>
     </div>

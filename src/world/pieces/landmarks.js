@@ -4,11 +4,12 @@ import { CELL } from '../../config.js';
 import { toon, neon } from '../../render/toon.js';
 import { material } from '../../render/textures.js';
 import { onFontsReady } from '../../render/labels.js';
-import { heightField, Kit, nextInkId, chamferBox, tiers, lathe, sweep } from './geometry.js';
+import { heightField, Kit, nextInkId, chamferBox } from './geometry.js';
 import { railSegmentGeometry } from './skate.js';
+import { ladle } from './drydock-heroes/ladle.js';
+export { ladleH } from './drydock-heroes/ladle.js';
 
 const path = (pts, kind = 'ledge') => ({ pts, kind });
-const LADLE_W = 6 * CELL, LADLE_D = 10 * CELL, LADLE_R = 3.5, LADLE_LIP = 3.5;
 const POND_W = 10 * CELL, POND_D = 8 * CELL;
 const CRUSH_W = 8 * CELL, CRUSH_D = 10 * CELL;
 const SPUR_W = 6 * CELL, SPUR_D = 18 * CELL, TRACK_Y = 0.25, CAR_Y = 3.2;
@@ -110,9 +111,9 @@ function diagStripes(g, S, stripes) {
 
 // ---------- Signage ----------
 let signMat;
-const SIGN_LABELS = ['DOCK LEDGE', 'THE LADLE', 'COOLING POND', 'CRUSHER ROW', 'THE SPUR'];
+const SIGN_LABELS = ['DOCK LEDGE', 'COOLING POND', 'CRUSHER ROW', 'THE SPUR'];
 const SKY_LABEL = 'SKYLINE SPINE';
-const SIGN_ACCENTS = [P.yellow, P.coral, P.turq, P.tang, P.cyan];
+const SIGN_ACCENTS = [P.yellow, P.turq, P.tang, P.cyan];
 function drawSigns(ctx, W) {
   const H = 256;
   SIGN_LABELS.forEach((t, i) => {
@@ -139,7 +140,7 @@ function drawSigns(ctx, W) {
 }
 function signMaterial() {
   if (signMat) return signMat;
-  const c = document.createElement('canvas'); c.width = 1024; c.height = 1280;
+  const c = document.createElement('canvas'); c.width = 1024; c.height = SIGN_LABELS.length * 256;
   const ctx = c.getContext('2d');
   drawSigns(ctx, 1024);
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
@@ -171,12 +172,6 @@ function signSolids(fw, fd, x, y, z, overhead = false, alongV = false, postHalf 
 }
 // Sign placements, shared by build() and the collision volumes so art and solids never drift apart.
 const STARTER_SIGN = [0, 2.15, 3 * CELL / 2 + 0.6];
-// The Ladle's sign is an overhead gateway over the +z mouth: board bottom ≥ 3.1 m, posts outside the shell
-// (|x| = 6.75 > rolled shoulder 6.31) so the whole 12 m mouth stays open for rolling in and out.
-const LADLE_SIGN = [0, 3.1 + SIGN_H / 2, LADLE_D / 2 + 2.6];
-const LADLE_GATE_POST = LADLE_W / 2 + 0.75;
-// Rear power pod on the -z mouth rides an elevated cradle between two pylons outside the shell.
-const LADLE_POD = { z: -LADLE_D / 2 - 1.15, bottom: 3.0, h: 0.85, pylonX: LADLE_W / 2 + 0.75 };
 const POND_SIGN = [0, 2.4, -POND_D / 2 - 1.6];
 // Crusher Row: turned to run parallel to the car stack, out on the clear west flank behind the cars (u = -1.4),
 // so neither the stair-step manual line nor the boom rail runs into it. Two-sided (readable from the lane and
@@ -184,12 +179,10 @@ const POND_SIGN = [0, 2.4, -POND_D / 2 - 1.6];
 const CRUSH_SIGN = [-CRUSH_W / 2 - 1.4, 2.8, (CARS[0].v0 + CARS.at(-1).v1) / 2 - CRUSH_D / 2, Math.PI / 2];
 const SPUR_SIGN = [-1.4, 4.2, 1.2];
 
-function signBoard(g, index, x, y, z, ry = 0, both = false, po = SIGN_W * SIGN_POST) {
-  const h = SIGN_H, w = SIGN_W;
+function signBoard(g, index, x, y, z, ry = 0, both = false) {
+  const h = SIGN_H, w = SIGN_W, po = w * SIGN_POST;
   // board-local +x (along the sign) and +z (front face normal), turned by ry
   const ax = Math.cos(ry), az = -Math.sin(ry), nx = Math.sin(ry), nz = Math.cos(ry);
-  // Wide gantry: posts stand outside the board, so header + sill beams carry it across.
-  if (po > w / 2) for (const dy of [h / 2 - .1, -h / 2 + .1]) add(g, new THREE.BoxGeometry(2 * po, .2, .2), M.navy, x, y + dy, z - nz * .14, 0, ry, 0);
   add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.navy, x - ax * po, (y + h / 2) / 2, z - az * po, 0, ry, 0);
   add(g, new THREE.BoxGeometry(0.2, y + h / 2, 0.2), M.navy, x + ax * po, (y + h / 2) / 2, z + az * po, 0, ry, 0);
   add(g, new THREE.BoxGeometry(w, h, 0.16), M.ink, x, y, z, 0, ry, 0);
@@ -226,13 +219,6 @@ function hvac(K, x, y, z, ry = 0, color = P.white) {
   K.add(new THREE.CylinderGeometry(.36, .36, .12, 16).translate(.3, .86, 0), { color: P.slateD, at: [x, y, z], rot });
   K.add(new THREE.CylinderGeometry(.3, .3, .02, 16).translate(.3, .93, 0), { color: P.cream, trim: 'grille', scale: .5, at: [x, y, z], rot });
 }
-/** Satellite dish on a short mast. */
-function dish(K, x, y, z, ry = 0) {
-  K.add(new THREE.CylinderGeometry(.06, .06, .7, 8), { color: P.slateD, at: [x, y + .35, z] });
-  const d = lathe([[.02, 0], [.3, .05], [.55, .2], [.58, .22]], 18); d.rotateX(-1.0); d.rotateY(ry);
-  K.add(d, { color: P.white, at: [x, y + .75, z] });
-}
-
 function localPt(def, u, v, y) {
   return new THREE.Vector3(u - def.fw * CELL / 2, y, v - def.fd * CELL / 2);
 }
@@ -248,174 +234,6 @@ function grindTubes(g, def, mat = M.chrome, radius = 0.07) {
   if (!geos.length) return;
   const m = new THREE.Mesh(mergeGeometries(geos), mat); geos.forEach(x => x.dispose());
   m.castShadow = true; g.add(m);
-}
-
-// ---------- The Ladle: white-and-coral half-pipe monument ----------
-export function ladleH(u, v) {
-  const x = Math.abs(u - LADLE_W / 2), inner = LADLE_W / 2 - LADLE_R;
-  if (x <= inner) return 0;
-  const t = Math.min(LADLE_R, x - inner);
-  return Math.min(LADLE_LIP, LADLE_R - Math.sqrt(Math.max(0, LADLE_R ** 2 - t ** 2)));
-}
-
-// Arc samples and analytic normals keep the half-pipe smooth right up to vertical.
-function ladleProfile(radius = LADLE_R) {
-  const points = [], inner = LADLE_W / 2 - LADLE_R, n = 128;
-  for (const side of [-1, 1]) for (let k = 0; k <= n; k++) {
-    const a = (side < 0 ? n - k : k) / n * Math.PI / 2;
-    points.push({ x: side * (inner + radius * Math.sin(a)), y: LADLE_LIP - radius * Math.cos(a), nx: -side * Math.sin(a), ny: Math.cos(a), arc: a * radius });
-  }
-  return points;
-}
-function ladleSurface(profile, outside = false) {
-  const pos = [], uv = [], normals = [], idx = [], hd = LADLE_D / 2;
-  for (const p of profile) for (const z of [-hd, hd]) {
-    pos.push(p.x, p.y, z); uv.push((p.x + p.arc * .25) * .2, (z + hd) * .2);
-    normals.push(p.nx * (outside ? -1 : 1), p.ny * (outside ? -1 : 1), 0);
-  }
-  for (let k = 0; k < profile.length - 1; k++) {
-    const a = k * 2, b = a + 2, c = a + 1, d = b + 1;
-    idx.push(...(outside ? [a, b, c, b, d, c] : [a, c, b, b, c, d]));
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); geo.setIndex(idx);
-  return geo;
-}
-function ladleEnd(inner, outer, z, flip) {
-  const pos = [], uv = [], idx = [];
-  for (let k = 0; k < inner.length; k++) {
-    for (const p of [inner[k], outer[k]]) { pos.push(p.x, p.y, z); uv.push(p.x * .2, p.y * .2); }
-  }
-  for (let k = 0; k < inner.length - 1; k++) {
-    const a = k * 2, b = a + 2, c = a + 1, d = b + 1;
-    idx.push(...(flip ? [a, c, b, b, c, d] : [a, b, c, b, d, c]));
-  }
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
-  geo.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2)); geo.setIndex(idx); geo.computeVertexNormals();
-  return geo;
-}
-/** Thin bands that wrap the outside of the U (proud of the shell by a few cm). */
-function ladleBands(zs, half, radius) {
-  const geos = zs.map(z => {
-    const geo = ladleSurface(ladleProfile(radius), true), pos = geo.attributes.position;
-    for (let k = 0; k < pos.count; k++) pos.setZ(k, z + (k % 2 ? half : -half));
-    return geo;
-  });
-  const merged = mergeGeometries(geos); geos.forEach(geo => geo.dispose());
-  return merged;
-}
-
-// Interior skin: clean white panels with a bold coral centre band and cobalt/cyan end bands.
-// uv.y spans (z + hd) * .2 = 0..4 over the length, so repeat.y = .25 maps the whole ramp once.
-function ladleInteriorTex() {
-  return canvasTex('ladle-in', 256, 1024, (g, W, H) => {
-    g.fillStyle = P.white; g.fillRect(0, 0, W, H);
-    g.fillStyle = 'rgba(127,143,176,.28)';
-    for (const x of [0, W / 2]) g.fillRect(x, 0, 3, H);
-    for (let y = 0; y < H; y += H / 8) g.fillRect(0, y, W, 2);
-    const band = (f0, f1, c) => { g.fillStyle = c; g.fillRect(0, f0 * H, W, (f1 - f0) * H); };
-    band(0.425, 0.575, P.coral);
-    band(0.405, 0.415, P.yellow); band(0.585, 0.595, P.yellow);
-    band(0.455, 0.462, P.white); band(0.538, 0.545, P.white);
-    for (const f of [0.1, 0.86]) { band(f, f + 0.035, P.cobalt); band(f + 0.045, f + 0.053, P.cyan); band(f - 0.018, f - 0.01, P.cyan); }
-  }, { repeat: [1, 0.25] });
-}
-function ladleEndTex() {
-  return canvasTex('ladle-end', 512, 512, (g, S) => {
-    g.fillStyle = P.white; g.fillRect(0, 0, S, S);
-    diagStripes(g, S, [
-      { at: 120, width: 110, color: P.coral },
-      { at: 226, width: 40, color: P.yellow },
-      { at: 290, width: 24, color: P.cobalt },
-      { at: 330, width: 10, color: P.ink },
-    ]);
-  });
-}
-
-let ladleInterior, ladleEndMat;
-function buildLadle(def) {
-  const g = new THREE.Group(), hw = LADLE_W / 2, hd = LADLE_D / 2;
-  const inner = ladleProfile(), outer = ladleProfile(LADLE_R + .18);
-  ladleInterior ??= toon(0xffffff, { map: ladleInteriorTex(), grime: 0.05 });
-  ladleEndMat ??= toon(0xffffff, { map: ladleEndTex(), grime: 0.04 });
-  const skin = add(g, ladleSurface(inner), ladleInterior, 0, 0, 0);
-  skin.name = 'Ladle smooth interior'; skin.userData.ladleInterior = true;
-  add(g, ladleSurface(outer, true), M.white, 0, 0, 0);
-  // Bold coral hoops with cobalt pinstripes wrap the white shell.
-  add(g, ladleBands([-7.2, 0, 7.2], .45, LADLE_R + .22), M.coral, 0, 0, 0);
-  add(g, ladleBands([-7.2 - .72, -7.2 + .72, -.72, .72, 7.2 - .72, 7.2 + .72], .07, LADLE_R + .21), M.cobalt, 0, 0, 0);
-  add(g, ladleEnd(inner, outer, -hd, false), ladleEndMat, 0, 0, 0);
-  add(g, ladleEnd(inner, outer, hd, true), ladleEndMat, 0, 0, 0);
-  // Coral rolled shoulders with cyan LED studs and a glowing rim strip outside the coping.
-  const studs = [];
-  for (const x of [-hw - .13, hw + .13]) {
-    const a = new THREE.Vector3(x, LADLE_LIP - .05, -hd), b = new THREE.Vector3(x, LADLE_LIP - .05, hd);
-    add(g, railSegmentGeometry(a, b, .18), M.coral, 0, 0, 0);
-    for (let k = 0; k < 12; k++) studs.push(new THREE.CylinderGeometry(.05, .05, .07, 6).translate(x, LADLE_LIP + .12, -hd + .7 + k * (LADLE_D - 1.4) / 11));
-    const sx = x + Math.sign(x) * .2;
-    addGlow(g, new THREE.BoxGeometry(.04, .07, LADLE_D - .3), P.cyan, sx, LADLE_LIP - .1, 0);
-    addGlow(g, new THREE.BoxGeometry(.04, .05, LADLE_D - .3), P.coral, sx, LADLE_LIP - .32, 0, 0, 0, 0, 1.5);
-  }
-  addGlow(g, mergeGeometries(studs), P.cyan, 0, 0, 0); studs.forEach(s => s.dispose());
-  grindTubes(g, def, M.chrome, .1);
-  // Flush entry decks sit on the existing flat floor; service ladders stay outside the skate surface.
-  for (const side of [-1, 1]) {
-    const z = side * (hd - .55), x = side * (hw + .24);
-    add(g, new THREE.BoxGeometry(3.8, .035, 1.1), M.slate, 0, .0175, z);
-    add(g, new THREE.BoxGeometry(3.8, .012, .12), M.yellow, 0, .041, z - side * .48);
-    for (const dz of [-.3, .3]) add(g, new THREE.CylinderGeometry(.045, .045, LADLE_LIP + .35, 8), M.slateD, x, (LADLE_LIP + .35) / 2, z + dz);
-    for (let k = 0; k < 11; k++) add(g, new THREE.CylinderGeometry(.035, .035, .6, 8), M.yellow, x, .18 + k * .32, z, Math.PI / 2);
-    // A small cantilevered maintenance landing on each end of the rolled rim.
-    add(g, new THREE.BoxGeometry(.6, .12, 1.1), M.slate, x + side * .24, LADLE_LIP - .06, z);
-  }
-  // Rear power pod + nozzle, slung overhead on a cradle between two monument pylons with glowing tips. Everything
-  // below LADLE_POD.bottom (3.0 m) is open, and the pylons stand outside the shell, so the -z mouth rolls clean.
-  const podZ = LADLE_POD.z, podY = LADLE_POD.bottom + .2 + LADLE_POD.h / 2, px = LADLE_POD.pylonX;
-  add(g, new THREE.BoxGeometry(3.2, LADLE_POD.h, 1.9), M.white, 0, podY, podZ);
-  add(g, new THREE.BoxGeometry(3.24, .2, 1.94), M.coral, 0, podY + .2, podZ);
-  add(g, new THREE.CylinderGeometry(.35, 1.05, 2.4, 8), M.cobalt, 0, podY + .55, -hd - 2.2, 0, 0, Math.PI / 2);
-  addGlow(g, new THREE.CylinderGeometry(.28, .28, .05, 12), P.cyan, -1.23, podY + .55, -hd - 2.2, 0, 0, Math.PI / 2);
-  // Cradle: two cross girders (underside at 3.0 m) spanning pylon to pylon, the pod and nozzle sit on top.
-  for (const dz of [-.75, .75, -1.75]) add(g, new THREE.BoxGeometry(2 * px + .4, .2, .3), M.navy, 0, LADLE_POD.bottom + .1, podZ + dz);
-  for (const x of [-px, px]) {
-    add(g, new THREE.BoxGeometry(.3, .2, 2.85), M.navy, x, LADLE_POD.bottom + .1, podZ - .475);
-    add(g, new THREE.BoxGeometry(.62, .5, .62), M.slateD, x, .25, podZ);
-    add(g, new THREE.BoxGeometry(.46, 5.6, .46), M.white, x, 3.3, podZ);
-    add(g, new THREE.BoxGeometry(.5, .5, .5), M.coral, x, 4.6, podZ);
-    add(g, new THREE.BoxGeometry(.5, .14, .5), M.yellow, x, 5.0, podZ);
-    addGlow(g, new THREE.BoxGeometry(.5, .4, .5), P.cyan, x, 6.3, podZ);
-  }
-  // Power-pod detail: rooftop HVAC + dish, chamfered pylon crowns, feed pipes into the shell.
-  const K = new Kit();
-  hvac(K, -.7, podY + LADLE_POD.h / 2, podZ, 0, P.cream);
-  dish(K, .95, podY + LADLE_POD.h / 2, podZ + .3, 0.6);
-  for (const x of [-2.6, 2.6]) {
-    K.add(chamferBox(.72, .34, .72, .16), { color: P.cobalt, at: [x, 5.82, podZ] });
-    K.add(tiers([[.16, .5], [.08, .9]], 8), { color: P.slateD, at: [x, 6.5, podZ] });
-  }
-  // Feed pipes run overhead from the pod out to the pylons, then down their outer faces (never into the lane).
-  for (const [s, r, dz, col] of [[-1, .14, .6, P.slate], [1, .14, .6, P.slate], [1, .1, -.6, P.yellow]]) {
-    const y = podY + .1;
-    K.add(sweep([[s * 1.6, y, podZ + dz], [s * (px - .3), y, podZ + dz], [s * (px + .35), y - .4, podZ + dz], [s * (px + .35), .3, podZ + dz]], r, 10), { color: col });
-  }
-  for (const s of [-1, 1]) K.add(new THREE.CylinderGeometry(.2, .2, .1, 12).rotateZ(Math.PI / 2), { color: P.coral, at: [s * 1.62, podY + .1, podZ + .6] });
-  kitDone(g, K);
-  signBoard(g, 1, ...LADLE_SIGN, 0, true, LADLE_GATE_POST);
-  return g;
-}
-
-/** Rear pod collision: two pylons outside the shell + the cradle/pod/nozzle as a raised slab (3.0 m clear below). */
-function ladlePodSolids() {
-  const cu = LADLE_W / 2, v = LADLE_POD.z + LADLE_D / 2, px = LADLE_POD.pylonX, pt = .5;
-  const top = LADLE_POD.bottom + 2.25; // nozzle crown / dish tip
-  return [
-    { u0: cu - px - pt, u1: cu - px + pt, v0: v - pt, v1: v + pt, top: 6.6 },
-    { u0: cu + px - pt, u1: cu + px + pt, v0: v - pt, v1: v + pt, top: 6.6 },
-    { u0: cu - px, u1: cu + px, v0: v - 2.15, v1: v + .97, top, bottom: LADLE_POD.bottom },
-  ];
 }
 
 // ---------- Cooling Pond: tiled sunken plaza bowl ----------
@@ -863,20 +681,7 @@ export const LANDMARK_PIECES = {
       return g;
     },
   },
-  ladle: {
-    name: 'The Ladle', fw: 6, fd: 10, category: 'skate', static: true, vert: true, wallride: true,
-    blurb: 'Cracked steel half-pipe. Vert walls, coping on both lips.',
-    height: (u, v) => ladleH(u, v),
-    solids: [
-      ...signSolids(6, 10, ...LADLE_SIGN, true, false, LADLE_GATE_POST),
-      ...ladlePodSolids(),
-    ],
-    grind: [
-      path([[0.1, 0.2, LADLE_LIP], [0.1, LADLE_D - 0.2, LADLE_LIP]], 'coping'),
-      path([[LADLE_W - 0.1, 0.2, LADLE_LIP], [LADLE_W - 0.1, LADLE_D - 0.2, LADLE_LIP]], 'coping'),
-    ],
-    build() { return buildLadle(this); },
-  },
+  ladle,
   coolingPond: {
     name: 'Cooling Pond', fw: 10, fd: 8, category: 'skate', static: true, vert: true,
     blurb: 'Drained kidney bowl. Shallow to deep, coping all around, a raised paver deck to carve off.',
@@ -895,7 +700,7 @@ export const LANDMARK_PIECES = {
       const dot = add(g, new THREE.CircleGeometry(0.55, 32), decalMat(P.coral), center[0], 0.056, center[1], -Math.PI / 2);
       for (const m of [ring, dot]) { m.castShadow = false; m.userData.noOutline = true; }
       grindTubes(g, { ...def, grind: [def.grind[0]] }, M.yellow, 0.08);
-      signBoard(g, 2, ...POND_SIGN);
+      signBoard(g, 1, ...POND_SIGN);
       add(g, new THREE.BoxGeometry(1.1, 0.18, 0.4), M.white, POND_W / 2 - 1.2, 0.1, -POND_D / 2 + 0.6);
       add(g, new THREE.BoxGeometry(1.12, 0.05, 0.42), M.cobalt, POND_W / 2 - 1.2, 0.03, -POND_D / 2 + 0.6);
       // Corner planters with puffy cel shrubs, a pump-house kiosk with roof HVAC, and lamp masts.
@@ -970,7 +775,7 @@ export const LANDMARK_PIECES = {
       K.add(new THREE.BoxGeometry(1.56, .16, 1.76), { color: P.ink, at: [C.x, .08, C.z], rot: [0, yaw, 0] });
       K.add(new THREE.BoxGeometry(1.6, .14, 1.8), { color: P.yellow, at: [C.x, 1.84, C.z], rot: [0, yaw, 0] });
       kitDone(g, K);
-      signBoard(g, 3, ...CRUSH_SIGN, true);
+      signBoard(g, 2, ...CRUSH_SIGN, true);
       return g;
     },
   },
@@ -1023,7 +828,7 @@ export const LANDMARK_PIECES = {
       const kick = heightField(5, kickLen, (u, v) => 1.35 * Math.pow(Math.min(1, v / kickLen), 1.7), 4, 8, M.coral);
       kick.position.set(-SPUR_W / 2 + 2.7, 0, SPUR_D / 2 - kickLen / 2); g.add(kick);
       grindTubes(g, { ...def, grind: def.grind.slice(2) }, M.chrome, 0.06);
-      signBoard(g, 4, ...SPUR_SIGN);
+      signBoard(g, 3, ...SPUR_SIGN);
       for (const x of [-SPUR_W / 2 + 0.4, -SPUR_W / 2 + 5]) {
         add(g, new THREE.BoxGeometry(0.35, 1.6, 0.35), M.yellow, x, 0.8, SPUR_D / 2 - 0.3);
         addGlow(g, new THREE.BoxGeometry(0.36, 0.12, 0.36), P.coral, x, 1.66, SPUR_D / 2 - 0.3);

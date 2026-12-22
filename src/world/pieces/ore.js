@@ -832,7 +832,6 @@ export function buildOreVisuals(ore, baseHeightAt, cellCenter, oreGroup, opts = 
     const S = outline(hx, hz, rnd, blockedLocal);
     const pitInfo = pitBounds(S, cx, cz, by, cl);
     orePits.push(pitInfo);
-    oreRimGrinds.push(...rimGrinds(cx, cz, by, hx, hz, cl));
     const cutterGeo = cutterGeometry(S, hx, hz, 0.004);
     const cutterStencil = new THREE.Mesh(cutterGeo, cutStencilMat);
     cutterStencil.renderOrder = -8;

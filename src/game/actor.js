@@ -41,7 +41,9 @@ export class Actor {
     this.masterwork = {};          // { [itemId]: count } of Masterwork ✦ items in bag (bag stays plain ids)
     this.comboMachines = new Set(); // distinct crafting machines fed this unbroken combo (Hot Circuit)
     this.lastMachine = null;        // last crafting machine object fed (for combo-end energy banking)
-    this.deckPerk = this.deckPerk ?? null; // 'rust' | 'gold' | 'hazard' … set by the deck/shop layer
+    // Level-up perks (upgrades.js apply()): Yard Oxide bonus-item chance, Golden Stoke shipment bonus.
+    this.bonusItemChance = this.bonusItemChance ?? 0;
+    this.goldenStoke = this.goldenStoke ?? false;
     this.lastActivityTime = -Infinity;
     this.lastActivityKind = null;
     this.interactions = 0;
@@ -153,7 +155,7 @@ export class Actor {
   }
 
   /** Rust deck: 35% chance to dig up one extra item on mine/scavenge. */
-  _rustBonus() { return this.deckPerk === 'rust' && Math.random() < 0.35; }
+  _rustBonus() { return this.bonusItemChance > 0 && Math.random() < this.bonusItemChance; }
 
   addItem(it) {
     const cap = this.bagCap ?? BAG_CAP;

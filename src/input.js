@@ -50,7 +50,7 @@ const PAD = {
   spinR: [5],      // RB (air-spin)
   del: [1],
   menu: [9, 16],   // Start / Options (plus Guide fallback)
-  goals: [11], // right-stick click — collapse contracts
+  factory: [11], // RS click (LS + RS is reserved for recording)
   rewind: [4],     // LB while recording
   rush: [10],      // left-stick click in skate mode
 };
@@ -75,6 +75,9 @@ export class Input {
     this.padButtons = [];
     this.prevPadButtons = [];
     this.axes = [0, 0, 0, 0];
+    this.prevAxes = [0, 0, 0, 0];
+    this.prevTrig = [0, 0];
+    this._mouseAt = -Infinity;
     this.lastDevice = 'keyboard';
     this.enabled = true;
     this.now = 0;
@@ -115,15 +118,17 @@ export class Input {
       if (!this.keys.has(e.code)) this.pressedKeys.add(e.code);
       this.keys.add(e.code);
       this.lastDevice = 'keyboard';
+      this._mouseAt = performance.now();
     });
-    window.addEventListener('mousedown', (e) => { if (!this.fromTouch(e)) this.lastDevice = 'keyboard'; });
-    window.addEventListener('wheel', (e) => { if (!this.fromTouch(e)) this.lastDevice = 'keyboard'; }, { passive: true });
+    window.addEventListener('mousedown', (e) => { if (!this.fromTouch(e)) { this.lastDevice = 'keyboard'; this._mouseAt = performance.now(); } });
+    window.addEventListener('wheel', (e) => { if (!this.fromTouch(e)) { this.lastDevice = 'keyboard'; this._mouseAt = performance.now(); } }, { passive: true });
     window.addEventListener('mousemove', (e) => {
       if (this.fromTouch(e)) return;
       const m = this._lastMouse, x = e.clientX, y = e.clientY;
       if (!m) { this._lastMouse = { x, y }; return; }
-      if (Math.hypot(x - m.x, y - m.y) > 6 || Math.hypot(e.movementX || 0, e.movementY || 0) > 6) {
+      if (Math.hypot(x - m.x, y - m.y) > 3 || Math.hypot(e.movementX || 0, e.movementY || 0) > 3) {
         this.lastDevice = 'keyboard';
+        this._mouseAt = performance.now();
         m.x = x; m.y = y;
       }
     });
@@ -137,6 +142,21 @@ export class Input {
     if (e?.pointerType === 'touch' || e?.pointerType === 'pen') return true;
     if (e?.sourceCapabilities?.firesTouchEvents) return true;
     return performance.now() - this._touchStamp < 800;
+  }
+
+  changeMode(mode) {
+    // Do not carry crew or placement taps into a skate trick on the first frame back.
+    this._manualEvent = this._manualFrame = null;
+    this._lastTap = { dir: 0, t: -Infinity };
+    this._upPressT = this._upDouble = this._bonelessUntil = -Infinity;
+    this._lastPress = {};
+    this._doubleFrame.clear();
+    this.factory = mode === 'factory';
+    this.waitForDpad = this.padButtons.slice(12, 16).some(Boolean);
+    if (this.waitForDpad) this.axes[0] = this.axes[1] = 0;
+    for (const action of ['ollie', 'grab', 'flip', 'grind', 'rotate', 'record', 'spinL', 'spinR', 'rewind', 'rush', 'dismount']) {
+      if (this._rawHeld(action) || this.pressed(action)) this.suppress(action);
+    }
   }
 
   /** Call once per frame before reading. */
@@ -153,19 +173,32 @@ export class Input {
         return b.pressed || b.value > 0.5;
       });
       const dz = (v) => (Math.abs(v) < 0.18 ? 0 : v);
-      this.axes = [dz(this.pad.axes[0] || 0), dz(this.pad.axes[1] || 0), dz(this.pad.axes[2] || 0), dz(this.pad.axes[3] || 0)];
+      const rawAxes = [this.pad.axes[0] || 0, this.pad.axes[1] || 0, this.pad.axes[2] || 0, this.pad.axes[3] || 0];
+      this.axes = rawAxes.map(dz);
       // d-pad as stick fallback
       const b = this.padButtons;
-      if (b[12]) this.axes[1] = -1;
-      if (b[13]) this.axes[1] = 1;
-      if (b[14]) this.axes[0] = -1;
-      if (b[15]) this.axes[0] = 1;
-      // any button press, stick motion, or analog trigger pull (triggers are buttons 6 / 7)
-      const trig = (this.pad.buttons[6]?.value ?? 0) > 0.15 || (this.pad.buttons[7]?.value ?? 0) > 0.15;
-      if (this.padButtons.some((x, i) => x && !this.prevPadButtons[i]) || this.axes.some((a) => a !== 0) || trig) this.lastDevice = 'gamepad';
+      if (!b[12] && !b[13] && !b[14] && !b[15]) this.waitForDpad = false;
+      if (!this.factory && !this.waitForDpad) {
+        if (b[12]) this.axes[1] = -1;
+        if (b[13]) this.axes[1] = 1;
+        if (b[14]) this.axes[0] = -1;
+        if (b[15]) this.axes[0] = 1;
+      }
+      // Switch to gamepad only on deliberate input (fresh button press, or strong/changing stick or trigger pull)
+      // so resting analog stick drift never steals focus back from mouse/keyboard.
+      const t6 = this.pad.buttons[6]?.value ?? 0, t7 = this.pad.buttons[7]?.value ?? 0;
+      const btnPress = this.padButtons.some((x, i) => x && !this.prevPadButtons[i]);
+      const quietMouse = performance.now() - this._mouseAt > 350;
+      const stickIntent = rawAxes.some((a, i) => (Math.abs(a) > 0.35 && Math.abs(a - (this.prevAxes[i] || 0)) > 0.06) || (quietMouse && Math.abs(a) > 0.55));
+      const trigIntent = (t6 > 0.35 && t6 - this.prevTrig[0] > 0.05) || (t7 > 0.35 && t7 - this.prevTrig[1] > 0.05);
+      if (btnPress || stickIntent || trigIntent) this.lastDevice = 'gamepad';
+      this.prevAxes = rawAxes;
+      this.prevTrig = [t6, t7];
     } else {
       this.padButtons = [];
       this.axes = [0, 0, 0, 0];
+      this.prevAxes = [0, 0, 0, 0];
+      this.prevTrig = [0, 0];
     }
     this._vFramePress = new Set(this._vPressQ);
     this._vPressQ = [];

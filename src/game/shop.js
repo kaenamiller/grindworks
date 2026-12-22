@@ -1,118 +1,128 @@
-// Skate Shop (CRED upgrades + decks) and rotating bounty board.
-import { ECONOMY } from '../config.js';
+// Skate Shop (pure cosmetics, bought with CRED from Shipping & Bounties) and the rotating bounty board.
+// Performance upgrades live in ./upgrades.js and are earned through Jobs → XP → Level-Ups.
 import * as SkaterModel from '../render/skaterModel.js';
 
-export const UPGRADES = {
-  pop: {
-    name: 'Pop', blurb: 'Higher ollies and launches.',
-    values: [1, 1.08, 1.16, 1.24],
-    costs: [20, 100, 240],
-  },
-  balance: {
-    name: 'Balance', blurb: 'The needle fights you less (lower is easier).',
-    values: [1, 0.88, 0.76, 0.65],
-    costs: [25, 120, 280],
-  },
-  wallride: {
-    name: 'Wallride', blurb: 'Stay on the wall longer.',
-    values: [1, 1.25, 1.5, 1.75],
-    costs: [25, 110, 250],
-  },
-  speed: {
-    name: 'Top Speed', blurb: 'Push a little faster.',
-    values: [1, 1.06, 1.12, 1.18],
-    costs: [20, 90, 220],
-  },
-  bag: {
-    name: 'Bigger Bag', blurb: 'Carry more cargo through the gates.',
-    values: [ECONOMY.bagStart, ECONOMY.bagStart + 2, ECONOMY.bagStart + 4, ECONOMY.bagMax],
-    costs: [30, 100, 240],
-  },
-  cloning: {
-    name: 'Shift Cloning',
-    blurb: 'Unlock CLONE in the Crew panel to spawn phase-shifted twins of your best Ghosts (max 1 → 2 per line).',
-    values: [0, 1, 2],
-    costs: [140, 320],
-  },
-};
-
+/** Board decks: 100% cosmetic underside graphics. */
 export const DECKS = [
-  { id: 'stock', name: 'Stock', cost: 0, blurb: 'Balanced factory blank.', swatch: '#634832' },
-  { id: 'hazard', name: 'Hazard', cost: 60, blurb: 'Caution stripes · +40% machine Overclock time.', swatch: '#d08a32' },
-  { id: 'zine', name: 'Zine', cost: 120, blurb: 'Punk collage · +50% Special duration & +1.5s combo grace.', swatch: '#282a27' },
-  { id: 'rust', name: 'Rust', cost: 200, blurb: 'Yard oxide · 35% chance for +1 bonus mined/scavenged item.', swatch: '#79492e' },
-  { id: 'gold', name: 'Gold', cost: 500, blurb: 'Show-off leaf · ×5 stoke cap & +25% CRED on 4×+ shipments.', swatch: '#c5a44f' },
+  { id: 'stock', name: 'Stock', cost: 0, blurb: 'Raw maple factory blank with a stamped GRINDWORKS logo.', swatch: '#634832' },
+  { id: 'hazard', name: 'Hazard', cost: 60, blurb: 'Black-and-amber caution stripes, straight off the forklift lane.', swatch: '#d08a32' },
+  { id: 'cyan', name: 'Drydock Cyan', cost: 80, blurb: 'Harbor cyan with white waterline bands and a rivet grid.', swatch: '#24c8f0' },
+  { id: 'zine', name: 'Zine', cost: 120, blurb: 'Photocopied punk collage: torn scraps, red tape, NO SHIFT.', swatch: '#282a27' },
+  { id: 'ember', name: 'Foundry Ember', cost: 160, blurb: 'Molten orange pour fading into a glowing cinder base.', swatch: '#f06438' },
+  { id: 'rust', name: 'Rust', cost: 200, blurb: 'Yard oxide blooms over bare steel with chrome rivets.', swatch: '#79492e' },
+  { id: 'chrome', name: 'Skyway Chrome', cost: 320, blurb: 'Brushed chrome with a cyan skyline glint across the deck.', swatch: '#dce7f2' },
+  { id: 'gold', name: 'Gold', cost: 450, blurb: 'Show-off gold leaf, hammered and flaking at the edges.', swatch: '#c5a44f' },
+].map((d) => ({ ...d, img: deckImg(d.id) }));
+
+/** Illustrated deck art, relative to the Vite base (public/textures/decks/<id>.webp). */
+export function deckImg(id) { return `textures/decks/${id}.webp`; }
+
+/** Price of any rider you didn't pick as your starting skater. */
+export const RIDER_COST = 250;
+/** Unlockable skaters: the rigged roster from skaterModel (portrait thumbs live in public/models/riders/). */
+export const RIDERS = SkaterModel.RIDERS.map((r) => ({ id: r.id, name: r.name, blurb: r.tagline, cost: RIDER_COST,
+  img: r.thumb, accent: r.accent }));
+
+/** Grind Spark Trails: tint the player's grind sparks (`hex` is 0xRRGGBB; prism cycles hue). */
+export const TRAILS = [
+  { id: 'gold', name: 'Classic Gold', cost: 0, blurb: 'Hot yellow factory sparks.', swatch: '#ffd23b', hex: 0xffd23b },
+  { id: 'cyan', name: 'Arc Cyan', cost: 75, blurb: 'Electric arc-welder blue.', swatch: '#24e8ff', hex: 0x24e8ff },
+  { id: 'magenta', name: 'Ore Plasma', cost: 140, blurb: 'Pink ore-seam plasma.', swatch: '#ff4fd8', hex: 0xff4fd8 },
+  { id: 'coral', name: 'Foundry Spark', cost: 180, blurb: 'Coral slag off the pour.', swatch: '#ff6a3d', hex: 0xff6a3d },
+  { id: 'mint', name: 'Overdrive Mint', cost: 240, blurb: 'Overdrive-green coolant flash.', swatch: '#4dffb4', hex: 0x4dffb4 },
+  { id: 'prism', name: 'Prismatic', cost: 400, blurb: 'Full rainbow, cycling as you grind.', prism: true,
+    swatch: 'linear-gradient(135deg,#ff4f6a,#ffd23b,#4dffb4,#24c8f0,#b48cff)', hex: 0xffffff },
 ];
+
+const DECK_IDS = new Set(DECKS.map((d) => d.id));
+const TRAIL_IDS = new Set(TRAILS.map((t) => t.id));
+const RIDER_IDS = new Set(RIDERS.map((r) => r.id));
 
 export class Shop {
   constructor() {
-    this.levels = { pop: 0, balance: 0, wallride: 0, speed: 0, bag: 0, cloning: 0 };
     this.ownedDecks = new Set(['stock']);
     this.deck = 'stock';
+    this.ownedTrails = new Set(['gold']);
+    this.trail = 'gold';
+    // the starting skater is free; the rest of the roster unlocks for RIDER_COST each
+    this.ownedRiders = new Set([SkaterModel.getRiderId()]);
   }
 
-  mods() {
-    return {
-      pop: UPGRADES.pop.values[this.levels.pop] ?? 1,
-      balance: UPGRADES.balance.values[this.levels.balance] ?? 1,
-      wallride: UPGRADES.wallride.values[this.levels.wallride] ?? 1,
-      speed: UPGRADES.speed.values[this.levels.speed] ?? 1,
-    };
-  }
-
-  bagCap() { return UPGRADES.bag.values[this.levels.bag] ?? ECONOMY.bagStart; }
+  trailDef() { return TRAILS.find((t) => t.id === this.trail) || TRAILS[0]; }
 
   apply(game) {
     if (!game) return;
-    const mods = this.mods();
-    if (game.skater) game.skater.mods = { ...(game.skater.mods || {}), ...mods };
-    if (game.actor) game.actor.bagCap = this.bagCap();
     SkaterModel.setDeckGraphic?.(game.model, this.deck);
-    game.maxClonesPerGhost = UPGRADES.cloning.values[this.levels.cloning] ?? 0;
-    if (game.skater) game.skater.deckPerk = this.deck;
-    if (game.actor) {
-      game.actor.deckPerk = this.deck;
-      game.actor.overclockMul = this.deck === 'hazard' ? 1.4 : 1;
-      game.actor.stokeCap = this.deck === 'gold' ? 5 : 4;
-    }
+    game.sparkTrail = this.trailDef();
   }
 
-  buyUpgrade(id, stats, game) {
-    const def = UPGRADES[id];
+  _buy(list, owned, id, stats) {
+    const def = list.find((d) => d.id === id);
     if (!def) return { ok: false, reason: 'unknown' };
-    const lv = this.levels[id] || 0;
-    if (lv >= def.values.length - 1) return { ok: false, reason: 'max' };
-    const cost = def.costs[lv];
-    if (!stats.spend(cost)) return { ok: false, reason: 'cred', cost };
-    this.levels[id] = lv + 1;
-    this.apply(game);
-    game?.saveSoon?.();
-    return { ok: true, cost, level: this.levels[id], value: def.values[this.levels[id]] };
+    let bought = false;
+    if (!owned.has(id)) {
+      if (def.cost && !stats?.spend?.(def.cost)) return { ok: false, reason: 'cred', cost: def.cost };
+      owned.add(id);
+      bought = true;
+    }
+    return { ok: true, def, bought };
   }
 
   buyDeck(id, stats, game) {
-    const def = DECKS.find((d) => d.id === id);
-    if (!def) return { ok: false, reason: 'unknown' };
-    if (!this.ownedDecks.has(id)) {
-      if (def.cost && !stats.spend(def.cost)) return { ok: false, reason: 'cred', cost: def.cost };
-      this.ownedDecks.add(id);
-    }
+    const r = this._buy(DECKS, this.ownedDecks, id, stats);
+    if (!r.ok) return r;
     this.deck = id;
     this.apply(game);
     game?.saveSoon?.();
-    return { ok: true };
+    return r;
   }
+
+  buyTrail(id, stats, game) {
+    const r = this._buy(TRAILS, this.ownedTrails, id, stats);
+    if (!r.ok) return r;
+    this.trail = id;
+    this.apply(game);
+    game?.saveSoon?.();
+    return r;
+  }
+
+  /** Buy (RIDER_COST) or equip a skater; equipping hot-swaps the live 3D model without touching run state. */
+  buyRider(id, stats, game) {
+    const r = this._buy(RIDERS, this.ownedRiders, id, stats);
+    if (!r.ok) return r;
+    if (game?.setRider) game.setRider(id);
+    else SkaterModel.setRiderId(id);
+    game?.saveSoon?.();
+    return r;
+  }
+
+  /** The equipped skater lives on the player (`game.riderId` / save `player.rider`); this mirrors it. */
+  riderId(game) { return game?.riderId || SkaterModel.getRiderId(); }
 
   serialize() {
-    return { levels: { ...this.levels }, decks: [...this.ownedDecks], deck: this.deck };
+    return { decks: [...this.ownedDecks], deck: this.deck, trails: [...this.ownedTrails], trail: this.trail,
+      riders: [...this.ownedRiders] };
   }
 
-  load(d) {
-    if (!d) return this;
-    this.levels = { pop: 0, balance: 0, wallride: 0, speed: 0, bag: 0, cloning: 0, ...(d.levels || {}) };
-    this.ownedDecks = new Set(d.decks?.length ? d.decks : ['stock']);
+  /** `rider` = the save's equipped `player.rider`, always granted so older saves never lock out their skater. */
+  load(d, { rider = null } = {}) {
+    const equipped = RIDER_IDS.has(rider) ? rider : null;
+    if (!d) {
+      if (equipped) this.ownedRiders = new Set([equipped]);
+      return this;
+    }
+    if (Array.isArray(d.riders)) this.ownedRiders = new Set(d.riders.filter((id) => RIDER_IDS.has(id)));
+    else this.ownedRiders = new Set(); // pre-rider save: only the skater they were already riding
+    if (equipped) this.ownedRiders.add(equipped);
+    if (!this.ownedRiders.size) this.ownedRiders.add(SkaterModel.DEFAULT_RIDER_ID);
+    this.ownedDecks = new Set((Array.isArray(d.decks) ? d.decks : []).filter((id) => DECK_IDS.has(id)));
     this.ownedDecks.add('stock');
-    this.deck = d.deck || 'stock';
+    this.deck = this.ownedDecks.has(d.deck) ? d.deck : 'stock';
+    this.ownedTrails = new Set((Array.isArray(d.trails) ? d.trails : []).filter((id) => TRAIL_IDS.has(id)));
+    this.ownedTrails.add('gold');
+    this.trail = this.ownedTrails.has(d.trail) ? d.trail : 'gold';
+    // Pre-split saves still carry `levels` (old CRED stat upgrades): kept so main.js can migrate them into Upgrades.
+    if (d.levels && typeof d.levels === 'object') this.legacyLevels = { ...d.levels };
     return this;
   }
 }
@@ -231,6 +241,7 @@ export function attachShop(game, existing) {
   game.bounties = bounties;
   bounties.progression = game.progression;
   shop.apply(game);
+  game.upgrades?.apply?.(game);
   game.hud?.bindShop?.(shop, bounties);
   return shop;
 }

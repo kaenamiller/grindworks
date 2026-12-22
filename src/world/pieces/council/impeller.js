@@ -202,7 +202,7 @@ function build() {
 
 export const IMPELLER_HUB = {
   impellerHub: {
-    name: 'The Impeller', fw: 4, fd: 4, category: 'skate', color: amber,
+    name: 'The Impeller', fw: 4, fd: 4, category: 'skate', static: true, color: amber,
     blurb: 'Flush 4-blade propeller hub — curved bank-kicker petals, 1.2 m manual boss cap, and 4 spiral hubba grind lips.',
     height, grind, build,
   },

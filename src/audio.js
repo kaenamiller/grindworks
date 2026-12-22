@@ -11,6 +11,19 @@ const WHEELBASE = 0.55;
 
 function nowSafe(ctx) { return ctx?.currentTime ?? 0; }
 
+// Dedupe & cancel prior scheduled ramps before scheduling a new setTargetAtTime.
+// Uses cancelAndHoldAtTime (no stale main-thread param.value step clicks).
+const _paramCache = new WeakMap();
+function setTarget(param, value, t, tau, eps = 1e-4) {
+  if (!param || !Number.isFinite(value)) return;
+  const prev = _paramCache.get(param);
+  if (prev !== undefined && Math.abs(prev - value) <= eps) return;
+  _paramCache.set(param, value);
+  if (param.cancelAndHoldAtTime) param.cancelAndHoldAtTime(t);
+  else param.cancelScheduledValues(t);
+  param.setTargetAtTime(value, t, tau);
+}
+
 export class Sfx {
   constructor() {
     this.ctx = null;
@@ -36,6 +49,8 @@ export class Sfx {
     this._lastMode = 'ground';
     this._lastSpeed = 0;
     this._airLaunchSpeed = 0;
+    this._listenerUpSet = false;
+    this._lastListener = { x: 0, y: 1.5, z: 0 };
   }
 
   bindBgm(bgm) { this._bgm = bgm; }
@@ -43,8 +58,17 @@ export class Sfx {
   // The game owns one context, even when a consumer needs it before SFX starts.
   ensureContext() {
     if (!this.ctx) {
-      try { this.ctx = new (window.AudioContext || window.webkitAudioContext)(); }
-      catch { return null; }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return null;
+      try { this.ctx = new AC({ latencyHint: 'playback' }); }
+      catch {
+        try { this.ctx = new AC(); } catch { return null; }
+      }
+      this.ctx.addEventListener?.('statechange', () => {
+        if (!this.ctx) return;
+        if (this.ctx.state === 'running') this._bgm?.kick?.();
+        else if (this.ctx.state === 'interrupted') console.warn('[GW audio] context interrupted');
+      });
       this._initGraph();
     }
     return this.ctx;
@@ -98,7 +122,7 @@ export class Sfx {
   _applyMaster() {
     if (!this.ctx || !this.master) return;
     const t = nowSafe(this.ctx);
-    this.master.gain.setTargetAtTime(this._enabled ? 0.5 * this.volume : 0, t, 0.04);
+    setTarget(this.master.gain, this._enabled ? 0.5 * this.volume : 0, t, 0.04);
   }
 
   setVolume(v) {
@@ -170,8 +194,9 @@ export class Sfx {
     if (!this.boardBus || !this.ctx) return;
     const t = this.ctx.currentTime;
     const g = this.boardBus.gain;
-    g.cancelScheduledValues(t);
-    g.setValueAtTime(level, t);
+    if (g.cancelAndHoldAtTime) g.cancelAndHoldAtTime(t);
+    else g.cancelScheduledValues(t);
+    g.setTargetAtTime(level, t, 0.005);
     g.setTargetAtTime(1, t + dur, 0.045);
   }
 
@@ -189,6 +214,7 @@ export class Sfx {
     g.gain.setValueAtTime(Math.max(0.0001, vol), at);
     g.gain.exponentialRampToValueAtTime(0.001, at + Math.max(0.008, dur));
     src.connect(f); f.connect(g); g.connect(dest || this.master);
+    src.onended = () => { try { src.disconnect(); f.disconnect(); g.disconnect(); } catch { /* */ } };
     try { src.start(at); src.stop(at + dur + 0.03); } catch { /* */ }
   }
 
@@ -203,6 +229,7 @@ export class Sfx {
     g.gain.setValueAtTime(Math.max(0.0001, vol), at);
     g.gain.exponentialRampToValueAtTime(0.001, at + dur);
     o.connect(g); g.connect(dest || this.master);
+    o.onended = () => { try { o.disconnect(); g.disconnect(); } catch { /* */ } };
     try { o.start(at); o.stop(at + dur + 0.02); } catch { /* */ }
   }
 
@@ -226,8 +253,8 @@ export class Sfx {
       pipe: [880, 9],
     };
     const [hz, q] = table[this._grindKind] || table.rail;
-    f.frequency.setTargetAtTime(hz, t, 0.05);
-    f.Q.setTargetAtTime(q, t, 0.05);
+    setTarget(f.frequency, hz, t, 0.05, 0.5);
+    setTarget(f.Q, q, t, 0.05, 0.01);
   }
 
   _grindClank() {
@@ -251,16 +278,16 @@ export class Sfx {
     this._wallOn = !!on;
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
-    this._wall.g.gain.setTargetAtTime(this._live() && on ? 0.09 : 0, t, 0.04);
+    setTarget(this._wall.g.gain, this._live() && on ? 0.09 : 0, t, 0.04);
     if (on) {
-      this._wall.f.frequency.setTargetAtTime(950 + Math.random() * 200, t, 0.08);
+      setTarget(this._wall.f.frequency, 950 + Math.random() * 200, t, 0.08, 1);
     }
   }
 
   lipStall(on) {
     this._lipOn = !!on;
     if (!this.ctx) return;
-    this._lip.g.gain.setTargetAtTime(this._live() && on ? 0.06 : 0, this.ctx.currentTime, 0.05);
+    setTarget(this._lip.g.gain, this._live() && on ? 0.06 : 0, this.ctx.currentTime, 0.05);
   }
 
   setLoops(rollAmt, grindAmt) {
@@ -327,6 +354,8 @@ export class Sfx {
 
     this._lastMode = mode;
     this._lastSpeed = speed;
+    this._loopRoll = 0;
+    this._loopGrind = 0;
     this._applySkateLoops();
   }
 
@@ -337,7 +366,7 @@ export class Sfx {
     const st = this._skate;
     const speed = st?.speed || 0;
     const mode = st?.mode;
-    const derivedRoll = mode === 'ground' ? Math.min(1, speed / 15) : 0;
+    const derivedRoll = (mode === 'ground' || mode === 'drum') ? Math.min(1, speed / 15) : 0;
     const rollAmt = Math.max(this._loopRoll, derivedRoll);
     const grindAmt = Math.max(this._loopGrind, mode === 'grind' ? 1 : 0);
 
@@ -359,26 +388,26 @@ export class Sfx {
       }
     }
 
-    this.roll.g.gain.setTargetAtTime(rollGain, t, 0.05);
-    this.roll.f.frequency.setTargetAtTime(Math.max(80, rollHz), t, 0.1);
+    setTarget(this.roll.g.gain, rollGain, t, 0.05, 0.001);
+    setTarget(this.roll.f.frequency, Math.max(80, rollHz), t, 0.1, 2);
 
     const grindVol = this._grindKind === 'ledge' ? 0.22 : this._grindKind === 'pipe' ? 0.14 : 0.18;
-    this.grind.g.gain.setTargetAtTime(on * grindAmt * grindVol, t, 0.03);
-    this._wall.g.gain.setTargetAtTime(on && this._wallOn ? 0.09 : 0, t, 0.04);
-    this._lip.g.gain.setTargetAtTime(on && this._lipOn ? 0.06 : 0, t, 0.05);
+    setTarget(this.grind.g.gain, on * grindAmt * grindVol, t, 0.03, 0.001);
+    setTarget(this._wall.g.gain, on && this._wallOn ? 0.09 : 0, t, 0.04, 0.001);
+    setTarget(this._lip.g.gain, on && this._lipOn ? 0.06 : 0, t, 0.05, 0.001);
 
     if (!this._carveTap) return;
 
     const carveHiss = st && mode === 'ground'
       ? on * this._carve * Math.min(1, speed / 11) * Math.min(1, rollAmt * 1.4) * 0.045
       : 0;
-    this._carveTap.g.gain.setTargetAtTime(carveHiss, t, 0.08);
-    this._carveTap.f.frequency.setTargetAtTime(1600, t, 0.12);
+    setTarget(this._carveTap.g.gain, carveHiss, t, 0.08, 0.001);
+    setTarget(this._carveTap.f.frequency, 1600, t, 0.12, 1);
 
     const brakeHz = 1800 + Math.min(1, speed / 14) * 600;
-    this._brakeTap.f.frequency.setTargetAtTime(brakeHz, t, 0.06);
-    this._brakeTap.f.Q.setTargetAtTime(6 + Math.min(6, speed * 0.2), t, 0.08);
-    this._brakeTap.g.gain.setTargetAtTime(on * this._brakeAmt * 0.09 * Math.min(1, speed / 9), t, 0.06);
+    setTarget(this._brakeTap.f.frequency, brakeHz, t, 0.06, 5);
+    setTarget(this._brakeTap.f.Q, 6 + Math.min(6, speed * 0.2), t, 0.08, 0.1);
+    setTarget(this._brakeTap.g.gain, on * this._brakeAmt * 0.09 * Math.min(1, speed / 9), t, 0.06, 0.001);
 
     let wheelsGain = 0;
     let wheelsHz = 1100;
@@ -394,8 +423,8 @@ export class Sfx {
       wheelsHz = 1180 + Math.sin(t * 13.5) * 90 * wob;
     }
     const wheelTau = (st && mode === 'air') ? 0.08 : 0.03;
-    this._wheels.g.gain.setTargetAtTime(wheelsGain, t, wheelTau);
-    this._wheels.f.frequency.setTargetAtTime(wheelsHz, t, 0.1);
+    setTarget(this._wheels.g.gain, wheelsGain, t, wheelTau, 0.001);
+    setTarget(this._wheels.f.frequency, wheelsHz, t, 0.1, 4);
   }
 
   _seamClick(gainMul = 1, when) {
@@ -417,11 +446,12 @@ export class Sfx {
     if (!this.ctx) return;
     const t = this.ctx.currentTime;
     for (const n of [this.roll, this.grind, this._wall, this._lip, this._carveTap, this._brakeTap, this._wheels, this._wind, this._traffic]) {
-      n?.g.gain.setTargetAtTime(0, t, 0.04);
+      setTarget(n?.g.gain, 0, t, 0.04);
     }
-    for (const v of this._machines.values()) v.g.gain.setTargetAtTime(0, t, 0.05);
-    this._rain?.bed.gain.setTargetAtTime(0, t, 0.05);
-    this._rain?.patter.gain.setTargetAtTime(0, t, 0.05);
+    for (const v of this._machines.values()) setTarget(v.g.gain, 0, t, 0.05);
+    setTarget(this._rain?.bed.gain, 0, t, 0.05);
+    setTarget(this._rain?.patter.gain, 0, t, 0.05);
+    setTarget(this._train?.g.gain, 0, t, 0.05);
   }
 
   // ---------- ambience ----------
@@ -449,8 +479,8 @@ export class Sfx {
     if (!this.ctx || !this._wind) return;
     const t = this.ctx.currentTime;
     const v = on && this._enabled ? 1 : 0;
-    this._wind.g.gain.setTargetAtTime(v * AMB_VOL, t, 0.4);
-    this._traffic.g.gain.setTargetAtTime(v * AMB_VOL * 0.7, t, 0.5);
+    setTarget(this._wind.g.gain, v * AMB_VOL, t, 0.4);
+    setTarget(this._traffic.g.gain, v * AMB_VOL * 0.7, t, 0.5);
   }
 
   updateAmbience(dt, listener) {
@@ -460,9 +490,9 @@ export class Sfx {
     this._ambT += dt;
     const t = this.ctx.currentTime;
     const gust = 0.55 + 0.45 * Math.sin(this._ambT * 0.17) * Math.sin(this._ambT * 0.07);
-    this._wind.f.frequency.setTargetAtTime(220 + gust * 520, t, 0.6);
-    this._wind.g.gain.setTargetAtTime(this._enabled ? AMB_VOL * (0.7 + gust * 0.5) : 0, t, 0.4);
-    this._traffic.g.gain.setTargetAtTime(this._enabled ? AMB_VOL * 0.55 : 0, t, 0.5);
+    setTarget(this._wind.f.frequency, 220 + gust * 520, t, 0.6, 4);
+    setTarget(this._wind.g.gain, this._enabled ? AMB_VOL * (0.7 + gust * 0.5) : 0, t, 0.4, 0.001);
+    setTarget(this._traffic.g.gain, this._enabled ? AMB_VOL * 0.55 : 0, t, 0.5, 0.001);
 
     this._nextEvent -= dt;
     if (this._nextEvent <= 0 && this._enabled) {
@@ -502,19 +532,23 @@ export class Sfx {
   _listen(pos, yaw = 0) {
     const L = this.ctx.listener;
     const x = pos.x ?? 0, y = pos.y ?? 1.5, z = pos.z ?? 0;
+    this._lastListener.x = x; this._lastListener.y = y; this._lastListener.z = z;
     const fx = Math.sin(yaw), fz = Math.cos(yaw);
     try {
+      // Plain .value writes keep AudioListener on Chromium's cheap k-rate path (no per-sample a-rate panning).
       if (L.positionX) {
-        const t = this.ctx.currentTime;
-        L.positionX.setTargetAtTime(x, t, 0.05);
-        L.positionY.setTargetAtTime(y, t, 0.05);
-        L.positionZ.setTargetAtTime(z, t, 0.05);
-        L.forwardX.setTargetAtTime(fx, t, 0.05);
-        L.forwardY.setTargetAtTime(0, t, 0.05);
-        L.forwardZ.setTargetAtTime(fz, t, 0.05);
-        L.upX.setValueAtTime(0, t);
-        L.upY.setValueAtTime(1, t);
-        L.upZ.setValueAtTime(0, t);
+        L.positionX.value = x;
+        L.positionY.value = y;
+        L.positionZ.value = z;
+        L.forwardX.value = fx;
+        L.forwardY.value = 0;
+        L.forwardZ.value = fz;
+        if (!this._listenerUpSet) {
+          this._listenerUpSet = true;
+          L.upX.value = 0;
+          L.upY.value = 1;
+          L.upZ.value = 0;
+        }
       } else {
         L.setPosition(x, y, z);
         L.setOrientation(fx, 0, fz, 0, 1, 0);
@@ -562,17 +596,20 @@ export class Sfx {
     }[kind] || ['bandpass', 400, 1, 0.06];
     const [type, hz, q, vol] = spec;
     v.f.type = type;
-    v.f.frequency.setTargetAtTime(hz, t, 0.08);
-    v.f.Q.setTargetAtTime(q, t, 0.08);
+    _paramCache.delete(v.f.frequency);
+    _paramCache.delete(v.f.Q);
+    setTarget(v.f.frequency, hz, t, 0.08, 1);
+    setTarget(v.f.Q, q, t, 0.08, 0.01);
     v.baseVol = vol;
   }
 
-  _panTo(panner, pos, t) {
+  _panTo(panner, pos) {
     try {
+      // Plain .value writes keep PannerNode k-rate (avoids per-sample a-rate panning cost).
       if (panner.positionX) {
-        panner.positionX.setTargetAtTime(pos.x, t, 0.05);
-        panner.positionY.setTargetAtTime(pos.y ?? 1.2, t, 0.05);
-        panner.positionZ.setTargetAtTime(pos.z, t, 0.05);
+        panner.positionX.value = pos.x;
+        panner.positionY.value = pos.y ?? 1.2;
+        panner.positionZ.value = pos.z;
       } else panner.setPosition(pos.x, pos.y ?? 1.2, pos.z);
     } catch { /* */ }
   }
@@ -584,7 +621,7 @@ export class Sfx {
     const t = this.ctx.currentTime;
     const lx = listenerPos?.x ?? 0, ly = listenerPos?.y ?? 1.5, lz = listenerPos?.z ?? 0;
     if (!this._enabled) {
-      for (const v of this._machines.values()) v.g.gain.setTargetAtTime(0, t, 0.05);
+      for (const v of this._machines.values()) setTarget(v.g.gain, 0, t, 0.05);
       return;
     }
     const ranked = [];
@@ -603,7 +640,7 @@ export class Sfx {
     const idle = [];
     for (const [id, v] of [...this._machines]) {
       if (!keepIds.has(id)) {
-        v.g.gain.setTargetAtTime(0, t, 0.08);
+        setTarget(v.g.gain, 0, t, 0.08);
         v.id = null;
         this._machines.delete(id);
         idle.push(v);
@@ -635,20 +672,32 @@ export class Sfx {
         vol *= 0.85 + 0.2 * Math.sin(t * 11);
       }
       const near = Math.max(0.25, 1 - item.dist / 80);
-      v.g.gain.setTargetAtTime(vol * near, t, 0.06);
+      setTarget(v.g.gain, vol * near, t, 0.06, 0.002);
     }
     void dt;
   }
 
   craft(kind, pos) {
     if (!this._live()) return;
+    if (pos) {
+      const L = this._lastListener;
+      const dist = Math.hypot((pos.x ?? 0) - L.x, (pos.y ?? 1) - L.y, (pos.z ?? 0) - L.z);
+      if (dist > 75) return;
+    }
     this._resume();
     const c = this.ctx, t = c.currentTime;
     const o = c.createOscillator(), g = c.createGain();
     const panner = c.createPanner();
     panner.panningModel = 'equalpower';
     panner.refDistance = 8;
-    this._panTo(panner, pos || { x: 0, y: 1, z: 0 }, t);
+    const px = pos?.x ?? 0, py = pos?.y ?? 1, pz = pos?.z ?? 0;
+    try {
+      if (panner.positionX) {
+        panner.positionX.setValueAtTime(px, t);
+        panner.positionY.setValueAtTime(py, t);
+        panner.positionZ.setValueAtTime(pz, t);
+      } else panner.setPosition(px, py, pz);
+    } catch { /* */ }
     const hz = { smelter: 520, press: 180, mill: 880, foundry: 240, drawer: 640, lathe: 1100, winder: 400, assembler: 330 }[kind] || 440;
     o.type = 'triangle';
     o.frequency.setValueAtTime(hz, t);
@@ -656,7 +705,8 @@ export class Sfx {
     g.gain.setValueAtTime(0.12, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + 0.22);
     o.connect(g); g.connect(panner); panner.connect(this.master);
-    o.start(t); o.stop(t + 0.25);
+    o.onended = () => { try { o.disconnect(); g.disconnect(); panner.disconnect(); } catch { /* */ } };
+    try { o.start(t); o.stop(t + 0.25); } catch { /* */ }
     this.tone(hz * 0.5, 0.07, 'square', 0.04);
     this.tone(96, 0.1, 'sine', 0.07, -38); // mechanical clunk as the item lands on the side Output Bay
   }
@@ -679,7 +729,8 @@ export class Sfx {
     g.gain.setValueAtTime(vol, t);
     g.gain.exponentialRampToValueAtTime(0.001, t + dur);
     o.connect(g); g.connect(this.master);
-    o.start(t); o.stop(t + dur + 0.02);
+    o.onended = () => { try { o.disconnect(); g.disconnect(); } catch { /* */ } };
+    try { o.start(t); o.stop(t + dur + 0.02); } catch { /* */ }
   }
 
   pop(ch = 0.5) {
@@ -778,6 +829,7 @@ export class Sfx {
 
   /** Spatial freight rumble + optional horn. Pass `null` to silence. */
   setTrain(pos, { horn = false } = {}) {
+    if (!this._train && !pos) return;
     this.init();
     if (!this.ctx) return;
     this._resume();
@@ -803,11 +855,11 @@ export class Sfx {
     }
     const t = this.ctx.currentTime;
     if (!pos || !this._enabled) {
-      this._train.g.gain.setTargetAtTime(0, t, 0.12);
+      setTarget(this._train.g.gain, 0, t, 0.12);
       return;
     }
     this._panTo(this._train.panner, { x: pos.x, y: pos.y ?? 3, z: pos.z }, t);
-    this._train.g.gain.setTargetAtTime(0.16, t, 0.08);
+    setTarget(this._train.g.gain, 0.16, t, 0.08);
     if (horn) this._trainHorn();
   }
 
@@ -823,7 +875,8 @@ export class Sfx {
       g.gain.exponentialRampToValueAtTime(0.09, t + delay + 0.04);
       g.gain.exponentialRampToValueAtTime(0.0001, t + delay + dur);
       o.connect(g); g.connect(this._train.panner);
-      o.start(t + delay); o.stop(t + delay + dur + 0.02);
+      o.onended = () => { try { o.disconnect(); g.disconnect(); } catch { /* */ } };
+      try { o.start(t + delay); o.stop(t + delay + dur + 0.02); } catch { /* */ }
     };
     blast(172, 0, 0.85);
     blast(148, 0.12, 1.05);
@@ -837,16 +890,17 @@ export class Sfx {
    * droplet "tocks" rolled off well below the harsh band.
    */
   setRain(amt = 0) {
+    const a = Math.max(0, Math.min(1, amt));
+    if (!this._rain && a <= 0) return;
     this.init();
     if (!this.ctx) return;
     this._resume();
     if (!this._rain) this._rain = this._buildRain();
-    const a = Math.max(0, Math.min(1, amt));
     const on = this._enabled && a > 0;
     const t = this.ctx.currentTime;
     // Peak ~0.045 (bed) + ~0.03 (patter) → a comfortable, subtle wash.
-    this._rain.bed.gain.setTargetAtTime(on ? a * 0.045 : 0, t, 0.6);
-    this._rain.patter.gain.setTargetAtTime(on ? a * 0.03 : 0, t, 0.6);
+    setTarget(this._rain.bed.gain, on ? a * 0.045 : 0, t, 0.6, 0.0005);
+    setTarget(this._rain.patter.gain, on ? a * 0.03 : 0, t, 0.6, 0.0005);
     this._rainAmt = a;
   }
 
@@ -897,6 +951,21 @@ export class Sfx {
     const patter = c.createGain(); patter.gain.value = 0;
     dropSrc.connect(dlp); dlp.connect(patter); patter.connect(this.master);
     return { bed, patter, srcs: [bedSrc, dropSrc] };
+  }
+
+  /** Crisp arcade "plop/chime" when a flying sticker lands in the bag, trick meter, or CRED chip. */
+  stickerCollect(kind = 'bag') {
+    if (!this._live()) return;
+    if (kind === 'bag') {
+      this.tone(520, 0.055, 'triangle', 0.09);
+      setTimeout(() => this.tone(780, 0.075, 'sine', 0.08), 35);
+    } else if (kind === 'energy') {
+      this.tone(660, 0.05, 'triangle', 0.085);
+      setTimeout(() => this.tone(990, 0.07, 'triangle', 0.075), 32);
+    } else {
+      this.tone(880, 0.05, 'triangle', 0.08);
+      setTimeout(() => this.tone(1320, 0.08, 'sine', 0.075), 36);
+    }
   }
 
   cred(n = 1) {

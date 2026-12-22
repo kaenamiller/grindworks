@@ -257,7 +257,7 @@ function build() {
 
 export const SLIPWAY_WAYS = {
   slipwayWays: {
-    name: 'Slipway Launch Ways', fw, fd, category: 'skate', ramp: true, color: amber,
+    name: 'Slipway Launch Ways', fw, fd, category: 'skate', static: true, ramp: true, color: amber,
     blurb: 'Twin downhill ship-launch rails with a mid-slope keel-cradle manual/kicker and a splash-apron distance kicker.',
     height, grind, build,
   },

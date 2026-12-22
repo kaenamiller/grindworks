@@ -118,7 +118,7 @@ export class Stats {
   /**
    * Ship `n` of `it`. opts: { masterworkN, spurExpress }.
    * Masterwork ✦ items count 2× toward shipped totals and pay 3× CRED; Freight Rush pays 2.5×;
-   * Spur Express pays 1.5×; Gold deck at ×4+ pays 1.25×.
+   * Spur Express pays 1.5×; Golden Stoke (level-up perk) at ×4+ pays 1.25×.
    */
   ship(it, n, actor, opts = {}) {
     opts = opts || {};
@@ -137,7 +137,7 @@ export class Stats {
     const rushing = this.isRushActive();
     if (rushing) { bonus *= 2.5; this.rush.shipped += n; }
     if (opts.spurExpress) bonus *= 1.5;
-    if (actor?.deckPerk === 'gold' && (actor.mult || 1) >= 4) bonus *= 1.25;
+    if (actor?.goldenStoke && (actor.mult || 1) >= 4) bonus *= 1.25;
     const cred = Math.round(value * ((n - mw) + mw * 3) * bonus);
     this.cred = (this.cred || 0) + cred;
     if (actor?.isGhost) this.ghostShipped = (this.ghostShipped || 0) + n;

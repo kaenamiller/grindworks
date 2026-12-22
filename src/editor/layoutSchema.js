@@ -12,6 +12,7 @@ export const STATIC_TYPES = [
   'turbineHusk', 'anchorCradle',
   'starterSpot', 'ladle', 'coolingPond', 'crusherRow', 'theSpur', 'skylineSpine',
   'drydockHull', 'gantryCrane', 'caissonGate', 'ledge',
+  'riggersHarp', 'tailshaftHelix', 'impellerHub', 'hullStitcher', 'slipwayWays', 'mooringHawser',
   'inversionDock', 'pressureIris', 'spinCastDrum', 'walkingBeam',
 ];
 
@@ -36,8 +37,7 @@ const STATIC_FIELDS = { type: 1, i: 1, j: 1, rot: 1, note: 1 };
 export const STARTER_TYPES = [
   'rail', 'kicker', 'quarter', 'railCurve', 'railDown', 'bank', 'funbox', 'spine', 'hubba', 'kinkRail', 'rainbowRail',
   'manualPad', 'wallride', 'magLift', 'quarterCornerIn', 'quarterCornerOut', 'catwalkRail', 'pyramidHip', 'rollIn',
-  'curvedWall', 'euroGap', 'riggersHarp', 'tailshaftHelix', 'impellerHub', 'hullStitcher', 'slipwayWays',
-  'mooringHawser',
+  'curvedWall', 'euroGap',
 ];
 /** Feature lists (top level): ore pits (MAP.ore), starter skate pieces (MAP.starter), trick-gated resource nodes
  *  (MAP.resources) and terrain-baked launch kickers (terrain.js KICKERS). */

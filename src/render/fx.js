@@ -69,6 +69,7 @@ export class FX {
     this.scene = scene;
     this.pops = [];
     this.ghostPopsEnabled = true;
+    this.playerSink = null; // (text, color, item, flavor) => void — player popups route here when set
     this.density = 1; // spark density (graphics Effects setting)
     // Spark particles: CPU-simulated, drawn as one instanced draw of small camera-facing quads.
     // (They were GL_POINTS: 0.22 m world-sized HDR x2 squares with no size cap, so a spark near the lens was a
@@ -119,7 +120,10 @@ export class FX {
 
   pop(x, y, z, text, color, isGhost = false, item = null, flavor = null) {
     if (isGhost && !this.ghostPopsEnabled) return;
-    const col = color ?? (item ? ITEMS[item].css : flavor ? FLAVORS[flavor].color : '#ffd624');
+    const col = color ?? (item ? ITEMS[item]?.css : flavor ? FLAVORS[flavor]?.color : null) ?? '#ffd624';
+    // Player popups become screen-space stickers that ride the skater's head and fly into the HUD
+    // (main.js wires this to hud.popEvent); ghost popups stay world-space sprites so you can watch the crew.
+    if (!isGhost && this.playerSink) { this.playerSink(text, col, item, flavor); return; }
     const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: popTexture(text, col), transparent: true, depthWrite: false, depthTest: false }));
     const sc = isGhost ? 1.6 : 2.4;
     s.scale.set(sc, sc * (72 / 320), 1);

@@ -71,7 +71,7 @@ export class RadioDrops {
     if (!this.enabled || !g.started || g.paused) return false;
     if (g.broadcast?.active) return false;
     if (g.tutorial && !g.tutorial.done && !g.tutorial.skipped) return false;
-    if (g.hud?.bookOpen || g.hud?.shopOpen || g.hud?.ghostMgrOpen) return false;
+    if (g.hud?.bookOpen || g.hud?.shopOpen || g.mode === 'factory') return false;
     if (g.sfx?.enabled === false || g.bgm?.muted) return false;
     return performance.now() / 1000 - this.lastAt >= ADLIB_TUNING.minGap;
   }

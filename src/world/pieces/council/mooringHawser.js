@@ -195,7 +195,7 @@ function build() {
 
 export const MOORING_HAWSER = {
   mooringHawser: {
-    name: 'Mooring Hawser Winch Line', fw, fd, category: 'skate', color: cyan,
+    name: 'Mooring Hawser Winch Line', fw, fd, category: 'skate', static: true, color: cyan,
     blurb: 'Catenary mooring cable climbing from rail height to 2.6 m catwalk decks with an uphill induction pulse.',
     height: () => 0, solids, grind, build,
   },

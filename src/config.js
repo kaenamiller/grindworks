@@ -54,16 +54,16 @@ export const BONELESS = {
 };
 
 export const REVERT = {
-  window: 0.25,        // trigger timing either side of vert touchdown
+  window: 0.42,        // trigger timing either side of vert touchdown
   duration: 0.24,      // stance pivot animation
-  manualWindow: 0.45,  // seconds to link a manual after a scoring revert
+  manualWindow: 0.95,  // seconds to link a manual after a scoring revert
 };
 
 // THPS-style Up-Down / Down-Up manual taps (stick, d-pad, W/S, arrows)
 export const MANUAL_TAP = {
-  window: 0.28,         // max seconds between the two taps
-  threshold: 0.55,      // stick deflection that counts as a tap
-  airBuffer: 0.35,      // a tap this long before landing rolls straight into the manual
+  window: 0.42,         // max seconds between the two taps
+  threshold: 0.45,      // stick deflection that counts as a tap
+  airBuffer: 0.48,      // a tap this long before landing rolls straight into the manual
 };
 
 // Off-board Walk / Caveman mode (THUG)
@@ -107,7 +107,7 @@ export const BALANCE = {
 };
 
 export const RECORD_HZ = 60;
-export const MAX_RECORD_SECONDS = 120;
+export const MAX_RECORD_SECONDS = 40; // base Ghost loop limit (upgradable via Longer Ghost Tape: 60s / 80s / 100s)
 export const LOOP_CLOSE_DIST = 4.5;
 export const BAG_CAP = 6;
 

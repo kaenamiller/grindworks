@@ -50,11 +50,14 @@ function installPose(shot, world) {
       }
       const p = find(world, MARKS.includes(type) ? type : 'ladle');
       if (p) {
-        if (high) lookAt(this, p.cx, 1.2, p.cz, 6, 28);
+        if (type === 'ladle') {
+          const y = p.y0 ?? 0;
+          this.position.set(p.cx + 24, y + (high ? 24 : 11), p.cz + 11);
+          this.lookAt(p.cx, y + 5.5, p.cz);
+        } else if (high) lookAt(this, p.cx, 1.2, p.cz, 6, 28);
         else if (type === 'theSpur') lookAt(this, p.cx, 1.2, p.cz, 16, 7);
         else if (type === 'crusherRow') lookAt(this, p.cx, 1.1, p.cz, 14, 6);
         else if (type === 'coolingPond') lookAt(this, p.cx, 1.3, p.cz, 14, 6.5);
-        else if (type === 'ladle') lookAt(this, p.cx, 1.8, p.cz, 16, 8.5);
         else if (type === 'skylineSpine') {
           // side-on to the transfer line (along the crest) so both faces + the arch read in profile
           const along = p.rot % 2 ? [0, 1] : [1, 0], y0 = p.y0 ?? 0;
@@ -100,9 +103,9 @@ function occupancy(world) {
 
 function mathChecks() {
   const fails = [];
-  if (Math.abs(ladleH(0, 10) - 3.5) > 0.05 || ladleH(6, 10) > 0.05) fails.push('ladle U profile');
-  const lip = ladleH(11.88, 10), back = ladleH(11.63, 10);
-  if ((lip - back) / 0.25 < 1.6) fails.push(`ladle lip slope ${(lip - back) / 0.25}`);
+  if (Math.abs(ladleH(0, 10) - 3.1) > 0.05 || ladleH(8, 10) > 0.05) fails.push('ladle U profile');
+  const lip = ladleH(14.4, 10), back = ladleH(14.15, 10);
+  if ((lip - back) / 0.25 < 2.5) fails.push(`ladle lip slope ${(lip - back) / 0.25}`);
   if (pondH(10, 8) > 0.2) fails.push('pond floor should be flat');
   if (crushH(1.5, 8) < 1) fails.push('car stack height');
   if (Math.abs(spurH(8.4, 11.2) - 3.2) > 0.05) fails.push('boxcar roof height');
@@ -122,10 +125,10 @@ function physics(world, game) {
   world.rebuildGraph();
   const ladle = find(world, 'ladle');
   if (ladle && game?.skater) {
-    const w = world.toWorld(ladle, 11.82, LADLE_D / 2);
+    const w = world.toWorld(ladle, 8, LADLE_D / 2);
     const sk = game.skater;
     sk.pos.set(w.x, world.heightAt(w.x, w.z), w.z);
-    sk.heading = sk.bodyYaw = Math.PI / 2;
+    sk.heading = sk.bodyYaw = Math.PI / 2 + ladle.rot * Math.PI / 2;
     sk.speed = 16; sk.mode = 'ground'; sk.vy = 0; sk.vert = null;
     let air = 0;
     for (let k = 0; k < 180; k++) {
@@ -134,9 +137,10 @@ function physics(world, game) {
       if (sk.mode === 'air' && sk.airTime > 0.05 && sk.vy < 0 && world.heightAt(sk.pos.x, sk.pos.z) >= sk.pos.y - 0.05) break;
     }
     if (air < 0.6) fails.push(`ladle airtime ${air.toFixed(2)}s`);
-    const cope = world.toWorld(ladle, 0.1, LADLE_D / 2);
-    sk.pos.set(cope.x, 3.55 + (ladle.y0 ?? 0), cope.z); // landmarks now sit on their terrain tier
-    sk.mode = 'air'; sk.speed = 12; sk.vy = 0; sk.heading = 0;
+    sk.vert = null;
+    const cope = world.toWorld(ladle, 1.6, LADLE_D / 2);
+    sk.pos.set(cope.x, ladleH(1.6, 10) + .05 + (ladle.y0 ?? 0), cope.z); // landmarks now sit on their terrain tier
+    sk.mode = 'air'; sk.speed = 12; sk.vy = 0; sk.heading = ladle.rot * Math.PI / 2;
     const snapped = sk.tryGrind(idle, false);
     if (!snapped || sk.mode !== 'grind') fails.push('coping did not snap');
   }

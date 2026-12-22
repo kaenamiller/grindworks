@@ -94,7 +94,7 @@ function texture(kind) {
   textures.set(kind, t); return t;
 }
 
-const DECKS = new Set(['stock', 'hazard', 'zine', 'rust', 'gold']);
+const DECKS = new Set(['stock', 'hazard', 'zine', 'rust', 'gold', 'cyan', 'ember', 'chrome']);
 function deckTexture(id) {
   if (id === 'stock') return texture('deck');
   const key = `deck:${id}`;
@@ -103,7 +103,7 @@ function deckTexture(id) {
   const c = document.createElement('canvas'); c.width = 128; c.height = 256;
   const g = c.getContext('2d'); let seed = 183;
   const rnd = () => { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; };
-  g.fillStyle = { hazard: '#ffb81c', zine: '#1d2230', rust: '#b8532a', gold: '#f0c43c' }[id]; g.fillRect(0, 0, 128, 256);
+  g.fillStyle = { hazard: '#ffb81c', zine: '#1d2230', rust: '#b8532a', gold: '#f0c43c', cyan: '#24c8f0', ember: '#f06438', chrome: '#dce7f2' }[id]; g.fillRect(0, 0, 128, 256);
   if (id === 'hazard') {
     g.fillStyle = '#1b1f29';
     for (let y = -160; y < 280; y += 42) { g.beginPath(); g.moveTo(0, y); g.lineTo(128, y + 100); g.lineTo(128, y + 122); g.lineTo(0, y + 22); g.fill(); }
@@ -117,17 +117,90 @@ function deckTexture(id) {
   } else if (id === 'rust') {
     for (let i = 0; i < 65; i++) { g.fillStyle = i % 2 ? '#e07a32' : '#5e3c28'; g.beginPath(); g.arc(rnd() * 128, rnd() * 256, 3 + rnd() * 16, 0, Math.PI * 2); g.fill(); }
     for (const x of [11, 117]) for (const y of [12, 244]) { g.fillStyle = '#d4dae6'; g.beginPath(); g.arc(x, y, 3, 0, Math.PI * 2); g.fill(); }
+  } else if (id === 'cyan') {
+    // Drydock Cyan: harbor-blue hull, white waterline bands, rivet grid
+    const grad = g.createLinearGradient(0, 0, 0, 256); grad.addColorStop(0, '#5ee0ff'); grad.addColorStop(1, '#0f8fb8');
+    g.fillStyle = grad; g.fillRect(0, 0, 128, 256);
+    g.fillStyle = '#f4fbff'; for (const y of [34, 46, 204, 216]) g.fillRect(0, y, 128, 6);
+    g.fillStyle = 'rgba(8,40,58,.55)'; for (let y = 64; y < 196; y += 16) for (let x = 12; x < 128; x += 26) { g.beginPath(); g.arc(x, y, 2.2, 0, Math.PI * 2); g.fill(); }
+  } else if (id === 'ember') {
+    // Foundry Ember: molten pour fading into a cinder base
+    const grad = g.createLinearGradient(0, 0, 0, 256); grad.addColorStop(0, '#ffd24a'); grad.addColorStop(0.45, '#f06438'); grad.addColorStop(1, '#3a1410');
+    g.fillStyle = grad; g.fillRect(0, 0, 128, 256);
+    for (let i = 0; i < 70; i++) { g.fillStyle = i % 3 ? 'rgba(255,214,90,.75)' : 'rgba(255,120,40,.85)'; g.beginPath(); g.arc(rnd() * 128, 120 + rnd() * 136, 0.8 + rnd() * 2.4, 0, Math.PI * 2); g.fill(); }
+    g.strokeStyle = 'rgba(255,236,170,.55)'; g.lineWidth = 3; g.beginPath(); g.moveTo(64, 0); for (let y = 0; y <= 140; y += 10) g.lineTo(64 + Math.sin(y * 0.09) * 10, y); g.stroke();
+  } else if (id === 'chrome') {
+    // Skyway Chrome: brushed steel with a cyan skyline glint
+    const grad = g.createLinearGradient(0, 0, 128, 256); grad.addColorStop(0, '#f4f8fc'); grad.addColorStop(0.5, '#9aa8b8'); grad.addColorStop(1, '#e6edf4');
+    g.fillStyle = grad; g.fillRect(0, 0, 128, 256);
+    for (let y = 0; y < 256; y += 2) { g.fillStyle = `rgba(${rnd() > .5 ? '255,255,255' : '40,52,66'},${0.04 + rnd() * 0.06})`; g.fillRect(0, y, 128, 1); }
+    g.fillStyle = '#24c8f0'; let x = 0;
+    while (x < 128) { const w = 8 + rnd() * 12, h = 14 + rnd() * 36; g.fillRect(x, 196 - h, w - 2, h); x += w; }
+    g.fillRect(0, 196, 128, 3);
+    g.fillStyle = 'rgba(255,255,255,.7)'; g.beginPath(); g.moveTo(0, 60); g.lineTo(128, 20); g.lineTo(128, 32); g.lineTo(0, 72); g.fill();
   } else {
     for (let i = 0; i < 100; i++) { g.fillStyle = i % 3 ? '#ffe066' : '#c99c28'; g.fillRect(rnd() * 128, rnd() * 256, 8 + rnd() * 20, 5 + rnd() * 14); }
   }
-  g.save(); g.translate(64, 128); g.rotate(-Math.PI / 2); g.fillStyle = id === 'gold' ? '#181c26' : '#fff8e8';
+  g.save(); g.translate(64, 128); g.rotate(-Math.PI / 2); g.fillStyle = id === 'gold' || id === 'chrome' ? '#181c26' : '#fff8e8';
   g.font = 'bold 21px monospace'; g.textAlign = 'center'; g.fillText(id === 'rust' ? 'GW / 04' : 'GRINDWORKS', 0, 7); g.restore();
   for (let i = 0; i < 140; i++) { g.strokeStyle = rnd() > .5 ? 'rgba(21,23,28,.22)' : 'rgba(255,248,225,.30)'; const x = rnd() * 128, y = rnd() * 256; g.beginPath(); g.moveTo(x, y); g.lineTo(x + rnd() * 9 - 4, y + rnd() * 35); g.stroke(); }
   const t = new THREE.CanvasTexture(c); t.colorSpace = THREE.SRGBColorSpace; t.anisotropy = 4;
   textures.set(key, t); return t;
 }
 
-const deckMaterial = id => toon(0xffffff, { map: deckTexture(id), wear: 0.04, roughness: 0.88, grime: 0.12 });
+/** Vite base URL (same resolution the rider GLBs use), so public/ assets load under any deploy prefix. */
+const assetBase = () => ((typeof import.meta !== 'undefined' && import.meta.env?.BASE_URL) || './');
+/** Illustrated deck art (public/textures/decks/<id>.webp, 384×576, 2:3). */
+export const deckArtUrl = id => `${assetBase()}textures/decks/${DECKS.has(id) ? id : 'stock'}.webp`;
+// The art is 2:3 but the deck footprint is ~0.32×1.08 (≈1:3.4): show the centre 60% of the width (a mild cover crop,
+// close to the Skate Shop's 1:2.2 preview) and let the length stretch the remaining ~1.35×.
+const DECK_ART_CROP_X = 0.6;
+const deckArt = new Map();       // id -> loaded THREE.Texture (instant re-equip)
+const deckArtLoads = new Map();  // id -> Promise<THREE.Texture | null>
+let deckLoader = null;
+/** Load (once) and cache a deck's illustrated WebP. Resolves null off-DOM or on failure (placeholder stays). */
+export function loadDeckArt(id) {
+  id = DECKS.has(id) ? id : 'stock';
+  if (deckArt.has(id)) return Promise.resolve(deckArt.get(id));
+  if (deckArtLoads.has(id)) return deckArtLoads.get(id);
+  if (typeof document === 'undefined') return Promise.resolve(null);
+  deckLoader ??= new THREE.TextureLoader();
+  const p = deckLoader.loadAsync(deckArtUrl(id)).then(tex => {
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    // deckBottom UVs: u = (x + 0.16) / 0.32, v = (z + 0.54) / 1.08 with +z = nose, and the underside seen from below
+    // (nose up) has +x on the right. flipY = true puts the image's top row at v = 1 → artwork upright, nose-first, unmirrored.
+    tex.flipY = true;
+    tex.repeat.set(DECK_ART_CROP_X, 1);
+    tex.offset.set((1 - DECK_ART_CROP_X) / 2, 0);
+    tex.generateMipmaps = true;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.needsUpdate = true;
+    deckArt.set(id, tex);
+    return tex;
+  }).catch(err => {
+    deckArtLoads.delete(id);
+    console.warn(`[skater] deck art "${id}" unavailable, keeping procedural graphic:`, err?.message ?? err);
+    return null;
+  });
+  deckArtLoads.set(id, p);
+  return p;
+}
+/** Warm every deck's art (Skate Shop open) so switching graphics is instant. */
+export const preloadDeckArt = () => Promise.all([...DECKS].map(loadDeckArt));
+
+// One material per deck id: starts on the synchronous procedural canvas, then swaps to the illustrated WebP in place.
+const deckMats = new Map();
+function deckMaterial(id) {
+  id = DECKS.has(id) ? id : 'stock';
+  let mat = deckMats.get(id);
+  if (mat) return mat;
+  const art = deckArt.get(id);
+  mat = toon(0xffffff, { map: art || deckTexture(id), wear: 0.04, roughness: 0.88, grime: 0.12, noCache: true });
+  deckMats.set(id, mat);
+  if (!art) loadDeckArt(id).then(tex => { if (tex && mat.map !== tex) { mat.map = tex; mat.needsUpdate = true; } });
+  return mat;
+}
 /** Glowing cyan wraparound comms visor (own primitive in the GLB so it can emit). */
 const visorMaterial = () => toon(LOOK.lens, { emissive: LOOK.lens, emissiveIntensity: 0.55, wear: 0, grime: 0, roughness: 0.3 });
 

@@ -99,8 +99,8 @@ export const CLIPS = {
       { t: 25.0, p: [-22, 6, 98], l: [2, 1, 108], fov: 58 },       // down along the waterfront quay
       // "Lay a rail across the seams... ship it off the dock": ore pit → build plaza → out along the Harbor Pier
       { t: 26.6, p: [-6, 8, 88], l: [12, 1, 124], fov: 56 },
-      { t: 29.0, p: [26, 8, 100], l: [13, 3, 130], fov: 56 },     // the terminal framed in the Drydock portal arch
-      { t: 31.2, p: [29, 6.5, 120], l: [13, 5, 132], fov: 54 },   // tracking down the pier's east side (arch x <= 25,
+      { t: 29.0, p: [23, 8, 100], l: [13, 3, 130], fov: 56 },     // the terminal framed in the Drydock portal arch
+      { t: 31.2, p: [25, 6.5, 120], l: [13, 5, 132], fov: 54 },   // tracking down the pier's east side (inside the arch x 6..28,
       { t: 33.4, p: [29, 7, 140], l: [14, 2, 147], fov: 54 },     //   terminal x <= 18, crane legs x 36): pier-end quarter
       // "Land a clean loop... Wake up the whole bay": rising panorama, east → north → west
       { t: 35.8, p: [30, 24, 152], l: [96, -3, 60], fov: 56 },    // up out over the water, behind the crane

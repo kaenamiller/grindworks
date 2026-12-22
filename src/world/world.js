@@ -31,14 +31,20 @@ const WALL_SUPPORT_PROBES = [.35, .75, 1].flatMap(r => Array.from({ length: 16 }
 const rollerMatrix = new THREE.Matrix4(), rollerRotation = new THREE.Matrix4();
 const guideTint = new THREE.Color();
 
-function grindContact(A, B, x, y, z, maxH, yBelow, yAbove) {
+function grindContact(A, B, x, y, z, maxH, yBelow, yAbove, dir = null) {
   const abx = B.x - A.x, abz = B.z - A.z;
   const L2 = abx * abx + abz * abz;
   const t = THREE.MathUtils.clamp(L2 > 0 ? ((x - A.x) * abx + (z - A.z) * abz) / L2 : 0, 0, 1);
   const px = A.x + abx * t, pz = A.z + abz * t, py = A.y + (B.y - A.y) * t;
   const dist = Math.hypot(x - px, z - pz), dy = y - py;
   if (dist > maxH || dy < -yBelow || dy > yAbove) return null;
-  return { t, x: px, y: py, z: pz, dist, dy, score: dist + Math.abs(dy) * 0.3 };
+  let alignPen = 0;
+  if (dir && L2 > 1e-6) {
+    const invL = 1 / Math.sqrt(L2);
+    const align = Math.abs((abx * dir.x + abz * dir.z) * invL); // 1 = parallel, 0 = perpendicular
+    alignPen = (1 - align) * 0.85;
+  }
+  return { t, x: px, y: py, z: pz, dist, dy, score: dist + Math.abs(dy) * 0.3 + alignPen };
 }
 
 /** Factory signature conveyor: eased belt speed + brightness; scrolls its own texture clone (no extra draws). */
@@ -1121,61 +1127,12 @@ export class World {
 
   ensureGraph() { if (this._dirtyRails) this.rebuildGraph(); }
 
-  /** Nearest point on any grindable edge. */
-  nearestGrind(x, y, z, maxH = 1.4, yBelow = 1.4, yAbove = 2.6) {
-    return this._nearestGrind(x, y, z, maxH, yBelow, yAbove);
+  /** Nearest point on any grindable edge (`dir`: optional unit {x,z} skater heading to prefer parallel rails). */
+  nearestGrind(x, y, z, maxH = 1.4, yBelow = 1.4, yAbove = 2.6, dir = null) {
+    return this._nearestGrind(x, y, z, maxH, yBelow, yAbove, null, dir);
   }
 
-  /**
-   * Nearest point-top Natas Spin cap (bollardLine heads, column tops, ringPylons, lamps, and
-   * compact scenery bollards/posts whose top is 0.6–5.0 m above ground with footprint <= 1.4 m).
-   */
-  nearestNatasCap(x, y, z, radius = 1.6) {
-    let best = null;
-    const consider = (cx, cy, cz, kind, piece = null) => {
-      if (!this.inBounds(cx, cz) || !this.isZoneUnlockedAt(cx, cz)) return;
-      const hd = Math.hypot(cx - x, cz - z);
-      if (hd > radius) return;
-      const dy = y - cy;
-      if (dy < -1.2 || dy > 1.8) return;
-      const score = hd + Math.abs(dy) * 0.25;
-      if (!best || score < best.score) best = { x: cx, y: cy, z: cz, dist: hd, score, kind, piece };
-    };
-    const pad = radius + 2;
-    const near = this._piecesInAABB({ minX: x - pad, maxX: x + pad, minZ: z - pad, maxZ: z + pad });
-    for (const p of near) {
-      if (p.type === 'bollardLine') {
-        const y0 = p.y0 ?? 0;
-        for (const v of [0.8, 5.0, 9.2]) {
-          const cy = y0 + 0.72 + (1.15 - 0.72) * (1 - ((v - 5) / 4.2) ** 2);
-          const w = this.toWorld(p, 1, v);
-          consider(w.x, cy, w.z, 'bollard', p);
-        }
-      } else if (p.type === 'column') {
-        const w = this.toWorld(p, CELL / 2, CELL / 2);
-        consider(w.x, (p.y0 ?? 0) + 6.5, w.z, 'column', p);
-      }
-    }
-    for (const pylon of RING_PYLONS ?? []) {
-      consider(pylon.x, pylon.y + 11, pylon.z, 'pylon', null);
-    }
-    for (const lamp of SCENERY?.LAMPS ?? []) {
-      consider(lamp.x, lamp.y + 9.6, lamp.z, 'lamp', null);
-    }
-    const solids = this.terrain?.solids;
-    if (solids) {
-      for (const sd of solids) {
-        if (Math.abs(sd.cx - x) > radius + 1 || Math.abs(sd.cz - z) > radius + 1) continue;
-        if (sd.hu * 2 > 1.4 || sd.hv * 2 > 1.4) continue;
-        const relTop = sd.top - this.baseHeightAt(sd.cx, sd.cz);
-        if (relTop < 0.6 || relTop > 5.0) continue;
-        consider(sd.cx, sd.top, sd.cz, 'post', null);
-      }
-    }
-    return best;
-  }
-
-  _nearestGrind(x, y, z, maxH, yBelow, yAbove, kind = null) {
+  _nearestGrind(x, y, z, maxH, yBelow, yAbove, kind = null, dir = null) {
     this.ensureGraph();
     const { nodes, edges } = this.graph;
     let best = null;
@@ -1188,7 +1145,7 @@ export class World {
     for (const k of candidates) {
       const e = edges[k];
       if (kind && e.kind !== kind) continue;
-      const hit = grindContact(nodes[e.a].p, nodes[e.b].p, x, y, z, maxH, yBelow, yAbove);
+      const hit = grindContact(nodes[e.a].p, nodes[e.b].p, x, y, z, maxH, yBelow, yAbove, dir);
       if (hit && (!best || hit.score < best.score)) { hit.edge = k; best = hit; }
     }
     return best;
@@ -1372,7 +1329,10 @@ export class World {
           part.instanceMatrix.needsUpdate = true;
         }
       }
-      if (p.label) this.drawLabel(p);
+      if (p.label) {
+        p._labelT = (p._labelT ?? 0) - dt;
+        if (p._labelT <= 0) { p._labelT = 0.25; this.drawLabel(p); }
+      }
     }
     for (const p of this.motionPieces) for (const part of p.animations) if (part.userData.machineMotion.kind === 'conveyor') animateConveyor(part, part.userData.machineMotion, true, dt);
     for (const p of this.animatedPieces) if (p.mesh) p.def.animate(p.mesh, this.time);
@@ -1382,7 +1342,7 @@ export class World {
   drawLabel(p) {
     const info = machineLabelInfo(p.machine);
     const starve = info.status.starve;
-    const key = `${info.inputs.map(i => `${i.item}:${i.have}/${i.need}`).join('|')}|${info.output.item}:${info.output.have}|${info.energy.map(e => Math.floor(e.have)).join(',')}|${info.busy ? Math.floor(info.progress * 30) : -1}|${info.status.text}|${starve?.kind}:${Math.floor(starve?.seconds ?? 0)}|${info.contents?.map(i => `${i.item}:${i.have}`).join(',')}`;
+    const key = `${info.inputs.map(i => `${i.item}:${i.have}/${i.need}`).join('|')}|${info.output.item}:${info.output.have}|${info.energy.map(e => Math.floor(e.have)).join(',')}|${info.busy ? Math.floor(info.progress * 5) : -1}|${info.status.text}|${starve?.kind}:${Math.floor(starve?.seconds ?? 0)}|${info.contents?.map(i => `${i.item}:${i.have}`).join(',')}`;
     p.label.draw(key, (g, w, h) => {
       g.fillStyle = 'rgba(22,28,26,.97)'; roundRect(g, 3, 3, w - 6, h - 6, 5); g.fill();
       g.strokeStyle = '#8d8975'; g.lineWidth = 2; g.stroke();

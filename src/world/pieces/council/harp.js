@@ -157,7 +157,7 @@ function build() {
 
 export const RIGGERS_HARP = {
   riggersHarp: {
-    name: "Rigger's Harp", fw, fd, category: 'skate', color: cyan,
+    name: "Rigger's Harp", fw, fd, category: 'skate', static: true, color: cyan,
     blurb: 'Five stepped stay-cable rails — hop across all five strings to play a rising pentatonic arpeggio.',
     height, grind, build,
   },

@@ -137,7 +137,7 @@ function build() {
 
 export const HULL_STITCHER = {
   hullStitcher: {
-    name: 'Hull Stitcher', fw, fd, category: 'skate', wallride: true, color: coral,
+    name: 'Hull Stitcher', fw, fd, category: 'skate', static: true, wallride: true, color: coral,
     blurb: 'Automated hull-welding corridor — six staggered rising wallride shields with top coping rails and a central recovery seam.',
     height, grind, build,
   },

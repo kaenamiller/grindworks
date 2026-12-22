@@ -2,15 +2,16 @@
 import { FLAVORS, FLAVOR_HUD, ITEMS, BAG_CAP, PHYS } from '../config.js';
 import { PIECES, PIECE_ORDER } from '../world/pieces.js';
 import { GOALS, RUSH_TOKEN_EVERY } from '../game/stats.js';
-import { RECIPES, stokeFactor } from '../game/machines.js';
-import { Progression, STARTING_PIECES, ZONE_LABELS, pieceLook, STASH_META } from '../game/progression.js';
-import { Shop, BountyBoard, UPGRADES, DECKS, attachShop } from '../game/shop.js';
+import { RECIPES, stokeFactor, machineLabelInfo, OVERCLOCK_NAMES, IN_CAP, OUT_CAP } from '../game/machines.js';
+import { Progression, STARTING_PIECES, ZONE_LABELS, pieceLook } from '../game/progression.js';
+import { Shop, BountyBoard, DECKS, TRAILS, RIDERS as SHOP_RIDERS, attachShop } from '../game/shop.js';
+import { preloadDeckArt } from '../render/skaterModel.js';
 import { Tutorial, attachTutorial, STEPS } from '../game/tutorial.js';
 import * as GhostMod from '../game/ghosts.js';
-import { machineLabelInfo } from '../game/machines.js';
 import { getPieceIcon, warmPieceIcons } from './pieceIcons.js';
 import { Vector3 } from 'three';
 import { guideAction } from '../game/guide.js';
+import { PopLayer } from './popLayer.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -158,21 +159,53 @@ function cssCol(c) {
   return c || '#8a6a42';
 }
 
-function statusText(info) {
-  const st = info?.status;
-  if (st == null) return '—';
-  if (typeof st === 'string') return st;
-  return st.label || st.text || st.reason || '—';
+function timingControl(kind, name) {
+  const delay = kind === 'delay';
+  const label = delay ? 'Loop wait delay' : 'Loop start offset';
+  const step = delay ? '0.5s' : '5%';
+  return `<div class="gm-timing gm-${kind}" data-act="${kind}" title="${delay ? 'Wait at the start of each cycle' : 'Stagger starts to avoid collisions. Hatching marks the wait.'}">
+    <div class="offset-title">${delay ? 'WAIT' : 'OFFSET'}<output></output></div>
+    <div class="gm-stepper">
+      <button type="button" data-act="${kind}-minus" aria-label="Decrease ${label} by ${step}">−</button>
+      <div class="offset-track">
+        ${delay ? '<div class="delay-fill"></div>' : '<div class="wait-segment"></div><div class="offset-peers"></div><i class="offset-head"></i>'}
+        <i class="offset-start"></i>
+        <input type="range" aria-label="${label} for ${attrEsc(name)}" min="0" max="${delay ? GhostMod.MAX_WAIT_DELAY : 100}" step="${delay ? 0.1 : 1}">
+      </div>
+      <button type="button" data-act="${kind}-plus" aria-label="Increase ${label} by ${step}">+</button>
+    </div>
+  </div>`;
 }
 
-function starveOf(info) {
-  const st = info?.status;
-  return (st && typeof st === 'object' && st.starve) || info?.starve || null;
+function timingPanel(name) {
+  return `<div class="gm-clock">
+    <div class="gm-cycle">
+      <span>CYCLE <output></output></span>
+      <b class="offset-risk" hidden>COLLISION RISK</b>
+      <button type="button" data-act="sync">SYNC CYCLE</button>
+    </div>
+    ${timingControl('offset', name)}
+    ${timingControl('delay', name)}
+    <div class="timing-hint"></div>
+  </div>`;
 }
 
-function stashBag(m) {
-  const bag = m?.items || m?.stash || m?.buf || m?.contents;
-  return Array.isArray(bag) ? bag : [];
+function machineReadout(machine) {
+  const info = machineLabelInfo(machine);
+  if (machine.kind === 'stash') {
+    const contents = info.contents.map(({ item, have }) => `${item} ×${have}`).join(' · ');
+    const full = info.fill >= info.cap;
+    return { badge: full ? 'STASH FULL' : 'IDLE', warning: full,
+      buffers: `Stored ${info.fill}/${info.cap} · ${contents || 'Empty'} · Filter ${info.filter || 'all'}` };
+  }
+  const stop = info.status.starve;
+  let badge = 'IDLE';
+  if (info.busy) badge = OVERCLOCK_NAMES[info.overclockTier] || 'RUNNING';
+  else if (stop?.kind === 'output') badge = 'OUTPUT FULL';
+  else if (stop) badge = 'NEEDS ' + (stop.items || stop.flavors).join(' + ').toUpperCase();
+  const ins = info.inputs.map(({ item, have }) => `${item} ${have}/${IN_CAP}`).join(' · ');
+  const { item, have } = info.output;
+  return { badge, warning: !!stop, buffers: `IN ${ins}  →  OUT ${item} ${have}/${OUT_CAP}` };
 }
 
 function recipeChips(r) {
@@ -232,13 +265,14 @@ export class HUD {
       contracts: $('contract-list') || $('goal-list'),
       combo: $('combo'), comboNames: $('combo-names'), comboScore: $('combo-score'),
       tally: $('tally'), bag: $('bag'), speed: $('speed'), hints: $('hints'), toasts: $('toasts'),
-      buildUI: $('build-ui'), hotbar: $('hotbar'), pieceInfo: $('piece-info'), ghostList: $('ghost-list'),
-      factoryList: $('factory-list'), crewTabs: $('crew-tabs'), factoryTotals: $('factory-totals'), tooltip: $('tooltip'),
+      buildUI: $('build-ui'), hotbar: $('hotbar'), pieceInfo: $('piece-info'),
+      factoryList: $('factory-list'), factoryTotals: $('factory-totals'), tooltip: $('tooltip'),
       book: $('recipe-book'), bookBody: $('recipe-book-body'),
       banner: $('unlock-banner'), bannerTitle: $('unlock-banner-title'), bannerName: $('unlock-banner-name'), bannerChips: $('unlock-banner-chips'),
       zoneStamp: $('zone-stamp'),
       cred: $('cred'), credStamp: $('cred-stamp'),
-      gm: $('ghost-mgr'), gmList: $('gm-list'), gmSub: $('gm-sub'), gmKeys: $('gm-keys'), gmBtn: $('gm-btn'), gmCount: $('gm-count'), loopLocked: $('loop-locked'),
+      xpRow: $('xp-row'), xpLvl: $('xp-lvl'), xpFill: $('xp-fill'), xpReady: $('xp-ready'), levelup: $('levelup-modal'),
+      gm: $('ghost-panel'), gmList: $('gm-list'), gmSub: $('gm-sub'), gmBtn: $('gm-btn'), gmCount: $('gm-count'), loopLocked: $('loop-locked'),
       special: $('special'), specialFill: $('special-fill'), specialLabel: $('special-label'),
       shop: $('skate-shop'), shopBody: $('skate-shop-body'),
       bountyList: $('bounty-list'),
@@ -258,6 +292,11 @@ export class HUD {
     this._arcLit = -1;
     this.cache = {};
     this.flashT = 0;
+    // player event stickers: pop over the skater's head, then arc into the panel they changed (ui/popLayer.js)
+    this.popLayer = new PopLayer({
+      targets: { bag: () => this.el.bagWrap, energy: () => this.el.tally, cred: () => $('cred-row') },
+      onArrive: (el, color, item) => { this.pulsePanel(el, color, item?.kind); this.onPopArrive?.(item?.kind); },
+    });
     this.progression = null;
     this.shop = null;
     this.bounties = null;
@@ -269,15 +308,14 @@ export class HUD {
     this.shopFocus = 0;
     this.bookPage = 0;
     this.menuFocus = 0;
-    this.crewTab = 'ghosts';
-    this.crewRow = 0;
-    this._ghostHandlers = null;
-    this._starveSince = new Map();
     this._thru = new Map();
     this._padNow = [];
     this._stickHold = 0;
     this.device = null; this._mode = 'skate'; this._seenInputDev = null;
-    this.ghostMgrOpen = false; this.gmRow = 0; this.gmCol = 0; this._gmRename = null; this._gmConfirm = null; this._gmKey = ''; this._gmT = 0;
+    this._gmAction = 'focus';
+    this._gmAdjust = false;
+    this._timelines = [];
+    this.gmRow = 0; this._gmConfirm = null; this._gmKey = ''; this._gmT = 0;
     this._uiDevice = 'keyboard';
     this._cred = null;
     this._hotbarKey = '';
@@ -295,7 +333,7 @@ export class HUD {
     this.buildArc();
     this._watchLayout();
     this._watchGlyphs();
-    this._bindGhostMgr();
+    this._bindFactory();
     this.el.goals?.addEventListener('click', (e) => {
       const tab = e.target.closest('[data-tab]')?.dataset?.tab;
       if (tab) {
@@ -310,27 +348,15 @@ export class HUD {
     this.el.book?.addEventListener('click', (e) => { if (e.target === this.el.book) this.toggleBook(false); });
     this.el.shop?.querySelector('.book-close')?.addEventListener('click', () => this.toggleShop(false));
     this.el.shop?.addEventListener('click', (e) => { if (e.target === this.el.shop) this.toggleShop(false); });
-    this.el.crewTabs?.addEventListener('click', (e) => {
-      const tab = e.target.closest('[data-crew]')?.dataset?.crew;
-      if (tab) this.setCrewTab(tab);
-    });
     this.el.shop?.addEventListener('click', (e) => {
-      const buy = e.target.closest('[data-buy]');
-      const deck = e.target.closest('[data-deck]');
-      const g = window.game;
-      const shop = g?.shop || this.shop;
-      if (buy && shop && g?.stats) {
-        const r = shop.buyUpgrade(buy.dataset.buy, g.stats, g);
-        if (!r.ok) this.toast(r.reason === 'cred' ? `Need ${r.cost} CRED` : r.reason === 'max' ? 'Maxed' : 'Can\'t buy', 'warn');
-        else this.toast(`UPGRADED ${buy.dataset.buy.toUpperCase()}`);
-        this.renderShop();
-      }
-      if (deck && shop && g?.stats) {
-        const r = shop.buyDeck(deck.dataset.deck, g.stats, g);
-        if (!r.ok) this.toast(r.reason === 'cred' ? `Need ${r.cost} CRED` : 'Can\'t buy', 'warn');
-        else this.toast(`DECK: ${deck.dataset.deck.toUpperCase()}`);
-        this.renderShop();
-      }
+      const el = e.target.closest('[data-deck],[data-trail],[data-rider]');
+      if (!el) return;
+      this.shopFocus = Number(el.dataset.focus) || 0;
+      this._buyCosmetic(el);
+    });
+    this.el.levelup?.addEventListener('click', (e) => {
+      const c = e.target.closest('[data-lu]');
+      if (c) window.game?.pickLevelUp?.(Number(c.dataset.lu));
     });
     document.getElementById('menu')?.addEventListener('click', (e) => {
       const act = e.target?.dataset?.act;
@@ -358,11 +384,12 @@ export class HUD {
       if (e.target?.tagName === 'INPUT') return;
       this._uiDevice = 'keyboard';
       if (window.game?.broadcast?.active) return; // The Automator is on air: main.js owns skip, nothing else opens
+      if (this.levelUpOpen) { this._levelUpKeys(e); return; } // Level-Up pick owns the keyboard until resolved
       if (window.game?.modalOpen?.()) return; // save/load + confirm modals own the keyboard
-      if (e.code === 'KeyM' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && (this.ghostMgrOpen || this._gmAllowed())) {
-        e.preventDefault(); e.stopPropagation(); this.toggleGhostMgr(); return;
+      if (e.code === 'KeyM' && !e.repeat && !e.ctrlKey && !e.metaKey && !e.altKey && this._gmAllowed()) {
+        e.preventDefault(); e.stopPropagation(); this.toggleFactory(); return;
       }
-      if (this.ghostMgrOpen && this._gmKeys(e)) return;
+      if (this._mode === 'factory' && this._gmAllowed() && this._gmKeys(e)) return;
       if (e.code === 'Escape' && (this.shopOpen || this.bookOpen)) {
         e.preventDefault();
         e.stopPropagation();
@@ -457,10 +484,8 @@ export class HUD {
       }
       if (q.has('crew') || q.has('factory')) {
         setTimeout(() => {
-          window.game?.setMode?.('build');
-          this.setMode('build', q.has('pad') ? 'gamepad' : 'keyboard');
-          this.setCrewTab(q.has('factory') ? 'factory' : 'ghosts');
           this._seedCrewDemo(window.game);
+          window.game?.setMode('factory');
         }, 400);
       }
     }
@@ -503,7 +528,7 @@ export class HUD {
     const add = (el) => { const r = el?.getBoundingClientRect(); if (r && r.width && r.height) g.rects.push(r); };
     const lowest = (sel) => { let b = 0; for (const el of document.querySelectorAll(sel)) { const r = el.getBoundingClientRect(); if (r.height) { b = Math.max(b, r.bottom); add(el); } } return b; };
     const tl = lowest('#hud-tl > *');
-    // top-right: crew column (build) and the minimap (skate, a direct #hud child) — whichever reaches lower
+    // top-right: crew column (factory) and the minimap (skate, a direct #hud child) — whichever reaches lower
     const tr = Math.max(lowest('#hud-tr > *'), lowest('#hud > .minimap:not([hidden])'));
     // bottom-left stack (bag + analytics): per-child rects, top edge bounds the left edge-pin band
     let blTop = g.H;
@@ -526,8 +551,8 @@ export class HUD {
     // rule 7 chip (bag panel)
     const chip = skate ? st.chip : '';
     if (g.chip && chip !== g.chipText) { g.chipText = chip; g.chip.textContent = chip; g.chip.classList.toggle('hidden', !chip); }
-    // build mode: bottleneck badges
-    const build = st?.mode === 'build' && game.mode === 'build';
+    // Overhead bottleneck badges
+    const build = st?.mode === 'build' && game.mode !== 'skate';
     const n = build ? st.bneckN : 0;
     while (g.pool.length < n) {
       const b = document.createElement('div'); b.className = 'gb-badge'; b.innerHTML = '<span></span>';
@@ -718,7 +743,6 @@ export class HUD {
     if (this.el.hud) this.setMode(this._mode, d);
     if (this.shopOpen) this.renderShop();
     if (this.bookOpen) this.renderBook();
-    if (this.ghostMgrOpen) this._gmRender(true);
     this.cache.hints = null;
   }
 
@@ -770,39 +794,27 @@ export class HUD {
     this._llT = setTimeout(() => el.classList.add('hidden'), 1900);
   }
 
-  // ---------- Ghost Manager ----------
+  // ---------- Factory ----------
   _gmAllowed() {
     const g = window.game;
-    if (!g?.started || g.paused || g._pendingRetake) return false;
+    if (!g?.started || g.paused || g._pendingRetake || g.broadcast?.active || g.modalOpen() || this.levelUpOpen) return false;
     if (this.shopOpen || this.bookOpen) return false;
     return !$('title') || $('title').classList.contains('hidden') || $('title').style.display === 'none';
   }
 
   _gmGhosts() { return window.game?.ghosts || []; }
+  /** Ghost slots: recorded lines (clones ride free) vs the level-up cap. */
+  _gmSlots(ghosts = this._gmGhosts()) {
+    const used = window.game?.ghostSlotsUsed?.() ?? (ghosts || []).filter((g) => g.cloneOf == null).length;
+    return { used, max: window.game?.maxGhosts ?? 3 };
+  }
   _gmH() { return window.game?.ghostHandlers?.() || {}; }
 
-  toggleGhostMgr(force) {
-    const el = this.el.gm;
-    if (!el) return;
-    const was = this.ghostMgrOpen;
-    const next = force ?? !was;
-    if (next === was) return;
-    if (next && !this._gmAllowed()) return;
-    this.ghostMgrOpen = next;
-    el.classList.toggle('hidden', !next);
-    this._gmRename = null; this._gmConfirm = null;
-    if (next) {
-      this.tooltip(null);
-      this.gmRow = Math.min(this.gmRow, this._gmGhosts().length); this.gmCol = 0;
-      this._gmRender(true);
-      window.game?.sfx?.click?.();
-    } else {
-      this.consumeUntilRelease();
-      window.game?.input?.suppress?.(['record', 'cancel', 'mode', 'rotate']);
-    }
+  toggleFactory() {
+    if (this._gmAllowed()) window.game.setMode(this._mode === 'factory' ? 'build' : 'factory');
   }
 
-  ghostMgrDirty() { this._gmKey = ''; }
+  factoryDirty() { this._gmKey = ''; }
 
   _gmCombo(g) {
     let v = this._gmComboCache?.get(g.events);
@@ -819,19 +831,32 @@ export class HUD {
   _gmStatus(g) {
     let dg;
     try { dg = g.diagnostic?.() || { status: 'ok', label: 'OK' }; } catch { dg = { status: 'ok', label: 'OK' }; }
-    if (g.enabled !== false && g.glitch > 0) return { cls: 'glitch', text: 'GLITCHED', why: 'Collided with another ghost' };
-    const map = { ok: ['ok', 'ACTIVE'], off: ['off', 'DISABLED'], idle: ['idle', 'IDLE'], jammed: ['jammed', 'JAMMED'], bails: ['jammed', 'BAILS'], broken: ['broken', 'BROKEN'] };
-    const [cls, text] = map[dg.status] || ['ok', 'ACTIVE'];
+    if (g.enabled === false) return { cls: 'off', text: 'PAUSED', why: dg.label };
+    if (g.broken < 0 && g.waiting) return { cls: 'waiting', text: 'WAITING', why: 'Parked until the run starts' };
+    if (g.broken < 0 && g.glitch > 0) return { cls: 'glitch', text: 'GLITCHED', why: 'Collided with another ghost' };
+    const map = { ok: ['ok', 'OK'], idle: ['idle', 'IDLE'], jammed: ['jammed', 'JAMMED'], bails: ['jammed', 'BAILS'], broken: ['broken', 'BROKEN'] };
+    const [cls, text] = map[dg.status] || ['ok', 'OK'];
     return { cls, text, why: dg.label };
   }
 
-  ghostMgrTick(ghosts, handlers) {
-    const n = ghosts?.length ?? 0;
-    if (this.el.gmCount && this.cache.gmN !== n) { this.cache.gmN = n; this.el.gmCount.textContent = String(n); }
-    if (!this.ghostMgrOpen) return;
+  factoryTick(ghosts) {
+    const slots = this._gmSlots(ghosts);
+    const label = `${slots.used}/${slots.max}`;
+    if (this.el.gmCount && this.cache.gmN !== label) {
+      this.cache.gmN = label;
+      this.el.gmCount.textContent = label;
+      this.el.gmBtn?.classList.toggle('full', slots.used >= slots.max);
+      if (this.el.gmBtn) this.el.gmBtn.title = `Factory · ${label} Ghost slots used (complete Jobs → Level Up for +1 slot)`;
+    }
+    if (this._mode !== 'factory') return;
+    for (const { ghost, head } of this._timelines) {
+      head.style.left = `${100 * ghost.cycleT / ghost.totalCycle}%`;
+    }
     const now = performance.now();
     if (now - this._gmT < 200) return;
+    if (this._gmConfirm && now >= this._gmConfirm.until) this._gmConfirm = null;
     this._gmT = now;
+    this._renderFactory(window.game);
     this._gmRender(false);
   }
 
@@ -840,186 +865,358 @@ export class HUD {
     if (!el) return;
     const ghosts = this._gmGhosts();
     const n = ghosts.length;
-    this.gmRow = Math.max(0, Math.min(this.gmRow, n));
-    if (this.gmCol > 4) this.gmCol = 4;
-    const rec = !!window.game?.recorder?.active, build = window.game?.mode === 'build';
+    this.gmRow = Math.max(0, Math.min(this.gmRow, n - 1));
+    const rec = !!window.game?.recorder?.active;
+    const handlers = this._gmH();
     const rows = ghosts.map((g) => {
       const st = this._gmStatus(g), a = g.actor || {};
-      return { g, st, dur: g.duration || 0, peak: g.peakMult ?? 1, combo: this._gmCombo(g), bag: a.bag?.length ?? 0, cap: a.bagCap ?? 6,
+      return { g, st, clone: handlers.cloneInfo(g), dur: g.duration || 0, peak: g.peakMult ?? 1, combo: this._gmCombo(g), bag: a.bag?.length ?? 0, cap: a.bagCap ?? 6,
         hits: a.interactions || 0, shipped: a.shippedTotal || 0, ipm: g.itemsPerMin || 0, on: g.enabled !== false };
     });
-    const key = `${this.device}|${build}|${rec}|${this.gmRow}|${this.gmCol}|${this._gmRename}|${this._gmConfirm?.id}|` + rows.map((r) =>
-      `${r.g.id}:${r.g.name}:${r.st.text}:${r.on}:${r.dur.toFixed(1)}:${r.peak}:${r.combo}:${r.bag}/${r.cap}:${r.hits}:${r.shipped}:${r.ipm.toFixed(1)}`).join('|');
+    const hits = GhostMod.ghostConflicts(ghosts);
+    const conflicts = hits.map(hit => `${hit.a}-${hit.b}`).join(',');
+    const key = `${conflicts}|${this.device}|${rec}|${window.game?.maxGhosts}|${this.gmRow}|${this._gmConfirm?.id}|` + rows.map((r) =>
+      `${r.g.id}:${r.clone.max}:${r.clone.count}:${r.g.offset}:${r.g.waitDelay}:${r.g.name}:${r.st.text}:${r.on}:${r.dur.toFixed(1)}:${r.peak}:${r.combo}:${r.bag}/${r.cap}:${r.hits}:${r.shipped}:${r.ipm.toFixed(1)}`).join('|');
     if (!force && key === this._gmKey) return;
-    if (!force && this._gmRename != null && el.querySelector('input.gm-rename:focus')) { this._gmKey = key; return; }
+    if (!force && el.querySelector('input:focus, :active')) return;
+    const scroll = el.scrollTop;
+    ghosts.forEach((g, i) => g.showPath(true, i === this.gmRow, true));
     this._gmKey = key;
     const active = rows.filter((r) => r.on && r.st.cls !== 'broken').length;
-    if (this.el.gmSub) this.el.gmSub.textContent = `${n} ghost${n === 1 ? '' : 's'} · ${active} working`;
+    const sl = this._gmSlots(ghosts);
+    if (this.el.gmSub) this.el.gmSub.innerHTML = `<span class="gm-slots ${sl.used >= sl.max ? 'full' : ''}">SLOTS ${sl.used}/${sl.max}</span> · ${n} ghost${n === 1 ? '' : 's'} · ${active} working`;
     if (!n) {
       el.innerHTML = `<div class="gm-empty"><b>No ghosts yet.</b><span>Record a loop through your machines and it becomes a worker that runs forever. Skate away from the start ring, then ${this.device === 'gamepad' ? 'cross back through it' : 'skate back through it'} — the loop locks the instant you touch the ring.</span></div>`;
     } else {
       el.innerHTML = rows.map((r, i) => {
         const g = r.g, sel = this.gmRow === i;
         const confirm = this._gmConfirm?.id === g.id;
-        const f = (c) => (sel && this.gmCol === c ? ' gm-focus' : '');
-        const name = this._gmRename === g.id
-          ? `<input class="gm-rename" type="text" maxlength="18" value="${attrEsc(g.name)}" spellcheck="false" />`
-          : `<span class="gm-nm">${escHtml(g.name)}</span>`;
+        const canClone = r.clone.count < r.clone.max;
         return `<div class="gm-row st-${r.st.cls}${r.on ? '' : ' is-off'}${sel ? ' sel' : ''}" data-i="${i}" data-id="${g.id}" style="--c:${cssCol(g.color)}">
           <span class="gm-sw"></span>
           <div class="gm-main">
-            <div class="gm-name">${name}<span class="gm-st st-${r.st.cls}" title="${attrEsc(r.st.why || '')}">${r.st.text}</span>${g.cloneOf != null ? '<span class="gm-tag">CLONE</span>' : ''}</div>
-            <div class="gm-stats">
-              <span><i>LOOP</i>${r.dur.toFixed(1)}s</span><span><i>PEAK</i>×${r.peak}</span><span><i>COMBO</i>${r.combo}</span>
-              <span><i>CARGO</i>${r.bag}/${r.cap}</span><span><i>HITS</i>${r.hits}</span><span><i>SHIPPED</i>${r.shipped}</span>
+            <div class="gm-name"><span class="gm-nm">${escHtml(g.name)}</span><span class="gm-st st-${r.st.cls}" title="${attrEsc(r.st.why || '')}">${r.st.text}</span>${g.cloneOf != null ? '<span class="gm-tag">CLONE</span>' : ''}${!sel && hits.some(hit => hit.a === g.id || hit.b === g.id) ? '<b class="offset-risk">RISK</b>' : ''}</div>
+            <div class="gm-summary">
+              <b>${r.ipm.toFixed(1)} items/min</b>
+              <span>Offset <output>${Math.round(g.offset * 100)}%</output></span>
+              <span>Wait <output>${g.waitDelay.toFixed(1)}s</output></span>
+              <span>Loop ${r.dur.toFixed(1)}s</span>
+              <span>Cycle <output>${g.totalCycle.toFixed(1)}s</output></span>
             </div>
+            ${sel ? `<div class="gm-stats">
+              <span><i>CARGO</i>${r.bag}/${r.cap}</span><span><i>HITS</i>${r.hits}</span><span><i>SHIPPED</i>${r.shipped}</span>
+              <span><i>PEAK</i>×${r.peak}</span><span><i>COMBO</i>${r.combo}</span>
+            </div>` : ''}
           </div>
-          <div class="gm-acts">
-            <button type="button" data-act="toggle" class="${r.on ? 'is-on' : 'is-off'}${f(0)}" title="Enable / disable (${this.device === 'gamepad' ? 'X' : 'Space'})">${r.on ? 'ON' : 'OFF'}</button>
-            <button type="button" data-act="rename" class="${f(1).trim()}" title="Rename">RENAME</button>
-            <button type="button" data-act="retake" class="${f(2).trim()}" title="Re-skate this line against its pacer">RETAKE</button>
-            <button type="button" data-act="teleport" class="${f(3).trim()}" title="${build ? 'Fly the camera to the start ring' : 'Teleport to the start ring'}">${build ? 'FOCUS' : 'TELEPORT'}</button>
-            <button type="button" data-act="del" class="danger${f(4)}${confirm ? ' armed' : ''}" title="Delete this ghost">${confirm ? 'SURE?' : 'DELETE'}</button>
+          ${sel ? `<div class="gm-acts">
+            <button type="button" data-act="focus">FOCUS</button>
+            <button type="button" data-act="cycle">CYCLE</button>
+            <button type="button" data-act="toggle">${r.on ? 'PAUSE' : 'RESUME'}</button>
+            ${r.clone.max ? `<button type="button" data-act="clone" ${canClone ? '' : 'disabled'}>${canClone ? 'CLONE · 60' : 'MAX'}</button>` : ''}
+            <button type="button" data-act="retake">RETAKE</button>
+            <button type="button" data-act="del" class="danger${confirm ? ' armed' : ''}">${confirm ? 'CONFIRM?' : 'DELETE'}</button>
           </div>
+          ${timingPanel(g.name)}` : ''}
         </div>`;
       }).join('');
     }
+    const panel = el.querySelector('.gm-clock');
+    this._timelines = panel ? [{
+      ghost: ghosts[this.gmRow], panel, track: panel.querySelector('.gm-offset'),
+      delay: panel.querySelector('.gm-delay'), head: panel.querySelector('.offset-head'),
+    }] : [];
+    this._syncOffsets(hits);
     const nb = $('gm-new');
-    if (nb) { nb.classList.toggle('gm-focus', this.gmRow === n); nb.classList.toggle('busy', rec); nb.title = rec ? 'Already recording' : 'Record a new ghost'; }
-    const P = this.device === 'gamepad';
-    if (this.el.gmKeys) {
-      this.el.gmKeys.innerHTML = P
-        ? `${kbd('D-pad', 'D-pad')} move · ${kbd('A', 'A')} select · ${kbd('X', 'X')} on/off · ${kbd('Y', 'Y')} new · ${kbd('B', 'B')} close`
-        : `${kbd('↑↓', '')} row · ${kbd('←→', '')} action · ${kbd('Enter', '')} select · ${kbd('Space', '')} on/off · ${kbd('N', 'Y')} new · ${kbd('M', 'RS')} close`;
-    }
-    this.refreshGlyphs(this.el.gm);
-    this._gmScroll();
-    if (this._gmRename != null) {
-      const inp = el.querySelector('input.gm-rename');
-      if (inp && document.activeElement !== inp) { inp.focus(); inp.select(); }
+    if (nb) nb.disabled = rec;
+    if (force) el.querySelector('.gm-row.sel')?.scrollIntoView({ block: 'nearest' });
+    else el.scrollTop = scroll;
+    this._gmFocus(force);
+  }
+
+  _syncOffsets(hits) {
+    for (const { ghost: g, panel, track, delay, head } of this._timelines) {
+      const percent = 100 * g.offset;
+      const [offset, wait, cycle] = panel.closest('.gm-row').querySelectorAll('.gm-summary output');
+      offset.textContent = `${Math.round(percent)}%`;
+      wait.textContent = `${g.waitDelay.toFixed(1)}s`;
+      cycle.textContent = `${g.totalCycle.toFixed(1)}s`;
+      const seconds = (g.offset * g.totalCycle).toFixed(g.totalCycle < 10 ? 2 : 1);
+      const readout = `+${g.waitDelay.toFixed(1)}s wait · ${g.totalCycle.toFixed(1)}s cycle`;
+      delay.querySelector('output').textContent = `+${g.waitDelay.toFixed(1)}s`;
+      panel.querySelector('.gm-cycle output').textContent = `${g.totalCycle.toFixed(1)}s`;
+      const range = delay.querySelector('input');
+      range.value = g.waitDelay;
+      range.setAttribute('aria-valuetext', readout);
+      const fill = `${100 * g.waitDelay / GhostMod.MAX_WAIT_DELAY}%`;
+      delay.querySelector('.delay-fill').style.width = fill;
+      delay.querySelector('.offset-start').style.left = fill;
+      const extra = this._syncDelay(g);
+      const sync = panel.querySelector('[data-act=sync]');
+      sync.hidden = extra <= 0;
+      sync.title = `Match the longest other cycle · ${(g.duration + extra).toFixed(1)}s`;
+      track.querySelector('.wait-segment').style.width = `${100 * g.waitDelay / g.totalCycle}%`;
+      const value = `+${seconds}s · ${Math.round(percent)}%`;
+      track.querySelector('output').textContent = value;
+      const slider = track.querySelector('input');
+      slider.value = Math.round(percent);
+      slider.setAttribute('aria-valuetext', value);
+      track.querySelector('.offset-start').style.left = `${percent}%`;
+      head.style.left = `${100 * g.cycleT / g.totalCycle}%`;
+      const risks = new Set();
+      for (const hit of hits) {
+        if (hit.a === g.id) risks.add(hit.b);
+        if (hit.b === g.id) risks.add(hit.a);
+      }
+      panel.querySelector('.offset-risk').hidden = !risks.size;
+      track.querySelector('.offset-peers').innerHTML = this._gmGhosts().map(other => {
+        if (other === g || !other.enabled || other.broken >= 0) return '';
+        const pos = 100 * other.offset;
+        return `<i class="offset-peer${risks.has(other.id) ? ' risk' : ''}" style="left:${pos}%;--peer:${cssCol(other.color)}" title="${attrEsc(other.name)} · ${Math.round(pos)}%"></i>`;
+      }).join('');
     }
   }
 
-  _gmScroll() {
-    const row = this.gmRow, el = this.el.gmList?.querySelector(`.gm-row[data-i="${row}"]`);
-    el?.scrollIntoView?.({ block: 'nearest' });
+  _syncDelay(g) {
+    const longest = this._gmGhosts().reduce((max, other) => other === g ? max : Math.max(max, other.totalCycle), 0);
+    return Math.max(0, Math.round((longest - g.duration) * 10) / 10);
   }
 
-  _bindGhostMgr() {
+  _setTiming(g, kind, value) {
+    if (!g) return;
+    if (kind === 'delay') g.waitDelay = value;
+    else g.offset = value / 100;
+    window.game.onGhostsChanged();
+    this._syncOffsets(GhostMod.ghostConflicts(this._gmGhosts()));
+  }
+
+  _nudgeTiming(dir, fine) {
+    const g = this._gmGhosts()[this.gmRow];
+    if (!g) return;
+    if (this._gmAction.startsWith('delay')) this._setTiming(g, 'delay', g.waitDelay + dir * (fine ? 0.1 : 0.5));
+    else this._setTiming(g, 'offset', Math.round(100 * g.offset) + dir * (fine ? 1 : 5));
+  }
+
+  _inCycle() {
+    return /^(offset|delay|sync)/.test(this._gmAction);
+  }
+
+  _cycleBack() {
+    this._gmAdjust = false;
+    this._gmAction = 'cycle';
+    this._gmFocus();
+  }
+
+  // Mirror the panel: Sync above two rows of minus / slider / plus.
+  _cycleMove(dx, dy) {
+    const [field, side] = this._gmAction.split('-');
+    const rows = ['offset', 'delay'];
+    if (this.el.gmList.querySelector('[data-act=sync]:not([hidden])')) rows.unshift('sync');
+    const next = rows[(rows.indexOf(field) + dy + rows.length) % rows.length];
+    if (next === 'sync') {
+      this._gmAdjust = false;
+      this._gmAction = 'sync';
+    } else {
+      const columns = ['minus', '', 'plus'];
+      const column = columns[(columns.indexOf(side || '') + dx + columns.length) % columns.length];
+      this._gmAction = column ? `${next}-${column}` : next;
+    }
+    this._gmFocus();
+  }
+
+  _gmFocus(scroll = true) {
+    const list = this.el.gmList;
+    list.querySelector('.pad-focus')?.classList.remove('pad-focus');
+    list.querySelector('.adjusting')?.classList.remove('adjusting');
+    const row = list.querySelector('.gm-row.sel');
+    if (!row) return;
+    const control = row.querySelector(`[data-act="${this._gmAction}"]:not(:disabled, [hidden])`)
+      || row.querySelector(this._inCycle() ? '.gm-offset' : '[data-act=focus]');
+    if (!control) return;
+    this._gmAction = control.dataset.act;
+    control.classList.add('pad-focus');
+    control.classList.toggle('adjusting', this._gmAdjust);
+    const clock = list.querySelector('.gm-clock');
+    const timing = control.matches('.gm-timing');
+    const rows = this._gmAction === 'offset' && clock.querySelector('[data-act=sync]:not([hidden])')
+      ? '↑ Sync · ↓ Wait' : '↑↓ row';
+    const pad = this.device === 'gamepad';
+    const step = this._gmAction === 'delay' ? '0.5s' : '5%';
+    const hint = clock.querySelector('.timing-hint');
+    const accept = pad ? 'A' : 'Enter';
+    const back = pad ? 'B' : 'Backspace';
+    const fine = pad ? 'LB/RB' : 'Shift + ←→';
+    if (this._gmAdjust) hint.textContent = `←→ ±${step} · ${fine} fine · ${accept} done · ${back} back`;
+    else if (timing) hint.textContent = `${rows} · ←→ −/+ · ${accept} adjust · ${back} back`;
+    else if (control.closest('.gm-stepper')) hint.textContent = `↑↓ row · ${accept} step · ${fine} fine · ${back} back`;
+    else if (this._gmAction === 'sync') hint.textContent = `${accept} match longest cycle · ↓ Offset · ${back} back`;
+    else hint.textContent = 'Select CYCLE to adjust offset and wait';
+    if (scroll) (control.closest('.gm-clock') || control).scrollIntoView({ block: 'nearest' });
+  }
+
+  _gmHorizontal(dir, fine = false) {
+    if (this._gmAdjust || (fine && /^(offset|delay)/.test(this._gmAction))) {
+      this._nudgeTiming(dir, fine);
+      return;
+    }
+    if (this._inCycle()) return this._cycleMove(dir, 0);
+    const controls = [...this.el.gmList.querySelectorAll('.gm-acts button:enabled')];
+    if (!controls.length) return;
+    const i = controls.findIndex(el => el.dataset.act === this._gmAction);
+    this._gmAction = controls[(i + dir + controls.length) % controls.length].dataset.act;
+    if (this._gmConfirm) { this._gmConfirm = null; this._gmRender(true); }
+    else this._gmFocus();
+  }
+
+  _bindFactory() {
     const root = this.el.gm;
-    // open buttons (HUD pill + crew panel)
-    document.addEventListener('click', (e) => {
-      const b = e.target.closest?.('#gm-btn, [data-gm="open"]');
-      if (b) { e.stopPropagation(); this.toggleGhostMgr(); }
+    this.el.factoryList.addEventListener('click', (event) => {
+      const row = event.target.closest('.factory-row');
+      if (!row) return;
+      const { world, build } = window.game;
+      const machine = world.pieces.get(Number(row.dataset.pid));
+      if (!machine) return;
+      build.follow = null;
+      build.target.set(machine.cx, 0, machine.cz);
     });
-    if (!root) return;
+    this.el.gmBtn.addEventListener('click', () => this.toggleFactory());
+    this.el.hud.addEventListener('click', (e) => {
+      const mode = e.target.closest('[data-view]')?.dataset.view;
+      if (mode && this._gmAllowed()) window.game.setMode(mode);
+    });
+    root.addEventListener('input', (e) => {
+      if (!e.target.matches('input[type=range]')) return;
+      const row = e.target.closest('.gm-row');
+      this._setTiming(this._gmGhosts()[Number(row.dataset.i)], e.target.closest('.gm-timing').dataset.act, Number(e.target.value));
+    });
+    root.addEventListener('pointerdown', (e) => {
+      if (!e.target.matches('input[type=range]')) return;
+      const row = e.target.closest('.gm-row');
+      this.gmRow = Number(row.dataset.i);
+      this._gmAdjust = false;
+      this._gmAction = e.target.closest('.gm-timing').dataset.act;
+      this._gmConfirm = null;
+      root.querySelector('.gm-row.sel')?.classList.remove('sel');
+      row.classList.add('sel');
+      this._gmGhosts().forEach((g, i) => g.showPath(true, i === this.gmRow, true));
+      this._gmH().focus(Number(row.dataset.id));
+      this._gmFocus(false);
+    });
+    root.addEventListener('pointerup', e => {
+      if (e.target.matches('input[type=range]')) e.target.blur();
+    });
     for (const type of ['mousedown', 'pointerdown', 'wheel', 'contextmenu', 'dblclick']) root.addEventListener(type, (e) => e.stopPropagation());
     root.addEventListener('click', (e) => {
-      e.stopPropagation();
-      if (e.target === root) { this.toggleGhostMgr(false); return; }
-      const gm = e.target.closest('[data-gm]')?.dataset.gm;
-      if (gm === 'close') { this.toggleGhostMgr(false); return; }
-      if (gm === 'new') { this.gmRow = this._gmGhosts().length; this._gmAct('new'); return; }
-      const btn = e.target.closest('button[data-act]');
+      if (e.target.closest('input, .offset-track')) return;
+      if (e.target.closest('#gm-new')) { this._gmAct('new'); return; }
       const row = e.target.closest('.gm-row');
-      if (row) {
-        this.gmRow = Number(row.dataset.i) || 0;
-        if (btn) this.gmCol = ['toggle', 'rename', 'retake', 'teleport', 'del'].indexOf(btn.dataset.act);
-        if (btn) this._gmAct(btn.dataset.act, Number(row.dataset.id));
-        else this._gmRender(true);
+      if (!row) return;
+      const action = e.target.closest('[data-act]')?.dataset.act || 'focus';
+      if (this.gmRow !== Number(row.dataset.i)) {
+        this.gmRow = Number(row.dataset.i);
+        this._gmAdjust = false;
+        this._gmConfirm = null;
+        window.game.build.follow = null;
+        this._gmRender(true);
       }
-    });
-    root.addEventListener('keydown', (e) => {
-      const inp = e.target.closest?.('input.gm-rename');
-      if (!inp) return;
-      e.stopPropagation();
-      if (e.code === 'Enter') { e.preventDefault(); this._gmCommitRename(inp.value); }
-      else if (e.code === 'Escape') { e.preventDefault(); this._gmRename = null; this._gmRender(true); }
-    });
-    root.addEventListener('focusout', (e) => {
-      if (e.target.matches?.('input.gm-rename') && this._gmRename != null) setTimeout(() => { if (this._gmRename != null && !root.querySelector('input.gm-rename:focus')) this._gmCommitRename(e.target.value); }, 0);
+      if (action !== this._gmAction) this._gmAdjust = false;
+      this._gmAction = action;
+      this._gmAct(this._gmAction);
     });
   }
 
-  _gmCommitRename(value) {
-    const id = this._gmRename;
-    this._gmRename = null;
-    if (id != null && value != null && String(value).trim()) {
-      if (!this._gmH().rename?.(id, value)) this.toast('Name can’t be empty', 'warn');
-    }
-    this._gmRender(true);
-    window.game?.input?.suppress?.(['grab', 'menu', 'ollie', 'del']);
-  }
-
-  _gmAct(act, id) {
+  _gmAct(act) {
     const ghosts = this._gmGhosts(), h = this._gmH();
-    if (act === 'new') { this.toggleGhostMgr(false); h.record?.(); return; }
-    if (id == null) id = ghosts[this.gmRow]?.id;
-    const g = ghosts.find((x) => x.id === id);
+    if (act === 'new') { h.record?.(); return; }
+    const g = ghosts[this.gmRow];
     if (!g) return;
+    const id = g.id;
     if (act !== 'del') this._gmConfirm = null;
-    if (act === 'toggle') { h.toggle?.(id); }
-    else if (act === 'rename') {
-      if (this.device === 'gamepad') { // no text entry on a pad: cycle to the next free callsign
-        const used = new Set(ghosts.map((x) => x.name));
-        const pool = GhostMod.GHOST_NAMES || [];
-        const i = pool.indexOf(g.name);
-        for (let k = 1; k <= pool.length; k++) { const nm = pool[(i + k + pool.length) % pool.length]; if (!used.has(nm)) { h.rename?.(id, nm); break; } }
-      } else { this._gmRename = id; }
+    if (act === 'cycle') {
+      this._gmAction = 'offset';
+      this._gmAdjust = false;
+      this._gmFocus();
+      return;
     }
-    else if (act === 'retake') { this.toggleGhostMgr(false); h.retake?.(id); return; }
-    else if (act === 'teleport') { this.toggleGhostMgr(false); h.teleport?.(id); return; }
+    if (act === 'offset' || act === 'delay') {
+      this._gmAdjust = !this._gmAdjust;
+      this._gmFocus();
+      return;
+    }
+    this._gmAdjust = false;
+    if (act.endsWith('-minus') || act.endsWith('-plus')) {
+      this._nudgeTiming(act.endsWith('-minus') ? -1 : 1, false);
+      this._gmFocus();
+      return;
+    }
+    if (act === 'sync') {
+      const delay = this._syncDelay(g);
+      this._setTiming(g, 'delay', delay);
+      if (delay > GhostMod.MAX_WAIT_DELAY) this.toast('Wait capped at 15s — longest cycle is out of reach', 'warn');
+    }
+    else if (act === 'toggle') h.toggle(id);
+    else if (act === 'retake') { h.retake?.(id); return; }
+    else if (act === 'focus') h.focus(id);
+    else if (act === 'clone') h.clone(id);
     else if (act === 'del') {
       if (this._gmConfirm?.id === id && performance.now() < this._gmConfirm.until) {
-        this._gmConfirm = null; h.del?.(id); this._ghostChanged();
-        this.gmRow = Math.min(this.gmRow, Math.max(0, this._gmGhosts().length));
+        this._gmAction = 'focus';
+        this._gmConfirm = null; h.del(id);
+        this.gmRow = Math.min(this.gmRow, Math.max(0, ghosts.length - 1));
+        window.game.build.follow = null;
+        if (ghosts.length) h.focus(ghosts[this.gmRow].id);
         this.toast(`${g.name} deleted`, 'warn');
       } else {
+        this._gmAction = 'del';
         this._gmConfirm = { id, until: performance.now() + 2600 };
-        clearTimeout(this._gmConfT); this._gmConfT = setTimeout(() => { this._gmConfirm = null; if (this.ghostMgrOpen) this._gmRender(true); }, 2650);
       }
     }
     this._gmRender(true);
   }
 
-  _gmMove(dr, dc) {
+  _gmMove(dr) {
+    if (this._inCycle()) return this._cycleMove(0, dr);
     const n = this._gmGhosts().length;
-    if (dr) { this.gmRow = (this.gmRow + dr + n + 1) % (n + 1); this._gmConfirm = null; }
-    if (dc && this.gmRow < n) this.gmCol = (this.gmCol + dc + 5) % 5;
-    this._gmRender(true);
-  }
-
-  _gmActivate() {
-    const ghosts = this._gmGhosts();
-    if (this.gmRow >= ghosts.length) { this._gmAct('new'); return; }
-    this._gmAct(['toggle', 'rename', 'retake', 'teleport', 'del'][this.gmCol], ghosts[this.gmRow].id);
+    if (!n) return;
+    this.gmRow = (this.gmRow + dr + n) % n;
+    if (this._gmAction !== 'cycle') this._gmAction = 'focus';
+    this._gmAct('focus');
   }
 
   _gmKeys(e) {
-    const stop = () => { e.preventDefault(); e.stopPropagation(); return true; };
-    switch (e.code) {
-      case 'Escape': this.toggleGhostMgr(false); return stop();
-      case 'ArrowUp': case 'KeyW': this._gmMove(-1, 0); return stop();
-      case 'ArrowDown': case 'KeyS': this._gmMove(1, 0); return stop();
-      case 'ArrowLeft': case 'KeyA': this._gmMove(0, -1); return stop();
-      case 'ArrowRight': case 'KeyD': this._gmMove(0, 1); return stop();
-      case 'Enter': case 'NumpadEnter': this._gmActivate(); return stop();
-      case 'Space': { const g = this._gmGhosts()[this.gmRow]; if (g) this._gmAct('toggle', g.id); else this._gmAct('new'); return stop(); }
-      case 'KeyN': this._gmAct('new'); return stop();
-      case 'Delete': case 'KeyX': { const g = this._gmGhosts()[this.gmRow]; if (g) this._gmAct('del', g.id); return stop(); }
-      case 'F2': { const g = this._gmGhosts()[this.gmRow]; if (g) this._gmAct('rename', g.id); return stop(); }
-      case 'Tab': return stop();
-      default: return false;
+    if (e.code === 'Backspace' && this._inCycle()) {
+      e.preventDefault();
+      this._cycleBack();
+      return true;
     }
+    const act = { Enter: this._gmAction, NumpadEnter: this._gmAction, Space: 'toggle', Delete: 'del', KeyN: 'new', KeyT: 'retake', KeyY: 'clone' }[e.code];
+    const dy = e.code === 'ArrowUp' ? -1 : e.code === 'ArrowDown' ? 1 : 0;
+    const dx = e.code === 'ArrowLeft' ? -1 : e.code === 'ArrowRight' ? 1 : 0;
+    if (!act && !dy && !dx) return false;
+    e.preventDefault();
+    e.stopPropagation();
+    if (dy) this._gmMove(dy);
+    else if (dx) this._gmHorizontal(dx, e.shiftKey);
+    else if (!e.repeat) this._gmAct(act);
+    return true;
   }
 
-  _gmPad(ui) {
-    if (ui.dy) this._gmMove(ui.dy, 0);
-    if (ui.dx) this._gmMove(0, ui.dx);
-    if (ui.edge(0)) this._gmActivate();
-    if (ui.edge(2)) { const g = this._gmGhosts()[this.gmRow]; if (g) this._gmAct('toggle', g.id); }
-    if (ui.edge(3)) this._gmAct('new');
-    if (ui.edge(1)) this.toggleGhostMgr(false);
+  factoryInput(input) {
+    if (input.pressed('factory')) return;
+    const edge = (i) => input.padButtons[i] && !input.prevPadButtons[i];
+    if (edge(12)) this._gmMove(-1);
+    else if (edge(13)) this._gmMove(1);
+    else if (edge(14) || edge(15)) this._gmHorizontal(edge(14) ? -1 : 1);
+    else if ((edge(4) || edge(5)) && /^(offset|delay)/.test(this._gmAction)) this._nudgeTiming(edge(4) ? -1 : 1, true);
+    else if (edge(0)) this._gmAct(this._gmAction);
+    else if (edge(1) && this._inCycle()) this._cycleBack();
+    else if (edge(2)) this._gmAct('toggle');
+    else if (edge(1)) this._gmAct('del');
+    else if (edge(3)) {
+      const g = this._gmGhosts()[this.gmRow];
+      if (!g) return;
+      const { max, count } = this._gmH().cloneInfo(g);
+      this._gmAct(count < max ? 'clone' : 'retake');
+    }
   }
 
   /** Keep the side columns clear of the bottom panels (#hud-bl bag+analytics stack / hints / build hotbar) at any viewport. */
@@ -1041,17 +1238,35 @@ export class HUD {
   }
 
   setMode(mode, device) {
+    const changed = mode !== this._mode;
     this._mode = mode;
-    const html = `<span class="mb-name">${mode === 'build' ? 'BUILD' : 'SKATE'}</span>${kbd('TAB', 'Back')}`;
-    this.el.mode.classList.toggle('build', mode === 'build');
-    this.el.hud.classList.toggle('mode-build', mode === 'build');
-    this.el.hud.classList.toggle('mode-skate', mode !== 'build');
-    this.set('mode', this.el.mode, html);
+    for (const view of ['skate', 'build', 'factory']) this.el.hud.classList.toggle(`mode-${view}`, view === mode);
+    for (const b of this.el.mode.querySelectorAll('button')) {
+      const view = b.dataset.view;
+      const active = view === mode;
+      b.setAttribute('aria-pressed', String(active));
+      const shortcut = view === 'skate' || (view === 'build' && mode === 'skate')
+        ? kbd('TAB', 'Back') : kbd('M', 'RS');
+      this.set('view-' + view, b, view.toUpperCase() + (active ? '' : shortcut));
+    }
+    if (changed) {
+      if (this.el.hud.contains(document.activeElement)) document.activeElement.blur();
+      this._gmAction = 'focus';
+      this._gmAdjust = false;
+      this._timelines = [];
+      this.el.gmList.querySelector('.pad-focus')?.classList.remove('pad-focus', 'adjusting');
+      this._gmConfirm = null;
+      if (this._gEl) this._gEl.rectT = Infinity;
+      if (mode === 'factory') {
+        this._gmRender(true);
+        this._renderFactory(window.game);
+      }
+    }
     this.el.buildUI.classList.toggle('hidden', mode !== 'build');
-    this.el.combo.style.display = mode === 'build' ? 'none' : '';
-    this.el.tally.style.display = mode === 'build' ? 'none' : '';
-    this.el.speed.style.display = mode === 'build' ? 'none' : '';
-    if (this.el.special) this.el.special.classList.toggle('hidden', mode === 'build');
+    this.el.combo.style.display = mode !== 'skate' ? 'none' : '';
+    this.el.tally.style.display = mode !== 'skate' ? 'none' : '';
+    this.el.speed.style.display = mode !== 'skate' ? 'none' : '';
+    if (this.el.special) this.el.special.classList.toggle('hidden', mode !== 'skate');
     if (mode !== 'build') this.tooltip(null);
     requestAnimationFrame(() => this._syncLayout?.());
   }
@@ -1066,7 +1281,6 @@ export class HUD {
       else if (sk.revert) ctxLine = pad ? ppill('LS', 'Revert · ↑↓ / ↓↑ for manual', 'ctx') : pill('W/S', 'Revert · ↑↓ / ↓↑ for manual', 'ctx');
       else if (sk.mode === 'air') ctxLine = pad ? ppill(['Y', 'A'], 'Wallride · Wallplant', 'ctx') : pill(['L', 'SPACE'], 'Wallride · Wallplant', 'ctx');
       else if (sk.lip) ctxLine = pad ? ppill(['LS', 'A'], 'Balance · Drop in', 'ctx') : pill(['W/S', 'SPACE'], 'Balance · Drop in', 'ctx');
-      else if (sk.mode === 'natas') ctxLine = pad ? ppill(['LS', 'A'], 'Natas · Balance · Pop off', 'ctx') : pill(['A/D', 'SPACE'], 'Natas · Balance · Pop off', 'ctx');
       else if (sk.mode === 'grind') ctxLine = pad ? ppill(['LS', 'A'], 'Balance · Ollie off', 'ctx') : pill(['A/D', 'SPACE'], 'Balance · Ollie off', 'ctx');
       else if (sk.manual) ctxLine = pad ? ppill(['LS', 'A'], 'Balance · Ollie out', 'ctx') : pill(['W/S', 'SPACE'], 'Balance · Ollie out', 'ctx');
       else if (sk.walking) ctxLine = pad ? ppill(['LB', 'RB'], 'Hop on board · A Hop', 'ctx') : pill('V', 'Hop on board · SPACE Hop', 'ctx');
@@ -1078,20 +1292,34 @@ export class HUD {
       if (pad) {
         h = ctxLine + (ctx.recording
           ? ppill(['LS', 'RS'], 'Close Loop', 'rec') + recLbHint(ctx.recCancelHold)
-          : ppill('Back', 'Build (Factory)') + ppill(['LS', 'RS'], 'Record Ghost') + ppill('RS', 'Ghost Manager') + ppill('Start', 'Menu')) +
+          : ppill('Back', 'Build') + ppill(['LS', 'RS'], 'Record Ghost') + ppill('RS', 'Factory') + ppill('Start', 'Menu')) +
           ppill('LS', rush) + ppill(['X', 'B', 'Y'], 'Flip · Grab · Grind') + ppill('A', 'Ollie');
       } else {
         h = ctxLine + (ctx.recording
           ? pill('R', 'Close Loop', 'rec') + pill('Z', 'Rewind') + pill('T', 'Retry') + pill('C', 'Cancel Take')
-          : pill('TAB', 'Build (Factory)') + pill('M', 'Ghost Manager') + pill('B', 'Recipes') + pill('G', 'Skate Shop') + pill('R', 'Record Ghost')) +
+          : pill('TAB', 'Build') + pill('M', 'Factory') + pill('B', 'Recipes') + pill('G', 'Skate Shop') + pill('R', 'Record Ghost')) +
           pill('F', rush) + pill(['J', 'K', 'L'], 'Flip · Grab · Grind') + pill('SPACE', 'Ollie');
       }
+    } else if (mode === 'factory') {
+      if (this._gmAdjust) {
+        const delay = this._gmAction === 'delay';
+        const step = delay ? 'Wait ±0.5s' : 'Offset ±5%';
+        const fine = delay ? '±0.1s' : '±1%';
+        h = pad
+          ? ppill('D-pad', '↑↓ field · ←→ ' + step) + ppill(['LB', 'RB'], fine) + ppill('A', 'Done') + ppill('B', 'Back to crew')
+          : pill('↑↓ field · ←→', step) + pill('Shift + ←→', fine) + pill('Enter', 'Done') + pill('Backspace', 'Back to crew');
+      }
+      else if (this._inCycle()) h = pad
+        ? ppill('D-pad', 'Cycle controls') + ppill('A', 'Activate') + ppill(['LB', 'RB'], 'Fine') + ppill('B', 'Back to crew')
+        : pill('↑↓ ←→', 'Cycle controls') + pill('Enter', 'Activate') + pill('Backspace', 'Back to crew');
+      else h = pad
+        ? ppill('D-pad', 'Select Ghost & Action') + ppill('A', 'Activate') + ppill('LS', 'Pan · right stick zoom') + ppill('X', 'Pause / resume') + ppill('Y', 'Clone or retake') + ppill('B', 'Delete twice') + ppill('RS', 'Build') + ppill('Back', 'Skate')
+        : pill('↑↓ ←→', 'Ghost & Action') + pill('WASD', 'Pan · wheel zoom') + pill('Enter', 'Activate') + pill('Space', 'Pause / resume') + pill('Y / T', 'Clone / retake') + pill('Del', 'Delete twice') + pill('M', 'Build') + pill('Tab', 'Skate');
     } else {
-      const sm = (ctx.snapMode || 'smart').toUpperCase();
-      const deg = ctx.snapDeg != null ? `${ctx.snapDeg}°` : '0°';
-      h = pill('V|X', `Snap: ${sm} · ${deg}`, 'ctx') + (pad
-        ? ppill('A', 'Place') + ppill('B', 'Delete') + ppill('Y', 'Rotate') + ppill(['LB', 'RB'], 'Piece') + ppill('Back', 'Skate')
-        : pill('LMB', 'Place') + pill('RMB', 'Delete') + pill('R', 'Rotate') + pill('B', 'Recipes') + pill('TAB', 'Skate'));
+      const snap = `${(ctx.snapMode || 'smart').toUpperCase()} · ${ctx.snapDeg ?? 0}°`;
+      h = pad
+        ? ppill('D-pad', 'Cursor') + ppill('X', snap) + ppill('RS', 'Factory') + ppill('Back', 'Skate')
+        : pill('V', snap) + pill('M', 'Factory') + pill('Tab', 'Skate');
     }
     this.set('hints', this.el.hints, h);
   }
@@ -1114,11 +1342,13 @@ export class HUD {
     if (this.el.cred) {
       rollToward(this._credRoll, cred, dt);
       this.set('cred', this.el.cred, Math.round(this._credRoll.shown).toLocaleString());
+      this.set('menuCred', $('menu-shop-cred'), `${Math.round(cred).toLocaleString()} CRED`);
       if (this._cred == null) this._cred = cred;
       else if (cred > this._cred) { this.stampCred(cred - this._cred); retrigger(this.el.cred, 'roll-bump'); }
       this._cred = cred;
     }
     this.renderAnalytics(stats, dt);
+    if (g?.upgrades) this.renderXp(g.upgrades);
 
     const c = skater.combo;
     if (mode === 'skate') {
@@ -1198,11 +1428,11 @@ export class HUD {
     ch.classList.toggle('full', cf >= 0.999);
     document.getElementById('charge-fill').style.width = `${Math.min(100, cf * 100)}%`;
     const bal = document.getElementById('balance');
-    const bOn = mode === 'skate' && skater.balance.active && !skater.assist && (skater.mode === 'grind' || skater.mode === 'natas' || skater.manual);
+    const bOn = mode === 'skate' && skater.balance.active && !skater.assist && (skater.mode === 'grind' || skater.manual);
     bal.classList.toggle('on', bOn);
     if (bOn) {
       const v = Math.max(-1, Math.min(1, skater.balance.value));
-      const grind = (skater.mode === 'grind' && !skater.lip) || skater.mode === 'natas';
+      const grind = skater.mode === 'grind' && !skater.lip;
       bal.classList.toggle('grind', grind);
       bal.classList.toggle('manual', !grind);
       bal.classList.toggle('danger', Math.abs(v) > 0.72);
@@ -1224,7 +1454,7 @@ export class HUD {
     if (this.el.special) {
       const on = mode === 'skate' && spec && typeof spec.value === 'number';
       const armed = on && skater.hasSpecialInput?.();
-      this.el.special.classList.toggle('hidden', mode === 'build');
+      this.el.special.classList.toggle('hidden', mode !== 'skate');
       this.el.special.classList.toggle('idle', !on);
       this.el.special.classList.toggle('ready', !!(on && spec?.ready));
       this.el.special.classList.toggle('armed', !!armed);
@@ -1255,7 +1485,9 @@ export class HUD {
       const can = recorder.canClose(skater.pos);
       this.el.rec.classList.toggle('close', can);
       const t = recorder.t;
-      const time = `${Math.floor(t / 60)}:${String(Math.floor(t % 60)).padStart(2, '0')}`;
+      const maxT = recorder.maxDuration || 30;
+      const fmtRec = (sec) => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
+      const time = `${fmtRec(t)} / ${fmtRec(maxT)}`;
       const pad = this.device === 'gamepad';
       const hold = Math.max(0, Math.min(1, state.recCancelHold || 0));
       const keys = pad
@@ -1459,7 +1691,7 @@ export class HUD {
       return `<div class="contract ${c.complete ? 'done' : ''} ${c.legend ? 'legend' : ''}" title="${escHtml(c.text || '')}">
         <span class="cbox" aria-hidden="true"></span>
         <div class="cbody">
-          <div class="ctitle">${escHtml(parts.length === 1 ? parts[0].label || c.title : c.title)}</div>
+          <div class="ctitle">${escHtml(parts.length === 1 ? parts[0].label || c.title : c.title)}${c.xp > 0 ? ` <span class="xp-pay" title="Jobs pay XP → Level-Ups">+${c.xp} XP</span>` : ''}</div>
           <div class="cdesc">${parts.length === 1 ? `${escHtml(c.title)} · ` : ''}${escHtml(c.text || '')}</div>
           ${bars || `<div class="cbar-wrap"><span class="cl"></span><b>${pct}%</b>${bar(c.frac)}</div>`}
           ${chips ? `<div class="rew">${chips}</div>` : ''}
@@ -1513,7 +1745,7 @@ export class HUD {
     if (!this.el.book) return;
     const was = this.bookOpen;
     this.bookOpen = force ?? !this.bookOpen;
-    if (this.bookOpen) { this.toggleShop(false); this.toggleGhostMgr(false); }
+    if (this.bookOpen) this.toggleShop(false);
     this.el.book.classList.toggle('hidden', !this.bookOpen);
     if (this.bookOpen) { this.bookPage = 0; this.renderBook(); }
     else if (was) this.consumeUntilRelease();
@@ -1539,11 +1771,12 @@ export class HUD {
     if (!this.el.shop) return;
     const was = this.shopOpen;
     this.shopOpen = force ?? !this.shopOpen;
-    if (this.shopOpen) { this.toggleBook(false); this.toggleGhostMgr(false); }
+    if (this.shopOpen) this.toggleBook(false);
     this.el.shop.classList.toggle('hidden', !this.shopOpen);
     if (this.shopOpen) {
       this.shopFocus = 0;
       this.renderShop();
+      preloadDeckArt(); // warm every deck texture so equipping swaps the 3D board instantly
       window.game?.tutorial?.note?.('shop');
     } else if (was) this.consumeUntilRelease();
   }
@@ -1557,33 +1790,41 @@ export class HUD {
       this.el.shopBody.innerHTML = `<div class="bk-intro">SKATE SHOP<small>Wire attachShop(game) in main.js</small></div>`;
       return;
     }
-    const ups = Object.entries(UPGRADES).map(([id, u], i) => {
-      const lv = shop.levels[id] || 0;
-      const max = lv >= u.values.length - 1;
-      const cost = max ? 'MAX' : `${u.costs[lv]} CRED`;
-      const val = u.values[lv];
-      return `<article class="bk-card shop-card" data-focus="${i}" data-buy="${id}">
-        <header><span class="tape"></span><h3>${u.name}</h3><span class="stamp open">Lv ${lv}/${u.values.length - 1}</span></header>
-        <p class="bk-en">${u.blurb} · now <b>${val}</b></p>
-        <button type="button" class="shop-buy" data-buy="${id}" ${max ? 'disabled' : ''}>${max ? 'MAXED' : `BUY ${cost}`}</button>
-      </article>`;
-    }).join('');
-    const deckBase = Object.keys(UPGRADES).length;
-    const decks = DECKS.map((d, i) => {
-      const owned = shop.ownedDecks.has(d.id);
-      const on = shop.deck === d.id;
+    const base = import.meta.env?.BASE_URL || './';
+    const esc = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+    const tile = (d, i, kind, owned, on) => {
       const label = on ? 'EQUIPPED' : owned ? 'EQUIP' : `${d.cost} CRED`;
-      return `<button type="button" class="deck-tile ${on ? 'on' : ''} ${owned ? 'owned' : ''}" data-deck="${d.id}" data-focus="${deckBase + i}">
-        <span class="deck-swatch" style="background:${d.swatch || '#634832'}"></span>
-        <b>${d.name}</b><small>${d.blurb}</small><span>${label}</span>
+      const afford = owned || cred >= d.cost;
+      let sw;
+      if (kind === 'trail') {
+        sw = `<span class="trail-swatch" style="background:${d.swatch};--glow:${d.prism ? '#fff' : d.swatch}"></span>`;
+      } else if (kind === 'deck') {
+        // skateboard-shaped preview: maple-ply edge, ink outline, truck bolt dots over the illustrated underside
+        sw = `<span class="deck-board" style="--sw:${esc(d.swatch || '#634832')}"><img src="${esc(base + d.img)}" alt="${esc(d.name)} deck" loading="eager" decoding="async" draggable="false">`
+          + '<i class="bolts nose"></i><i class="bolts tail"></i></span>';
+      } else {
+        sw = `<span class="rider-thumb"><img src="${esc(base + d.img)}" alt="${esc(d.name)}" loading="eager" decoding="async" draggable="false"></span>`;
+      }
+      return `<button type="button" class="deck-tile ${kind}-tile ${on ? 'on' : ''} ${owned ? 'owned' : ''} ${afford ? '' : 'poor'} ${d.prism ? 'prism' : ''}" data-${kind}="${esc(d.id)}" data-focus="${i}"${d.accent ? ` style="--accent:${esc(d.accent)}"` : ''}>
+        ${sw}<b>${esc(d.name)}</b><small>${esc(d.blurb)}</small><span class="price">${label}</span>
       </button>`;
-    }).join('');
+    };
+    const g = window.game;
+    const riderOn = g?.riderId || shop.riderId?.(g);
+    const ownedRiders = shop.ownedRiders || new Set([riderOn]);
+    const decks = DECKS.map((d, i) => tile(d, i, 'deck', shop.ownedDecks.has(d.id), shop.deck === d.id)).join('');
+    const riders = SHOP_RIDERS.map((r, i) => tile(r, DECKS.length + i, 'rider', ownedRiders.has(r.id), riderOn === r.id)).join('');
+    const trails = TRAILS.map((t, i) => tile(t, DECKS.length + SHOP_RIDERS.length + i, 'trail', shop.ownedTrails?.has(t.id), shop.trail === t.id)).join('');
     this.el.shopBody.innerHTML = `
       <div class="bk-intro"><span class="hazard"></span> SKATE SHOP <span class="hazard"></span>
-        <small>${this.device === 'gamepad' ? `${kbd('A', 'A')} buy · ${kbd('B', 'B')} close · D-pad move` : `${kbd('G', '')} to close`} · ${cred} CRED in the till</small></div>
-      <div class="bk-grid">${ups}</div>
-      <h3 class="shop-decks-h">DECK GRAPHICS</h3>
-      <div class="deck-row">${decks}</div>`;
+        <small>${this.device === 'gamepad' ? `${kbd('A', 'A')} buy / equip · ${kbd('B', 'B')} close · D-pad move` : `${kbd('G', '')} to close · click to buy / equip`} · ${cred} CRED in the till</small></div>
+      <p class="shop-note">Pure cosmetics, paid in CRED from <b>Shipping</b> &amp; <b>Bounties</b>. Board upgrades come from <b>Level-Ups</b> — complete Jobs for XP.</p>
+      <h3 class="shop-decks-h">BOARD DECKS</h3>
+      <div class="deck-row deck-row-boards">${decks}</div>
+      <h3 class="shop-decks-h">SKATERS</h3>
+      <div class="deck-row deck-row-riders">${riders}</div>
+      <h3 class="shop-decks-h">GRIND SPARK TRAILS</h3>
+      <div class="deck-row">${trails}</div>`;
     this._applyShopFocus();
   }
 
@@ -1697,16 +1938,9 @@ export class HUD {
       else if (g?.paused) this._navMenu(ui);
       return;
     }
-    if (ui.edge(11) && !ui.now[10] && !this.shopOpen && !this.bookOpen) { this.toggleGhostMgr(); return; }
-    if (this.ghostMgrOpen) { this._gmPad(ui); return; }
+    if (this.levelUpOpen) { this._levelUpPad(ui, g); return; }
     if (this.shopOpen) {
-      const n = Object.keys(UPGRADES).length + DECKS.length;
-      if (ui.dx || ui.dy) {
-        const cols = 3;
-        if (ui.dx) this.shopFocus = (this.shopFocus + ui.dx + n) % n;
-        if (ui.dy) this.shopFocus = (this.shopFocus + ui.dy * cols + n) % n;
-        this._applyShopFocus();
-      }
+      if (ui.dx || ui.dy) this._moveShopFocus(Math.sign(ui.dx || 0), ui.dx ? 0 : Math.sign(ui.dy || 0));
       if (ui.edge(0)) this._activateShop();
       if (ui.edge(1)) this.toggleShop(false);
       return;
@@ -1717,8 +1951,7 @@ export class HUD {
       if (ui.edge(1)) this.toggleBook(false);
       return;
     }
-    this._crewPad(ui, g);
-    if (g?.mode === 'build') return;
+    if (g?.mode !== 'skate') return;
     if (ui.edge(4) || ui.edge(5)) {
       this.sideTab = this.sideTab === 'bounties' ? 'contracts' : 'bounties';
       this.el.goals?.classList.toggle('show-bounties', this.sideTab === 'bounties');
@@ -1727,22 +1960,19 @@ export class HUD {
   }
 
   _navMenu(ui) {
-    const buttons = [...document.querySelectorAll('#menu button[data-act]')];
+    const buttons = [...document.querySelectorAll('#menu button[data-act]')].filter((b) => b.offsetParent !== null);
     if (!buttons.length) return;
-    if (ui.dy) this.menuFocus = (this.menuFocus + ui.dy + buttons.length) % buttons.length;
+    const step = ui.dy || ui.dx;
+    if (step) this.menuFocus = (this.menuFocus + step + buttons.length) % buttons.length;
+    if (this.menuFocus >= buttons.length) this.menuFocus = 0;
     buttons.forEach((b, i) => b.classList.toggle('pad-focus', i === this.menuFocus));
     if (ui.edge(0)) buttons[this.menuFocus]?.click();
     if (ui.edge(1)) window.game?.toggleMenu?.(false);
   }
 
   _navKeys(e) {
-    const n = Object.keys(UPGRADES).length + DECKS.length;
-    if (e.code === 'ArrowRight' || e.code === 'ArrowDown') {
-      e.preventDefault(); this.shopFocus = (this.shopFocus + 1) % n; this._applyShopFocus(); return true;
-    }
-    if (e.code === 'ArrowLeft' || e.code === 'ArrowUp') {
-      e.preventDefault(); this.shopFocus = (this.shopFocus - 1 + n) % n; this._applyShopFocus(); return true;
-    }
+    const dir = { ArrowRight: [1, 0], ArrowLeft: [-1, 0], ArrowDown: [0, 1], ArrowUp: [0, -1] }[e.code];
+    if (dir) { e.preventDefault(); this._moveShopFocus(dir[0], dir[1]); return true; }
     if (e.code === 'Enter' || e.code === 'Space') { e.preventDefault(); this._activateShop(); return true; }
     return false;
   }
@@ -1753,29 +1983,159 @@ export class HUD {
     return false;
   }
 
-  _applyShopFocus() {
+  _applyShopFocus({ scroll = false } = {}) {
     const els = [...(this.el.shopBody?.querySelectorAll('[data-focus]') || [])];
     els.forEach((el) => el.classList.toggle('pad-focus', Number(el.dataset.focus) === this.shopFocus));
+    if (scroll) els.find((el) => Number(el.dataset.focus) === this.shopFocus)?.scrollIntoView?.({ block: 'nearest' });
+  }
+
+  /**
+   * Spatial D-pad / arrow navigation across the Skate Shop's three grids (Decks, Skaters, Trails): picks the nearest
+   * tile in the pressed direction from the on-screen layout, so it works for any column count; wraps at the ends.
+   */
+  _moveShopFocus(dx, dy) {
+    const els = [...(this.el.shopBody?.querySelectorAll('[data-focus]') || [])];
+    if (!els.length) return;
+    const cur = els.find((el) => Number(el.dataset.focus) === this.shopFocus) || els[0];
+    const box = (el) => { const r = el.getBoundingClientRect(); return { el, l: r.left, r: r.right, t: r.top, b: r.bottom, x: (r.left + r.right) / 2, y: (r.top + r.bottom) / 2 }; };
+    const a = box(cur);
+    const rest = els.filter((el) => el !== cur).map(box);
+    let best = null;
+    if (dx) {
+      // same visual row first (vertical overlap), else wrap to the next / previous tile in reading order
+      const row = rest.filter((o) => o.t < a.b - 4 && o.b > a.t + 4 && Math.sign(o.x - a.x) === dx);
+      if (row.length) best = row.sort((p, q) => Math.abs(p.x - a.x) - Math.abs(q.x - a.x))[0];
+      else best = { el: els[(els.indexOf(cur) + dx + els.length) % els.length] };
+    } else if (dy) {
+      const ahead = rest.filter((o) => (dy > 0 ? o.t >= a.b - 4 : o.b <= a.t + 4));
+      if (ahead.length) {
+        const rowY = dy > 0 ? Math.min(...ahead.map((o) => o.t)) : Math.max(...ahead.map((o) => o.b));
+        const row = ahead.filter((o) => (dy > 0 ? o.t - rowY < 12 : rowY - o.b < 12));
+        best = row.sort((p, q) => Math.abs(p.x - a.x) - Math.abs(q.x - a.x))[0];
+      } else {
+        best = { el: dy > 0 ? els[0] : els[els.length - 1] };
+      }
+    }
+    if (!best?.el) return;
+    this.shopFocus = Number(best.el.dataset.focus) || 0;
+    this._applyShopFocus({ scroll: true });
   }
 
   _activateShop() {
     const el = this.el.shopBody?.querySelector(`[data-focus="${this.shopFocus}"]`);
+    if (el) this._buyCosmetic(el);
+  }
+
+  /** Buy-or-equip a cosmetic tile (deck graphic or grind spark trail). */
+  _buyCosmetic(el) {
     const g = window.game;
     const shop = g?.shop || this.shop;
     if (!el || !shop || !g?.stats) return;
-    if (el.dataset.buy) {
-      const r = shop.buyUpgrade(el.dataset.buy, g.stats, g);
-      if (!r.ok) this.toast(r.reason === 'cred' ? `Need ${r.cost} CRED` : r.reason === 'max' ? 'Maxed' : 'Can\'t buy', 'warn');
-      else this.toast(`UPGRADED ${el.dataset.buy.toUpperCase()}`);
-      this.renderShop();
+    const kind = el.dataset.trail ? 'trail' : el.dataset.rider ? 'rider' : 'deck';
+    const id = el.dataset[kind];
+    const r = kind === 'trail' ? shop.buyTrail(id, g.stats, g)
+      : kind === 'rider' ? (shop.buyRider ? shop.buyRider(id, g.stats, g) : { ok: false, reason: 'unknown' })
+        : shop.buyDeck(id, g.stats, g);
+    if (!r.ok) {
+      this.toast(r.reason === 'cred' ? `Need ${r.cost} CRED — ship cargo & clear Bounties` : 'Can\'t buy', 'warn');
+      g.sfx?.bump?.();
+    } else {
+      const what = { trail: 'SPARK TRAIL', rider: 'SKATER', deck: 'DECK' }[kind];
+      this.toast(`${r.bought ? 'BOUGHT' : 'EQUIPPED'} ${what}: ${r.def.name.toUpperCase()}`);
+      if (r.bought && kind === 'rider') g.sfx?.goal?.(); // new skater unlocked: full chime
+      else if (r.bought) g.sfx?.chime?.(2);
+      else g.sfx?.click?.();
     }
-    if (el.dataset.deck) {
-      const r = shop.buyDeck(el.dataset.deck, g.stats, g);
-      if (!r.ok) this.toast(r.reason === 'cred' ? `Need ${r.cost} CRED` : 'Can\'t buy', 'warn');
-      else this.toast(`DECK: ${el.dataset.deck.toUpperCase()}`);
-      this.renderShop();
+    this.renderShop();
+  }
+
+  // ---------- Level-Up modal (3-choice pick; main.js decides when it opens) ----------
+  get levelUpOpen() { return !!this.el.levelup && !this.el.levelup.classList.contains('hidden'); }
+
+  /** Pass a view `{ level, choices: [{ id, name, tier, icon, color, rank, ranks, desc }], queued }` to open, null to close. */
+  levelUpModal(v) {
+    const el = this.el.levelup;
+    if (!el) return;
+    clearTimeout(this._luUnlockT);
+    if (!v) { el.classList.add('hidden'); el.classList.remove('lu-revealing'); el.innerHTML = ''; this._luUnlockAt = 0; return; }
+    this._luN = v.choices.length;
+    this._luFocus = 0;
+    this._luUnlockAt = performance.now() + 1500;
+    const roman = ['', 'I', 'II', 'III'];
+    const pad = this.device === 'gamepad';
+    const cards = v.choices.map((c, i) => {
+      const pips = Array.from({ length: c.ranks }, (_, k) => `<i class="${k < c.rank ? 'on' : k === c.rank ? 'next' : ''}"></i>`).join('');
+      const rankTxt = c.ranks > 1 ? `RANK ${c.rank} → <b>${c.rank + 1}</b> / ${c.ranks}` : '<b>NEW PERK</b>';
+      return `<button type="button" class="lu-choice" data-lu="${i}" style="--c:${c.color};--lu-i:${i}">
+        <span class="lu-num">${pad ? '' : i + 1}</span><span class="lu-tier t${c.tier}">TIER ${roman[c.tier] || c.tier}</span>
+        <span class="lu-icon" aria-hidden="true">${escHtml(c.icon || '★')}</span>
+        <span class="lu-name">${escHtml(c.name)}</span>
+        <span class="lu-pips">${pips}</span>
+        <span class="lu-rank">${rankTxt}</span>
+        <p class="lu-desc">${escHtml(c.desc)}</p>
+      </button>`;
+    }).join('');
+    const keys = pad ? `${kbd('', 'D-pad')} / stick choose · ${kbd('', 'A')} confirm` : `Click a card or press ${kbd('1', '')} ${kbd('2', '')} ${kbd('3', '')} · ← → + Enter`;
+    el.innerHTML = `<div class="lu-card">
+        <div class="lu-head">LEVEL UP! <span>· LVL ${v.level}</span></div>
+        <div class="lu-sub">Jobs pay XP · pick 1 upgrade${v.queued > 0 ? ` · ${v.queued} more level-up${v.queued > 1 ? 's' : ''} queued` : ''}</div>
+        <div class="lu-choices">${cards}</div>
+        <div class="lu-keys"><span class="lu-wait">DEALING UPGRADES…</span><span class="lu-ready-keys">${keys}</span></div>
+      </div>`;
+    el.classList.add('lu-revealing');
+    el.classList.remove('hidden');
+    this._luUnlockT = setTimeout(() => {
+      el.classList.remove('lu-revealing');
+      if (this.device === 'gamepad') this._luApplyFocus();
+    }, 1500);
+  }
+
+  _luLocked() { return performance.now() < (this._luUnlockAt || 0); }
+
+  _luApplyFocus() {
+    this.el.levelup?.querySelectorAll('[data-lu]').forEach((b) => b.classList.toggle('pad-focus', Number(b.dataset.lu) === this._luFocus));
+  }
+
+  _levelUpKeys(e) {
+    const g = window.game;
+    const n = this._luN || 0;
+    const d = { Digit1: 0, Digit2: 1, Digit3: 2, Numpad1: 0, Numpad2: 1, Numpad3: 2 }[e.code];
+    e.preventDefault(); e.stopPropagation();
+    if (e.repeat || this._luLocked()) return;
+    if (d != null) { if (d < n) g?.pickLevelUp?.(d); return; }
+    if (e.code === 'ArrowRight' || e.code === 'ArrowDown') { this._luFocus = ((this._luFocus ?? -1) + 1) % n; this._luApplyFocus(); return; }
+    if (e.code === 'ArrowLeft' || e.code === 'ArrowUp') { this._luFocus = ((this._luFocus ?? 0) - 1 + n) % n; this._luApplyFocus(); return; }
+    if ((e.code === 'Enter' || e.code === 'NumpadEnter' || e.code === 'Space') && this.el.levelup.querySelector('.pad-focus')) g?.pickLevelUp?.(this._luFocus || 0);
+  }
+
+  _levelUpPad(ui, g) {
+    const n = this._luN || 0;
+    if (!n || this._luLocked()) return;
+    const step = ui.dx || ui.dy;
+    if (step) { this._luFocus = ((this._luFocus || 0) + step + n) % n; this._luApplyFocus(); }
+    if (ui.edge(0)) {
+      if (!this.el.levelup.querySelector('.pad-focus')) { this._luApplyFocus(); return; } // first A shows the cursor
+      g?.pickLevelUp?.(this._luFocus || 0);
     }
   }
+
+  /** HUD LVL / XP pill. */
+  renderXp(up) {
+    if (!up || !this.el.xpRow) return;
+    const need = up.xpForNext?.() || 100;
+    const frac = Math.max(0, Math.min(1, (up.xp || 0) / need));
+    const ready = (up.pending?.length || 0) > 0;
+    const key = `${up.level}|${Math.round(frac * 200)}|${ready}`;
+    if (this.cache.xp === key) return;
+    this.cache.xp = key;
+    this.el.xpLvl.textContent = String(up.level);
+    this.el.xpFill.style.width = `${(frac * 100).toFixed(1)}%`;
+    this.el.xpRow.classList.toggle('ready', ready);
+    this.el.xpReady?.classList.toggle('hidden', !ready);
+    this.el.xpRow.title = `LVL ${up.level} · ${up.xp}/${need} XP to next level${ready ? ' · LEVEL UP READY — land clean to pick' : ''} · Jobs pay XP`;
+  }
+
+  xpGain() { if (this.el.xpRow) retrigger(this.el.xpRow, 'gain'); }
 
   /** Contracts panel is hidden while a tutorial step is up; it pops in (with a pointer toast) when the tutorial finishes. */
   _syncContractsGate(step) {
@@ -1821,7 +2181,7 @@ export class HUD {
     card.classList.remove('hidden');
     this.el.cred?.parentElement?.classList.toggle('coach-point', step.hud === 'cred');
     this.el.tally?.classList.toggle('coach-point', step.hud === 'tally');
-    const pos = tut.worldTarget?.(game);
+    const pos = this._mode !== 'factory' && tut.worldTarget?.(game);
     const scr = pos && tut.project?.(game, pos);
     if (mark) {
       if (scr?.visible) {
@@ -1833,6 +2193,25 @@ export class HUD {
   }
 
   /** Quick full-screen colour flash for big landmark / finale moments (self-contained, no CSS needed). */
+  /** Player event sticker (screen-space, skater-tracked). See ui/popLayer.js. */
+  popEvent(text, color, item = null, flavor = null) { return this.popLayer.push(text, color, item, flavor); }
+
+  /** Per-frame: `head` is the skater's head in viewport px ({x, y, visible}) or null. */
+  popTick(dt, head) { this.popLayer.update(dt, head); }
+
+  /** Colour-matched glow + scale pop on a HUD panel a sticker just landed in (extra plump bump for the bag). */
+  pulsePanel(el, color = '#ffd624', kind = '') {
+    if (!el) return;
+    const cls = kind === 'bag' ? 'pop-pulse-bag' : 'pop-pulse';
+    const ms = kind === 'bag' ? 440 : 300;
+    el.style.setProperty('--pulse-c', color);
+    el.classList.remove('pop-pulse', 'pop-pulse-bag');
+    void el.offsetWidth; // restart the animation on rapid arrivals
+    el.classList.add(cls);
+    clearTimeout(el._popPulseT);
+    el._popPulseT = setTimeout(() => el.classList.remove('pop-pulse', 'pop-pulse-bag'), ms);
+  }
+
   screenFlash(color = '#18d8ff', ms = 420) {
     if (typeof document === 'undefined') return;
     let el = this._flashEl;
@@ -1943,7 +2322,7 @@ export class HUD {
       this._hotbarKey = key;
       const tabs = `<div class="hot-cats">
         <button class="cat ${cat === 'skate' ? 'on' : ''}" data-cat="skate">SKATE</button>
-        <button class="cat ${cat === 'factory' ? 'on' : ''}" data-cat="factory">FACTORY</button>
+        <button class="cat ${cat === 'factory' ? 'on' : ''}" data-cat="factory">MACHINES</button>
         <span class="cat-hint">${kbd('C', 'LS')}</span>
       </div>`;
       const icons = opts.icons || getPieceIcon;
@@ -1987,15 +2366,6 @@ export class HUD {
     return `<span class="sw" style="background:${col}"></span>`;
   }
 
-  setCrewTab(tab) {
-    this.crewTab = tab === 'factory' ? 'factory' : 'ghosts';
-    this.el.ghostList?.classList.toggle('hidden', this.crewTab !== 'ghosts');
-    this.el.factoryList?.classList.toggle('hidden', this.crewTab !== 'factory');
-    this.el.factoryTotals?.classList.toggle('hidden', this.crewTab !== 'factory');
-    this.el.crewTabs?.querySelectorAll('[data-crew]').forEach((b) => b.classList.toggle('on', b.dataset.crew === this.crewTab));
-    this._markCrewRow();
-  }
-
   _seedCrewDemo(g) {
     if (!g) return;
     const Ghost = GhostMod.Ghost;
@@ -2024,44 +2394,6 @@ export class HUD {
       if (!g.ghosts.length) mk('Beat', 0xc45a8a, 0);
       if (g.ghosts.length < 2) mk('Gum', 0x3a9aab, 0.25);
     }
-    this._demoGhosts = [
-      { id: 1, name: 'Beat', color: 0xc45a8a, duration: 8.4, offset: 0, enabled: true, broken: -1, glitch: 0, peakMult: 4, itemsPerMin: 3.2, actor: { shippedTotal: 12 } },
-      { id: 2, name: 'Gum', color: 0x3a9aab, duration: 8.4, offset: 0.5, enabled: true, broken: -1, glitch: 0, peakMult: 2, itemsPerMin: 1.1, actor: { shippedTotal: 4 } },
-    ];
-    const list = (g.ghosts && g.ghosts.length) ? g.ghosts : this._demoGhosts;
-    this.ghostPanel(list, { del: (id) => g.deleteGhost?.(id), focus: (id) => g.focusGhost?.(id) });
-  }
-
-  _conflicts(ghosts) {
-    try { return GhostMod['ghostConflicts']?.(ghosts) || []; }
-    catch { return []; }
-  }
-
-  _wrapOffset(g, t) {
-    const dur = Math.max(0.01, g.duration || 1);
-    let v = Number(t);
-    if (!Number.isFinite(v)) v = 0;
-    v = ((v % dur) + dur) % dur;
-    g.offset = v;
-    return v;
-  }
-
-  _ghostChanged() {
-    window.game?.onGhostsChanged?.();
-  }
-
-  _crewBusy() {
-    const root = this.el.ghostList;
-    if (!root) return false;
-    const ae = document.activeElement;
-    if (ae && root.contains(ae)) return true;
-    if (root.querySelector('input[type="range"]:active, input:focus, button:focus, button:active')) return true;
-    return false;
-  }
-
-  _clampCrewRow(n) {
-    if (!n || n < 1) { this.crewRow = 0; return; }
-    this.crewRow = Math.max(0, Math.min(this.crewRow | 0, n - 1));
   }
 
   /** Rolling 60 s crafts/min. First sample is stored immediately so later ticks have a baseline. */
@@ -2084,175 +2416,10 @@ export class HUD {
     return rec.rpm;
   }
 
-  ghostPanel(ghosts, handlers) {
-    this._ghostHandlers = handlers || this._ghostHandlers;
-    const list = (ghosts && ghosts.length) ? ghosts : (this._demoGhosts || []);
-    const h = this._ghostHandlers || {};
-    this._clampCrewRow(list.length);
-    const conflicts = this._conflicts(list);
-    const hit = new Set();
-    for (const c of conflicts) { if (c.a != null) hit.add(c.a); if (c.b != null) hit.add(c.b); }
-    this._conflictIds = hit;
-    this._renderFactory(window.game);
-    this.el.ghostList?.classList.toggle('hidden', this.crewTab !== 'ghosts');
-    this.el.factoryList?.classList.toggle('hidden', this.crewTab !== 'factory');
-    this.el.factoryTotals?.classList.toggle('hidden', this.crewTab !== 'factory');
-    this.el.crewTabs?.querySelectorAll('[data-crew]').forEach((b) => b.classList.toggle('on', b.dataset.crew === this.crewTab));
-    const busy = this._crewBusy();
-    const domIds = [...(this.el.ghostList?.querySelectorAll('.ghost-row') || [])].map((r) => r.dataset.id).join(',');
-    const nowIds = list.map((g) => String(g.id)).join(',');
-    if (busy && domIds === nowIds) {
-      this.el.ghostList.querySelectorAll('.ghost-row').forEach((row) => {
-        const g = list.find((x) => String(x.id) === row.dataset.id);
-        if (!g) return;
-        const lab = row.querySelector('.off-val');
-        if (lab) lab.textContent = `${(g.offset || 0).toFixed(2)}s`;
-        const slider = row.querySelector('input[data-act="offset"]');
-        if (slider && document.activeElement !== slider) slider.value = String(g.offset || 0);
-      });
-      this._markCrewRow();
-      return;
-    }
-    const diagOf = (g) => {
-      try { return g.diagnostic?.() || { status: 'ok', label: `OK · ×${g.peakMult ?? 1}` }; }
-      catch { return { status: 'ok', label: `OK · ×${g.peakMult ?? 1}` }; }
-    };
-    const cloneOf = (g) => h.cloneInfo?.(g) || { max: window.game?.maxClonesPerGhost ?? 0, count: 0, cost: 60, cred: 0 };
-    const diags = new Map(list.map((g) => [g.id, diagOf(g)]));
-    const clones = new Map(list.map((g) => [g.id, cloneOf(g)]));
-    const key = `${this.crewTab}|` + list.map((g) => {
-      const c = clones.get(g.id);
-      return `${g.id}:${g.broken}:${g.enabled !== false}:${(g.offset || 0).toFixed(2)}:${g.glitch > 0}:${g.actor?.shippedTotal}:${Math.floor(g.itemsPerMin || 0)}:${hit.has(g.id) ? 1 : 0}:${diags.get(g.id).status}:${diags.get(g.id).label}:${c.max}:${c.count}:${c.cred >= c.cost}:${!!g.pacerMode}`;
-    }).join('|');
-    if (this.cache.ghosts === key) {
-      this._markCrewRow();
-      return;
-    }
-    this.cache.ghosts = key;
-    if (!this.el.ghostList) return;
-    if (!list.length) {
-      this.el.ghostList.innerHTML = `<div class="ghost-empty">No ghosts yet. In skate mode press ${kbd('R', 'Start')}, skate a loop through your machines, then touch the start ring again — the loop locks automatically. Your run becomes a worker that loops forever.</div>`;
-      this._clampCrewRow(0);
-      return;
-    }
-    this.el.ghostList.innerHTML = list.map((g, i) => {
-      const on = g.enabled !== false;
-      const dur = g.duration || 1;
-      const off = g.offset || 0;
-      const conflict = hit.has(g.id);
-      const dg = diags.get(g.id);
-      const short = { ok: dg.label, broken: 'BROKEN', off: 'PAUSED', jammed: 'BAG JAMMED', bails: 'BAILS', idle: 'NO CONTACT' }[dg.status] || dg.label;
-      const ci = clones.get(g.id);
-      const cloneBtn = ci.max === 0
-        ? `<button type="button" data-act="clone" class="clone locked" title="Unlock Shift Cloning in the Skate Shop (G)">🔒 CLONE</button>`
-        : ci.count >= ci.max
-          ? `<button type="button" data-act="clone" class="clone" disabled title="Clone cap reached (${ci.count}/${ci.max})">MAX</button>`
-          : `<button type="button" data-act="clone" class="clone ${ci.cred >= ci.cost ? '' : 'poor'}" title="Clone this shift half a loop apart (${ci.count}/${ci.max})">CLONE ${ci.cost}¢</button>`;
-      return `<div class="ghost-row ${g.broken >= 0 ? 'broken' : ''} ${on ? '' : 'off'} ${conflict ? 'conflict' : ''} ${i === this.crewRow ? 'pad-focus' : ''}" data-id="${g.id}" data-i="${i}">
-        <span class="sw" style="background:${cssCol(g.color)}"></span>
-        <span class="nm">${g.name}${g.broken >= 0 ? ' — LINE BROKEN' : g.glitch > 0 ? ' — GLITCHED' : ''}${conflict ? ' <span class="badge-conflict">CLASH</span>' : ''} <span class="diag diag-${dg.status}" title="${dg.label}">${short}</span></span>
-        <span class="acts">
-          <button type="button" data-act="enable" aria-pressed="${on}">${on ? 'ON' : 'OFF'}</button>
-          <button type="button" data-act="focus">FIND</button>
-          <button type="button" data-act="del">✕</button>
-        </span>
-        <span class="acts2">
-          <button type="button" data-act="retake" class="retake" title="Re-skate this line against its pacer">RETAKE</button>
-          ${cloneBtn}
-        </span>
-        <span class="meta">${dur.toFixed(1)}s loop · stoke ×${g.peakMult ?? 1} · ${(g.itemsPerMin || 0).toFixed(1)}/min · ${g.actor?.shippedTotal || 0} shipped</span>
-        <span class="phase">
-          <button type="button" data-act="nudge" data-d="-0.25">−</button>
-          <input type="range" min="0" max="${dur}" step="0.05" value="${off}" data-act="offset" />
-          <button type="button" data-act="nudge" data-d="0.25">+</button>
-          <span class="off-val">${off.toFixed(2)}s</span>
-          <button type="button" data-act="autofix">AUTO</button>
-        </span>
-      </div>`;
-    }).join('');
-    this.el.ghostList.querySelectorAll('button, input').forEach((b) => {
-      const row = b.closest('.ghost-row');
-      const id = Number(row?.dataset.id);
-      const g = list.find((x) => x.id === id);
-      if (!g) return;
-      const go = (ev) => {
-        ev.stopPropagation();
-        this.crewRow = Number(row.dataset.i) || 0;
-        const act = b.dataset.act;
-        if (act === 'enable') {
-          g.enabled = g.enabled === false;
-          this._ghostChanged();
-          this.cache.ghosts = '';
-          this.ghostPanel(list, h);
-        } else if (act === 'nudge') {
-          this._wrapOffset(g, (g.offset || 0) + Number(b.dataset.d));
-          this._ghostChanged();
-          this.cache.ghosts = '';
-          this.ghostPanel(list, h);
-        } else if (act === 'autofix') {
-          const next = GhostMod['suggestOffset']?.(list, id);
-          if (next != null) this._wrapOffset(g, next);
-          this._ghostChanged();
-          this.cache.ghosts = '';
-          this.ghostPanel(list, h);
-        } else if (act === 'focus') h.focus?.(id);
-        else if (act === 'retake') h.retake?.(id);
-        else if (act === 'clone') {
-          if ((window.game?.maxClonesPerGhost ?? 0) === 0) { this.toast('Unlock Shift Cloning in the Skate Shop (G)', 'info'); return; }
-          h.clone?.(id);
-          this.cache.ghosts = '';
-        }
-        else if (act === 'del') {
-          h.del?.(id);
-          this._ghostChanged();
-          this.cache.ghosts = '';
-          this._clampCrewRow(Math.max(0, list.length - 1));
-        }
-      };
-      if (b.tagName === 'INPUT') {
-        b.addEventListener('input', (ev) => {
-          ev.stopPropagation();
-          this._wrapOffset(g, b.value);
-          const lab = row.querySelector('.off-val');
-          if (lab) lab.textContent = `${(g.offset || 0).toFixed(2)}s`;
-        });
-        b.addEventListener('change', (ev) => { ev.stopPropagation(); this._ghostChanged(); });
-      } else b.addEventListener('click', go);
-    });
-  }
-
-  _markCrewRow() {
-    this.el.ghostList?.querySelectorAll('.ghost-row').forEach((el, i) => el.classList.toggle('pad-focus', i === this.crewRow && this.crewTab === 'ghosts'));
-    this.el.factoryList?.querySelectorAll('.factory-row').forEach((el, i) => el.classList.toggle('pad-focus', i === this.crewRow && this.crewTab === 'factory'));
-  }
-
   _renderFactory(game) {
     if (!this.el.factoryList) return;
-    const world = game?.world;
-    const stats = game?.stats;
-    const now = stats?.now ?? game?.time ?? 0;
-    const rows = [];
-    if (world?.pieces) {
-      for (const p of world.pieces.values()) {
-        const m = p.machine;
-        if (!m || m.kind === 'ship') continue;
-        const info = machineLabelInfo?.(m) || {};
-        let starve = starveOf(info);
-        const st = statusText(info);
-        const starving = !!(starve || /need/i.test(st) || /full/i.test(st));
-        if (starving) {
-          if (!this._starveSince.has(p.id)) this._starveSince.set(p.id, now);
-        } else this._starveSince.delete(p.id);
-        const seconds = starve?.seconds ?? (starving ? Math.max(0, now - (this._starveSince.get(p.id) || now)) : 0);
-        if (!starve && starving) {
-          starve = { kind: /full/i.test(st) ? 'output' : /energy/i.test(st) ? 'energy' : 'input', seconds };
-        }
-        const rpm = this._sampleThru(p.id, m.made || 0, now);
-        const def = p.def || pieceLook(p.type) || STASH_META;
-        rows.push({ p, m, info, st, starve, seconds, rpm, def, stash: m.kind === 'stash' || p.type === 'stash' });
-      }
-    }
-    rows.sort((a, b) => (b.seconds || 0) - (a.seconds || 0));
+    const stats = game.stats;
+    const machines = game.world.machinePieces.filter(p => p.machine && p.machine.kind !== 'ship');
     const shipMin = stats?.rate?.(stats.shipLog) ?? 0;
     let credMin = 0;
     if (stats?.itemLog) {
@@ -2263,64 +2430,35 @@ export class HUD {
       }
     }
     if (this.el.factoryTotals) {
-      this.el.factoryTotals.innerHTML = `<b>LINE</b> ${shipMin.toFixed(1)} shipped/min · ${credMin.toFixed(0)} CRED/min`;
+      this.set('factoryTotals', this.el.factoryTotals, `<b>LINE</b> ${shipMin.toFixed(1)} shipped/min · ${credMin.toFixed(0)} CRED/min`);
     }
-    const fkey = rows.map((r) => `${r.p.id}:${r.st}:${Math.floor(r.seconds)}:${r.m.made}:${Math.round(r.rpm)}:${stashBag(r.m).join(',')}`).join('|');
-    if (this.cache.factory === fkey) { this._markCrewRow(); return; }
-    this.cache.factory = fkey;
-    this._factoryRows = rows;
-    if (this.crewTab === 'factory') this._clampCrewRow(rows.length);
-    if (!rows.length) {
-      this.el.factoryList.innerHTML = '<div class="ghost-empty">No machines on the floor yet.</div>';
-      return;
+    const list = this.el.factoryList;
+    // Keep rows in build order and update in place so a live change cannot steal a click.
+    const key = machines.map(p => `${p.id}:${p.type}`).join('|');
+    if (key !== this.cache.factory) {
+      this.cache.factory = key;
+      list.innerHTML = machines.map(p => {
+        const icon = this._swatch(p.type, cssCol(p.def.color), getPieceIcon);
+        return `<button type="button" class="factory-row" data-pid="${p.id}">
+          ${icon}<span class="nm">${escHtml(p.def.name || p.type)}</span><span class="st"></span>
+          <span class="meta"></span><small></small>
+        </button>`;
+      }).join('') || '<div class="ghost-empty">No machines on the floor yet.</div>';
     }
-    this.el.factoryList.innerHTML = rows.map((r, i) => {
-      const bag = stashBag(r.m);
-      const starveTxt = r.starve
-        ? `STARVE ${r.starve.kind || ''}${r.starve.items ? ' ' + r.starve.items.join('+').toUpperCase() : ''}${r.starve.flavors ? ' ' + r.starve.flavors.join('+').toUpperCase() : ''} ${Math.round(r.seconds)}s`
-        : r.st;
-      const extra = r.stash ? ` · ${bag.length ? bag.map((x) => x.toUpperCase()).join(' ') : 'empty'} (${bag.length}/24)` : ` · ${r.m.made || 0} made · ${r.rpm.toFixed(1)}/min`;
-      return `<div class="factory-row ${r.seconds > 0 ? 'starved' : ''} ${i === this.crewRow ? 'pad-focus' : ''}" data-i="${i}" data-pid="${r.p.id}">
-        <span class="sw" style="background:${cssCol(r.def.color)}"></span>
-        <span class="nm">${r.def.name || r.p.type}</span>
-        <span class="st">${starveTxt}</span>
-        <span class="meta">${r.st}${extra}</span>
-      </div>`;
-    }).join('');
-    this.el.factoryList.querySelectorAll('.factory-row').forEach((el) => {
-      el.addEventListener('click', () => {
-        this.crewRow = Number(el.dataset.i) || 0;
-        const row = rows[this.crewRow];
-        const p = row?.p;
-        if (p) window.game?.build && (window.game.build.target.set(p.cx, 0, p.cz));
-        this._markCrewRow();
-      });
-    });
-  }
-
-  _crewPad(ui, g) {
-    if (g?.mode !== 'build' || this.shopOpen || this.bookOpen) return;
-    if (ui.edge(6)) this.setCrewTab(this.crewTab === 'ghosts' ? 'factory' : 'ghosts');
-    const ghosts = g?.ghosts || [];
-    const n = this.crewTab === 'ghosts' ? ghosts.length : (this._factoryRows?.length || 0);
-    this._clampCrewRow(n);
-    if (!n) return;
-    if (ui.now?.[12] && !ui.prev?.[12]) this.crewRow = (this.crewRow - 1 + n) % n;
-    else if (ui.now?.[13] && !ui.prev?.[13]) this.crewRow = (this.crewRow + 1 + n) % n;
-    this._markCrewRow();
-    if (this.crewTab === 'factory') {
-      if (ui.edge(9)) {
-        const p = this._factoryRows?.[this.crewRow]?.p;
-        if (p && g.build) g.build.target.set(p.cx, 0, p.cz);
+    machines.forEach((p, i) => {
+      const row = list.children[i], m = p.machine;
+      const { badge, warning, buffers } = machineReadout(m);
+      row.classList.toggle('starved', warning);
+      const status = row.querySelector('.st'), meta = row.querySelector('.meta');
+      if (status.textContent !== badge) status.textContent = badge;
+      if (meta.textContent !== buffers) meta.textContent = buffers;
+      if (m.kind !== 'stash') {
+        const rpm = this._sampleThru(p.id, m.made || 0, stats.now);
+        const summary = `${m.made || 0} made · ${rpm.toFixed(1)}/min`;
+        const el = row.querySelector('small');
+        if (el.textContent !== summary) el.textContent = summary;
       }
-      return;
-    }
-    const gh = ghosts[this.crewRow];
-    if (!gh) return;
-    if (ui.now?.[14] && !ui.prev?.[14]) { this._wrapOffset(gh, (gh.offset || 0) - 0.25); this._ghostChanged(); this.cache.ghosts = ''; this.ghostPanel(ghosts, this._ghostHandlers); }
-    if (ui.now?.[15] && !ui.prev?.[15]) { this._wrapOffset(gh, (gh.offset || 0) + 0.25); this._ghostChanged(); this.cache.ghosts = ''; this.ghostPanel(ghosts, this._ghostHandlers); }
-    if (ui.edge(2)) { gh.enabled = gh.enabled === false; this._ghostChanged(); this.cache.ghosts = ''; this.ghostPanel(ghosts, this._ghostHandlers); }
-    if (ui.edge(9)) this._ghostHandlers?.focus?.(gh.id);
+    });
   }
 
   tooltip(html, x, y) {

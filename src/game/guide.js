@@ -120,10 +120,10 @@ export function resolveGuide(game, st) {
   // 0. tutorial owns the screen while a step has a world target
   const tut = game.tutorial;
   const step = tut && !tut.done && !tut.skipped ? tut.current?.() : null;
-  if (step?.target) { st.mode = 'tutorial'; clearSlot(st.primary); clearSlot(st.secondary); bump(st, prevKey, prevSecKey); return st; }
+  if (step?.target && game.mode !== 'factory') { st.mode = 'tutorial'; clearSlot(st.primary); clearSlot(st.secondary); bump(st, prevKey, prevSecKey); return st; }
 
   // 1. build mode: bottleneck badges instead of skate tags
-  if (game.mode === 'build') {
+  if (game.mode === 'build' || game.mode === 'factory') {
     st.mode = 'build';
     clearSlot(st.primary); clearSlot(st.secondary);
     for (const p of world.machinePieces) {

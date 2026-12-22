@@ -59,7 +59,6 @@ export class TouchControls {
       <div class="t-top">
         ${btn('data-pulse="menu" aria-label="Pause"', 'II')}
         ${btn('data-pulse="respawn" aria-label="Retry"', '↺')}
-        ${btn('data-pulse="mode"', 'BUILD')}
         ${btn('data-pulse="record" data-role="rec"', 'REC')}
       </div>
       <div class="t-stick-zone" data-zone="stick">
@@ -84,7 +83,6 @@ export class TouchControls {
           ${btn('data-pulse="rotCamR"', 'TURN ↻')}
           ${btn('data-cancel-rail="1" data-role="cancel-rail" hidden', '✕ RAIL')}
           ${btn('data-pulse="undo"', 'UNDO')}
-          ${btn('data-pulse="mode"', 'SKATE')}
         </div>
       </div>`;
     document.body.appendChild(this.root);
@@ -117,7 +115,7 @@ export class TouchControls {
   update(game) {
     this.game = game;
     const play = !!(game?.started && !game.paused && !game.broadcast?.active && !game.modalOpen?.()
-      && !game.hud?.shopOpen && !game.hud?.bookOpen && !game.hud?.ghostMgrOpen);
+      && !game.hud?.shopOpen && !game.hud?.bookOpen && game.mode !== 'factory');
     const show = play && this.input.lastDevice === 'touch';
     if (this.root.hidden !== !show) {
       this.root.hidden = !show;
@@ -167,7 +165,7 @@ export class TouchControls {
     this._wasManual = manual;
     if (cruise && this.tips < 3 && !this._tipUntil && !build) this._showTip('Hold left to roll · tap right to jump · tap again in the air to flip', 6);
     const now = performance.now() / 1000;
-    if (this._tipUntil && now > this._tipUntil) { this.tip.hidden = true; this._tipUntil = 0; }
+    if (this._tipUntil && (build || now > this._tipUntil)) { this.tip.hidden = true; this._tipUntil = 0; }
     if (this._flashT && now > this._flashT) { this.jumpLabel.textContent = 'JUMP'; this._flashT = 0; }
   }
 

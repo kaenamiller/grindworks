@@ -12,7 +12,9 @@ const PHASE_TIME = 0.4, TRAIL_N = 24;
 // Auto-close: once the skater has left the start ring behind, touching it again locks the loop (no need to stop).
 export const AUTO_CLOSE = { radius: LOOP_CLOSE_DIST + 0.5, arm: 9, minTime: 3, minPath: 16 };
 const finitePhase = value => Number.isFinite(Number(value)) ? Number(value) : 0;
-const wrap = (t, duration) => ((t % duration) + duration) % duration;
+const wrap = (t, duration) => t >= 0 ? t % duration : ((t % duration) + duration) % duration;
+export const MAX_WAIT_DELAY = 15;
+const delaySeconds = value => Math.min(MAX_WAIT_DELAY, Math.max(0, Math.round(finitePhase(value) * 10) / 10));
 const GHOST_INK = { paper: 0xded8c8, tint: 0.28, alpha: 0.62, pacerAlpha: 0.35, trailAlpha: 0.12 };
 const REWIND = { every: 0.35, keep: 40, uses: 3, minT: 0.5 };
 const SYNC = { min: 0.95, max: 2.4, cooldown: 3.5, perLoop: 3 };
@@ -132,7 +134,7 @@ function sprayMaterial(color) {
 }
 
 export class Recorder {
-  constructor() { this.active = false; }
+  constructor() { this.active = false; this.maxDuration = MAX_RECORD_SECONDS; }
 
   start(snap, opts = {}) {
     this.active = true;
@@ -199,7 +201,7 @@ export class Recorder {
   }
 
   get duration() { return this.frames.length / FRAME_SIZE / RECORD_HZ; }
-  get tooLong() { return this.t > MAX_RECORD_SECONDS; }
+  get tooLong() { return this.t > (this.maxDuration || MAX_RECORD_SECONDS); }
   distToStart(p) { return Math.hypot(p.x - this.startPos.x, p.z - this.startPos.z); }
   canClose(p) { return this.t > 2 && this.distToStart(p) < LOOP_CLOSE_DIST; }
 
@@ -303,9 +305,11 @@ export class Ghost {
     this.events = data.events ?? [];
     this.duration = data.duration > 0 ? data.duration : this.frames.length / FRAME_SIZE / RECORD_HZ;
     this.n = this.frames.length / FRAME_SIZE;
-    this._offset = wrap(finitePhase(opts.offset ?? data.offset), this.duration);
+    this.worldTime = finitePhase(opts.worldTime);
+    this._waitDelay = delaySeconds(opts.waitDelay ?? data.waitDelay);
+    this._offset = wrap(finitePhase(opts.offset ?? data.offset), 1);
     this._enabled = (opts.enabled ?? data.enabled) !== false;
-    this.t = this._offset;
+    this._setCycleTime();
     this.evIdx = 0;
     this.loops = 0;
     this.runTime = 0;
@@ -367,22 +371,66 @@ export class Ghost {
     this.pathLine = new THREE.Line(geo, new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.9, toneMapped: false }));
     let pathVisible = false;
     Object.defineProperty(this.pathLine, 'visible', {
-      get: () => pathVisible && this.enabled, set: value => { pathVisible = !!value; },
+      get: () => pathVisible && (this.enabled || this.pathSelected), set: value => { pathVisible = !!value; },
     });
     this.scene.add(this.pathLine);
+  }
+
+  showPath(visible, selected = false, dim = false) {
+    this.pathSelected = selected;
+    this.pathLine.visible = visible;
+    this.pathLine.material.opacity = selected ? 1 : dim ? 0.15 : 0.9;
+    this.pathLine.material.depthTest = !selected;
+    this.pathLine.renderOrder = selected ? 10 : 0;
   }
 
   /** Returned object is reused. Pass an output object if the caller retains it. */
   sample(t, out = this.sampled) { return sampleFrame(this.frames, this.n, wrap(t, this.duration), RECORD_HZ, out); }
 
+  get totalCycle() { return this.duration + this._waitDelay; }
+  get waiting() { return !this.pacerMode && this.cycleT < this._waitDelay; }
+  get waitDelay() { return this._waitDelay; }
+  set waitDelay(value) {
+    const next = delaySeconds(value);
+    if (next === this._waitDelay) return;
+    this._waitDelay = next;
+    this._retime();
+  }
+
+  // Offset is a fraction of the complete cycle. t remains a recording-local time for
+  // frame sampling, events and retake pacers, which always skate without a delay.
   get offset() { return this._offset; }
   set offset(value) {
-    const next = wrap(finitePhase(value), this.duration);
+    const next = wrap(finitePhase(value), 1);
     if (next === this._offset) return;
-    this.t = wrap(this.t + next - this._offset, this.duration); this._offset = next;
+    this._offset = next;
+    this._retime();
+  }
+
+  _setCycleTime() {
+    const cycle = this.totalCycle;
+    this.cycleT = wrap(this.worldTime + this.offset * cycle, cycle);
+    // Keep exact loop boundaries stable when accumulating fractional frame times.
+    if (cycle - this.cycleT < 1e-9) this.cycleT = 0;
+    if (Math.abs(this.cycleT - this.waitDelay) < 1e-9) this.cycleT = this.waitDelay;
+    this.t = Math.max(0, this.cycleT - this.waitDelay);
+  }
+
+  _retime() {
+    if (this.pacerMode) return;
+    this._setCycleTime();
     this.glitch = 0; this.phase = PHASE_TIME; this.grace = PHASE_TIME;
     this.resetActor(); this.seekEvents(); this.clearTrail(); this.last = null;
     this.snapPhase();
+  }
+
+  _playbackPose() {
+    const s = this.sample(this.t);
+    if (this.waiting) {
+      s.pose = POSE.roll;
+      s.p1 = s.p2 = s.boardYaw = s.flags = 0;
+    }
+    return s;
   }
 
   get enabled() { return this._enabled; }
@@ -391,11 +439,14 @@ export class Ghost {
     if (!this.model) return;
     this.model.root.visible = this.enabled && this.visible;
     this.clearTrail(); this.last = null;
-    if (this.enabled) { this.phase = PHASE_TIME; this.grace = PHASE_TIME; this.snapPhase(); }
+    if (this.enabled) {
+      if (!this.pacerMode) { this._setCycleTime(); this.seekEvents(); }
+      this.phase = PHASE_TIME; this.grace = PHASE_TIME; this.snapPhase();
+    }
   }
 
   snapPhase() {
-    const s = this.sample(this.t);
+    const s = this._playbackPose();
     this.model._s = null;
     this.model.root.position.set(s.x, s.y, s.z); this.model.root.rotation.y = s.yaw;
     applyPose(this.model, s.pose, s.p1, s.p2, s.boardYaw, this.runTime + this.id, 1);
@@ -416,6 +467,7 @@ export class Ghost {
   // Fresh loops retain events exactly at the start phase for the next update.
   seekEvents(skipCurrent = true) {
     this.evIdx = 0;
+    if (this.waiting) return;
     while (this.evIdx < this.events.length) {
       const t = this.events[this.evIdx].t;
       if (t > this.t || (!skipCurrent && t === this.t)) break;
@@ -443,13 +495,23 @@ export class Ghost {
     }
   }
 
-  update(dt, world, stats, fx, now) {
+  update(dt, world, stats, fx, now = this.worldTime + dt) {
+    const jump = Math.abs(now - this.worldTime - dt) > 1e-7;
+    this.worldTime = now;
     if (!this.enabled) { this.model.root.visible = false; return; }
+    const start = this.pacerMode ? this.t : this.cycleT;
+    if (!this.pacerMode) this._setCycleTime();
+    // A collision near the finish must not spill into the next parked interval.
+    if (this.waiting && this.glitch > 0) {
+      this.restart();
+      this._needsSeek = true;
+    }
     this._fx = fx;
     let s;
     this.phase = Math.max(0, this.phase - dt);
     this.mat.uniforms.phase.value = this.phase / PHASE_TIME; this.mat.uniforms.clock.value = now;
     if (this.broken >= 0) {
+      this._needsSeek = true;
       s = this.sample(Math.max(0, (this.broken - 2) / RECORD_HZ));
       this.model.root.visible = this.visible && Math.floor(now * 4) % 2 === 0;
       this.mat.color.set(0xff2a2a);
@@ -463,41 +525,51 @@ export class Ghost {
       if (this.glitch <= 0) this.restart();
     } else {
       this.mat.color.copy(this.tint); this.model.root.visible = this.visible;
-      let end = this.t + Math.max(0, dt); this.runTime += dt;
-      while (end >= this.duration) {
-        while (this.evIdx < this.events.length) this.applyEvent(this.events[this.evIdx++]);
-        end -= this.duration; this.t = 0; this.evIdx = 0; this.loops++; this.syncCount = 0; this.clearTrail();
-        this.trick.reset(); this.actor._carbonRun = null; this.actor._wasAir = false; // each loop is a fresh jump
+      this.runTime += dt;
+      const period = this.pacerMode ? this.duration : this.totalCycle;
+      if (this.pacerMode) this.t = wrap(start + dt, period);
+      // Seek rather than awarding events for time skipped during a load or repair.
+      if (!this.pacerMode && (jump || this._needsSeek)) {
+        this.seekEvents(false);
+        this._needsSeek = false;
+      } else {
+        for (let end = start + dt; end >= period - 1e-9; end -= period) {
+          while (this.evIdx < this.events.length) this.applyEvent(this.events[this.evIdx++]);
+          this.evIdx = 0; this.loops++; this.syncCount = 0; this.clearTrail();
+          this.trick.reset(); this.actor._carbonRun = null; this.actor._wasAir = false;
+        }
       }
-      this.t = end;
-      while (this.evIdx < this.events.length && this.events[this.evIdx].t <= this.t) this.applyEvent(this.events[this.evIdx++]);
+      if (!this.waiting) {
+        while (this.evIdx < this.events.length && this.events[this.evIdx].t <= this.t) this.applyEvent(this.events[this.evIdx++]);
+      }
       if (this.grace > 0) this.grace = Math.max(0, this.grace - dt);
-      s = this.sample(this.t);
-      if (!this.pacerMode) {
+      s = this._playbackPose();
+      if (!this.pacerMode && !this.waiting) {
         this.actor.interact(world, s.x, s.y, s.z, this.trick.step(s, dt, this.actor.mult), stats, fx);
         const hits = this.actor.interactions || 0;
         if (hits > this.prevInteractions) this.lastInteractLoop = this.loops;
         this.prevInteractions = hits;
       }
     }
-    this.mat.uniforms.opacity.value = this.pacerMode ? GHOST_INK.pacerAlpha : GHOST_INK.alpha;
+    this.mat.uniforms.opacity.value = this.pacerMode || this.waiting ? GHOST_INK.pacerAlpha : GHOST_INK.alpha;
     const P = this.model;
     P.root.position.set(s.x, s.y, s.z); P.root.rotation.y = s.yaw;
     applyPose(P, s.pose, s.p1, s.p2, s.boardYaw, this.runTime + this.id, dt);
     updateCargo(P, this.actor.bag, this.runTime + this.id, this.cargoMat); updateGhostModel(P);
-    this.updateTrail(s); this.last = s;
+    if (this.waiting) this.last = null;
+    else { this.updateTrail(s); this.last = s; }
   }
 
-  get canCollide() { return !this.pacerMode && this.enabled && this.broken < 0 && this.glitch <= 0 && this.grace <= 0 && this.last !== null; }
+  get canCollide() { return !this.waiting && !this.pacerMode && this.enabled && this.broken < 0 && this.glitch <= 0 && this.grace <= 0 && this.last !== null; }
 
   startGlitch() {
     this.glitchAt = this.t;
     this.glitch = GHOST_HIT.glitchTime + Math.random() * GHOST_HIT.glitchJitter;
   }
 
-  // Softer collisions: a glitch restarts the loop but keeps trick energy (tally + mult).
+  // Softer collisions: a glitch rejoins the shared clock but keeps trick energy (tally + mult).
   restart() {
-    this.glitch = 0; this.t = this.offset; this.grace = GHOST_HIT.grace;
+    this.glitch = 0; this._setCycleTime(); this.grace = GHOST_HIT.grace;
     const a = this.actor; a.inside.clear(); a.lastOreCell = -1; a._carbonRun = null; a._wasAir = false;
     this.trick.reset();
     this.clearTrail(); this.seekEvents(false);
@@ -510,8 +582,7 @@ export class Ghost {
     this.n = this.frames.length / FRAME_SIZE;
     this.duration = data.duration > 0 ? data.duration : this.n / RECORD_HZ;
     this.peakMult = peakOf(this.events);
-    this._offset = wrap(this._offset, this.duration);
-    this.t = wrap(this._offset, this.duration);
+    this._setCycleTime();
     this.evIdx = 0; this.broken = -1; this.glitch = 0; this.loops = 0; this.runTime = 0;
     this.syncCount = 0; this.lastInteractLoop = 0; this.prevInteractions = this.actor.interactions || 0;
     this.resetActor(); this.seekEvents(false);
@@ -568,7 +639,7 @@ export class Ghost {
 
   serialize() {
     return {
-      id: this.id, name: this.name, color: this.color, offset: this.offset, enabled: this.enabled, duration: this.duration, events: this.events,
+      id: this.id, name: this.name, color: this.color, offset: this.offset, offsetUnit: 'cycle', waitDelay: this.waitDelay, enabled: this.enabled, duration: this.duration, events: this.events,
       bag: this.actor.bag.slice(), frames: b64FromF32(this.frames), cloneOf: this.cloneOf,
     };
   }
@@ -654,16 +725,15 @@ export function interactPlayerWithCrew(playerPos, playerHeading, playerSpeed, gh
 }
 
 const CLONE_NUMERALS = ['II', 'III', 'IV', 'V', 'VI', 'VII', 'VIII', 'IX', 'X'];
-/** Shift cloning: a second copy of a ghost's run, phase-staggered half a loop and nudged clear of conflicts. */
+// Evenly space the source and its shifts on the shared clock, including parked time.
 export function cloneGhost(scene, source, ghosts = []) {
-  const n = ghosts.filter(g => g.cloneOf === source.id).length;
+  const siblings = ghosts.filter(g => g.cloneOf === source.id);
+  const n = siblings.length, spacing = 1 / (n + 2);
   const name = `${source.name} ${CLONE_NUMERALS[Math.min(n, CLONE_NUMERALS.length - 1)]}`;
-  const offset = wrap(source.offset + source.duration * 0.5, source.duration);
   const clone = new Ghost(scene, { frames: new Float32Array(source.frames), events: source.events.slice(), duration: source.duration },
-    { name, color: source.color, offset, cloneOf: source.id });
-  const crew = ghosts.includes(clone) ? ghosts : [...ghosts, clone];
-  const nudge = suggestOffset(crew, clone.id);
-  if (nudge != null && nudge !== clone.offset) clone.offset = nudge;
+    { name, color: source.color, offset: source.offset + (n + 1) * spacing, cloneOf: source.id,
+      waitDelay: source.waitDelay, worldTime: source.worldTime });
+  siblings.forEach((g, i) => { g.offset = source.offset + (i + 1) * spacing; });
   return clone;
 }
 
@@ -679,13 +749,15 @@ function bounds(g) {
   }
   predictionBounds.set(g.frames, b); return b;
 }
-const predictive = g => g.enabled !== false && !(g.broken >= 0) && g.duration > 0 && g.frames?.length >= FRAME_SIZE;
+const cycleLength = g => g.duration + (g.waitDelay || 0);
+const cyclePosition = g => g.cycleT ?? g.t ?? (g.offset || 0) * cycleLength(g);
+const predictive = g => !g.pacerMode && g.enabled !== false && !(g.broken >= 0) && g.duration > 0 && g.frames?.length >= FRAME_SIZE;
 const gcd = (a, b) => { while (b) { const r = a % b; a = b; b = r; } return a; };
 function predictionWindow(ghosts) {
   const cap = 120 * RECORD_HZ;
   let ticks = 1;
   for (const g of ghosts) if (predictive(g)) {
-    const n = Math.max(1, Math.round(g.duration * RECORD_HZ));
+    const n = Math.max(1, Math.round(cycleLength(g) * RECORD_HZ));
     ticks = ticks / gcd(ticks, n) * n; if (ticks >= cap) return 120;
   }
   return Math.min(120, ticks / RECORD_HZ);
@@ -697,12 +769,18 @@ function pairConflict(a, b, horizon, delta = 0) {
   const ab = bounds(a), bb = bounds(b), r = GHOST_HIT.radius, h = GHOST_HIT.height;
   if (ab.x1 + r < bb.x0 || bb.x1 + r < ab.x0 || ab.z1 + r < bb.z0 || bb.z1 + r < ab.z0 || ab.y1 + h < bb.y0 || bb.y1 + h < ab.y0) return null;
   const ap = {}, aq = {}, bp = {}, bq = {};
-  const phaseA = Number.isFinite(a.t) ? a.t : a.offset || 0;
-  const phaseB = (Number.isFinite(b.t) ? b.t : b.offset || 0) + delta;
+  const phaseA = cyclePosition(a), phaseB = cyclePosition(b) + delta;
+  const cycleA = cycleLength(a), cycleB = cycleLength(b);
   const sample = (g, t, out) => sampleFrame(g.frames, g.frames.length / FRAME_SIZE, t, RECORD_HZ, out);
   let time = 0;
   while (time < horizon) {
-    const ta = wrap(phaseA + time, a.duration), tb = wrap(phaseB + time, b.duration);
+    const ta = wrap(phaseA + time, cycleA) - (a.waitDelay || 0);
+    const tb = wrap(phaseB + time, cycleB) - (b.waitDelay || 0);
+    // A parked ghost has no collision cylinder. Resume the sweep when both can move.
+    if (ta < 0 || tb < 0) {
+      time += Math.max(1e-8, -ta, -tb);
+      continue;
+    }
     const nextA = Math.min(a.duration, (Math.floor(ta * RECORD_HZ + 1e-7) + 1) / RECORD_HZ);
     const nextB = Math.min(b.duration, (Math.floor(tb * RECORD_HZ + 1e-7) + 1) / RECORD_HZ);
     const dt = Math.min(nextA - ta, nextB - tb, horizon - time);
@@ -741,7 +819,7 @@ export function suggestOffset(ghosts, id) {
   if (clear(0)) return g.offset || 0;
   for (let steps = 1; steps <= 12; steps++) for (const sign of [1, -1]) {
     const delta = steps * 0.25 * sign;
-    if (clear(delta)) return wrap((g.offset || 0) + delta, g.duration);
+    if (clear(delta)) return wrap((g.offset || 0) + delta / cycleLength(g), 1);
   }
   return null;
 }
@@ -752,10 +830,10 @@ const forecastCache = new WeakMap();
 function sameForecastState(ghosts, cache) {
   if (ghosts.length !== cache.states.length) return false;
   for (let i = 0; i < ghosts.length; i++) {
-    const g = ghosts[i], state = cache.states[i], duration = g.duration || 1;
-    const base = wrap((g.t || 0) - (g.runTime || 0), duration);
+    const g = ghosts[i], state = cache.states[i], duration = cycleLength(g) || 1;
+    const base = wrap(cyclePosition(g) - (g.runTime || 0), duration);
     const phaseDiff = wrap(base - state.base + duration / 2, duration) - duration / 2;
-    if (g !== state.g || g.frames !== state.frames || g.duration !== state.duration || g.offset !== state.offset || g.enabled !== state.enabled || g.broken !== state.broken || (g.glitch > 0) !== state.glitch || Math.abs(phaseDiff) > 1e-6) return false;
+    if (g !== state.g || g.frames !== state.frames || g.duration !== state.duration || g.waitDelay !== state.waitDelay || g.pacerMode !== state.pacerMode || g.offset !== state.offset || g.enabled !== state.enabled || g.broken !== state.broken || (g.glitch > 0) !== state.glitch || Math.abs(phaseDiff) > 1e-6) return false;
   }
   return true;
 }
@@ -780,8 +858,8 @@ export function ghostConflicts(ghosts) {
       hit.nudge = suggestions.get(b.id); list.push(hit);
     }
   }
-  const states = ghosts.map(g => ({ g, frames: g.frames, duration: g.duration, offset: g.offset, enabled: g.enabled, broken: g.broken,
-    glitch: g.glitch > 0, base: wrap((g.t || 0) - (g.runTime || 0), g.duration || 1) }));
+  const states = ghosts.map(g => ({ g, frames: g.frames, duration: g.duration, waitDelay: g.waitDelay, pacerMode: g.pacerMode, offset: g.offset, enabled: g.enabled, broken: g.broken,
+    glitch: g.glitch > 0, base: wrap(cyclePosition(g) - (g.runTime || 0), cycleLength(g) || 1) }));
   const times = list.map(hit => hit.t);
   forecastCache.set(ghosts, { states, list, times, clock, expires: Math.min(window < 120 ? Infinity : 1, ...times) });
   return list;

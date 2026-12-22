@@ -2,14 +2,27 @@
 // sessionStorage across rebakes / dev-server reloads) to src/world/levelLayout.js through globalThis, then loads the
 // editor app. The game at `/` never runs this file, so it always uses the bundled level-layout.json.
 import BUNDLED from '../world/level-layout.json' with { type: 'json' };
-import { formatLayout, validateLayout, FEATURE_LISTS, SCENERY_LISTS } from './layoutSchema.js';
+import { formatLayout, validateLayout, FEATURE_LISTS, SCENERY_LISTS, STATIC_TYPES, STARTER_TYPES } from './layoutSchema.js';
 
 import { DRAFT_KEY, BASE_KEY } from './keys.js';
+
+/** Move any starter entries whose type migrated to STATIC_TYPES (e.g. Council landmarks) into statics. */
+function migrateDraft(L) {
+  if (!L || typeof L !== 'object') return L;
+  if (Array.isArray(L.starter) && Array.isArray(L.statics)) {
+    const moved = L.starter.filter((e) => !STARTER_TYPES.includes(e?.type) && STATIC_TYPES.includes(e?.type));
+    if (moved.length) {
+      L.starter = L.starter.filter((e) => STARTER_TYPES.includes(e?.type) || !STATIC_TYPES.includes(e?.type));
+      L.statics.push(...moved);
+    }
+  }
+  return L;
+}
 
 function pickDraft() {
   const bundledText = formatLayout(BUNDLED);
   try {
-    const draft = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || 'null');
+    const draft = migrateDraft(JSON.parse(sessionStorage.getItem(DRAFT_KEY) || 'null'));
     const base = sessionStorage.getItem(BASE_KEY);
     if (draft && !validateLayout(draft).length) {
       // An untouched draft follows the file on disk (git checkout, another editor tab saved...); real edits survive.

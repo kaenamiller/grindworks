@@ -243,8 +243,8 @@ export class BuildController {
     window.addEventListener('blur', () => { this.altHeld = false; });
     window.addEventListener('mousemove', (e) => { if (this.active) this._mouseDX += e.movementX || 0; });
     dom.addEventListener('wheel', (e) => {
-      if (!this.active) return;
-      if (e.shiftKey && this.effectiveSnapMode() !== 'grid') {
+      if (!this.active && game.mode !== 'factory') return;
+      if (this.active && e.shiftKey && this.effectiveSnapMode() !== 'grid') {
         this.rotateBy(-Math.sign(e.deltaY) * FINE_ANGLE_STEP, true);
         return;
       }
@@ -343,18 +343,25 @@ export class BuildController {
   }
 
   enter(focus) {
+    if (focus) {
+      this.target.set(focus.x, 0, focus.z);
+      this.yaw = this.yawTarget = Math.round(this.g.camYaw / (Math.PI / 2)) * (Math.PI / 2);
+    }
+    for (const gh of this.g.ghosts) gh.pathLine.visible = true;
+    if (this.g.mode === 'factory') return;
     this.active = true;
-    this.target.set(focus.x, 0, focus.z);
-    this.yaw = this.yawTarget = Math.round(this.g.camYaw / (Math.PI / 2)) * (Math.PI / 2);
     this.previewRoot.visible = true;
     this._syncGridVisual();
     this.padCursor = null;
-    for (const gh of this.g.ghosts) gh.pathLine.visible = true;
     this.refreshHotbar();
   }
 
   exit() {
     this.active = false;
+    this.follow = null;
+    this._rotWasHeld = this.rotState.freeRotating = false;
+    this._mouseDX = 0;
+    this.snapLines.visible = this.cursor.visible = this.reticle.visible = false;
     this.dragStart = null;
     this.dragRailStart = null;
     this._touchRailArmed = false;
@@ -364,7 +371,7 @@ export class BuildController {
     this.altHeld = false;
     this.previewRoot.visible = false;
     this.grid.visible = false;
-    for (const gh of this.g.ghosts) gh.pathLine.visible = false;
+    for (const gh of this.g.ghosts) gh.showPath(false);
     this.clearRailPreview();
     this.g.hud.tooltip(null);
   }
@@ -463,7 +470,10 @@ export class BuildController {
     this.client.x = e.clientX; this.client.y = e.clientY;
     const r = this.g.renderer.domElement.getBoundingClientRect();
     this.mouse.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
-    this.padCursor = null;
+    if (!this.g.input.fromTouch(e)) {
+      this.g.input.lastDevice = 'keyboard';
+      this.g.input._mouseAt = performance.now();
+    }
   }
 
   _applyHover(hit) {
@@ -490,6 +500,7 @@ export class BuildController {
   }
 
   _panByPixels(dx, dy) {
+    this.follow = null;
     const k = this.dist * 0.0022;
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
     const rx = -fz, rz = fx;
@@ -522,13 +533,17 @@ export class BuildController {
       }
       return;
     }
-    if (this.active && e.buttons & 4) {
+    if ((this.active && e.buttons & 4) || (this.g.mode === 'factory' && e.buttons & 5)) {
       this._panByPixels(e.movementX, e.movementY);
     }
   }
 
   onDown(e) {
-    if (!this.active) return;
+    if (!this.active && this.g.mode !== 'factory') return;
+    if (!this.active && e.pointerType !== 'touch') {
+      this.g.renderer.domElement.setPointerCapture(e.pointerId);
+      return;
+    }
     if (e.pointerType === 'touch') {
       this._touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
       if (this._touches.size > 1) {
@@ -540,6 +555,7 @@ export class BuildController {
       this._touchMoved = false;
       this._touchX = e.clientX;
       this._touchY = e.clientY;
+      if (!this.active) return;
       this._pointerToMouse(e);
       this._applyHover(this._raycastGround());
       return;
@@ -569,6 +585,7 @@ export class BuildController {
 
   onUp(e) {
     if (e.pointerType === 'touch') {
+      if (!this._touches.has(e.pointerId)) return; // Ignore taps on HUD controls.
       const wasPinch = this._touches.size > 1;
       this._touches.delete(e.pointerId);
       if (this._touches.size < 2) { this._pinch0 = 0; this._pinchMid = null; }
@@ -964,6 +981,23 @@ export class BuildController {
     return p;
   }
 
+  updateFactory(dt, input) {
+    const { x, y } = input.stick();
+    const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
+    const pan = this.dist * 0.9 * dt;
+    if (x || y) {
+      this.follow = null;
+      this.target.x = THREE.MathUtils.clamp(this.target.x + (fx * y - fz * x) * pan, -HALF_W, HALF_W);
+      this.target.z = THREE.MathUtils.clamp(this.target.z + (fz * y + fx * x) * pan, -HALF_H, HALF_H);
+    } else if (this.follow) {
+      const pos = this.follow.enabled ? this.follow.model.root.position : this.follow.sample(this.follow.t);
+      const k = 1 - Math.exp(-6 * dt);
+      this.target.x += (pos.x - this.target.x) * k;
+      this.target.z += (pos.z - this.target.z) * k;
+    }
+    this.dist = THREE.MathUtils.clamp(this.dist * (1 - input.rightStick().y * dt * 1.2), 14, 190);
+  }
+
   update(dt, input) {
     const w = this.g.world;
     const fx = Math.sin(this.yaw), fz = Math.cos(this.yaw);
@@ -991,10 +1025,10 @@ export class BuildController {
     if (input.framePressed.has('KeyC') || input.framePressed.has('BracketLeft') || input.framePressed.has('BracketRight')) {
       this.setCat(this.cat === 'skate' ? 'factory' : 'skate');
     }
-    if (input.framePressed.has('KeyV') || (usingPad && input.padButtons[2] && !input.prevPadButtons[2])) this.cycleSnapMode();
+    if (input.framePressed.has('KeyV') || (usingPad && input.pressed('flip') && input.padButtons[2])) this.cycleSnapMode();
 
     const shift = input.keys?.has('ShiftLeft') || input.keys?.has('ShiftRight');
-    const rotHeld = input.keys?.has('KeyR') || (usingPad && input.held('rotate'));
+    const rotHeld = input.lastDevice !== 'touch' && (input.held('rotate') || input.pressed('rotate'));
     this._updateRotate(dt, input, usingPad, !!rotHeld, !!shift);
     if (input.lastDevice === 'touch' && input.pressed('rotate')) this.rotateBy(Math.PI / 2);
 
@@ -1023,6 +1057,7 @@ export class BuildController {
       if (input.padButtons[10] && !input.prevPadButtons[10]) this.setCat(this.cat === 'skate' ? 'factory' : 'skate');
     } else {
       hit = this._raycastGround();
+      if (hit) this.padCursor = hit.clone();
     }
 
     this._applyHover(hit);

@@ -15,8 +15,9 @@ import { Skater } from './game/skater.js';
 import { Recorder, Ghost, f32FromB64, collideGhosts, interactPlayerWithCrew, cloneGhost } from './game/ghosts.js';
 import * as Ghosts from './game/ghosts.js';
 import { Stats } from './game/stats.js';
-import { Progression, attachProgression } from './game/progression.js';
+import { Progression, attachProgression, CONTRACTS } from './game/progression.js';
 import { Shop, BountyBoard, attachShop } from './game/shop.js';
+import { Upgrades, UPGRADE_POOL } from './game/upgrades.js';
 import { Tutorial, attachTutorial } from './game/tutorial.js';
 import { FLAG } from './game/frame.js';
 import { Input } from './input.js';
@@ -47,7 +48,6 @@ const STUNT_FX = {
   spine: { css: '#24c8f0', hex: 0x28d8ff, tone: 440 },
   acid: { css: '#3ae8b0', hex: 0x3ae8b0, tone: 370 },
   bank: { css: '#f2b430', hex: 0xffbf1f, tone: 310 },
-  natas: { css: '#ff4fd8', hex: 0xff4fd8, tone: 523 },
 };
 const _rollQ = new THREE.Quaternion(), _rollAxis = new THREE.Vector3();
 const REC_LB_TAP = 0.25;
@@ -107,6 +107,7 @@ class Game {
     this.touch = new TouchControls(this.input);
     this.hud = new HUD();
     this.sfx = new Sfx();
+    this.hud.onPopArrive = (kind) => this.sfx.stickerCollect?.(kind);
     this.bgm = new Bgm(BGM_TRACKS, { sfx: this.sfx });
     this.sfx.bindBgm?.(this.bgm);
     this.bgm.onTrack = (file) => this.hud.nowPlaying({
@@ -116,6 +117,8 @@ class Game {
     this.env.bindSfx?.(this.sfx); // train horn/rumble + rain loop are driven from env.update
     this.stats = new Stats();
     this.fx = new FX(this.scene);
+    this.fx.playerSink = (text, color, item, flavor) => this.hud.popEvent(text, color, item, flavor);
+    this._popHead = new THREE.Vector3();
     this.world = new World(this.scene);
     this.minimap = new Minimap(this.world);
     // next-stop guidance: resolver state (4 Hz), in-world highlight, HUD tags (hud.updateGuide)
@@ -134,8 +137,12 @@ class Game {
     this.recorder = new Recorder();
     this.progression = new Progression();
     this.shop = new Shop();
+    this.upgrades = new Upgrades();
+    this.maxGhosts = this.upgrades.maxGhosts();
     this.bounties = new BountyBoard();
     this.tutorial = new Tutorial();
+    this._levelUpOpen = false;   // Level-Up modal is up (gameplay frozen until a card is picked)
+    this._levelUpCalm = 0;       // performance.now() when the calm (grounded, no combo) window began; 0 = not calm
     // GRIND FM 108.4: The Automator's intro + district-unlock stingers (live fly-through cutscenes)
     this.broadcast = new BroadcastController(this);
     this.radio = new RadioDrops(this);          // The Automator's between-song drops
@@ -144,6 +151,7 @@ class Game {
     // Any real gesture re-unlocks audio: a context the browser suspended (or created before activation) resumes, and
     // a BGM track whose play() was rejected outside a gesture restarts, so later GRIND FM stingers have a live graph.
     const wakeAudio = (event) => {
+      if (event.repeat) return;
       const gesture = event.isTrusted && /^(pointerdown|pointerup|touchstart|touchend|keydown|click)$/.test(event.type);
       if (document.hidden || (!gesture && !this.started)) return;
       this.sfx.wake({ gesture });
@@ -184,6 +192,7 @@ class Game {
     this.started = false;
     this.paused = false;
     this.time = 0;
+    this.crewTime = 0;
     this._recLbT0 = 0;
     this._recLbFill = 0;
 
@@ -359,11 +368,16 @@ class Game {
   // ---------------- modes ----------------
   setMode(m) {
     if (m === this.mode) return;
+    const entering = this.mode === 'skate';
+    const overhead = m !== 'skate';
+    if (!entering) this.build.exit();
     this.mode = m;
-    if (m === 'build') this.build.enter(this.skater.pos);
-    else this.build.exit();
+    this._guideT = 0;
+    this.input.changeMode(m);
+    if (overhead) this.build.enter(entering ? this.skater.pos : null);
+
     this.hud.setMode(m, this.hud.device || this.input.lastDevice);
-    this.env.setBuildView?.(m === 'build');
+    if (entering || !overhead) this.env.setBuildView?.(overhead);
     this.refreshGhostConflicts();
     this.world.setGrindOverlay?.(m === 'build');
     this.sfx.click();
@@ -372,6 +386,7 @@ class Game {
   toggleRecord(auto = false) {
     const r = this.recorder;
     if (!r.active) {
+      if (!this.canRecordGhost()) return;
       r.start(this.skater.snapshot(), { heading: this.skater.heading, skaterState: this.skater.captureState() });
       this.ring.position.set(this.skater.pos.x, this.world.heightAt(this.skater.pos.x, this.skater.pos.z, this.skater.pos.y) + 0.05, this.skater.pos.z);
       this.ring.visible = true;
@@ -394,15 +409,106 @@ class Game {
     }
     const old = retakeId != null ? this.ghosts.find((x) => x.id === retakeId) : null;
     if (old) { this.openRetakeModal(old, data); return; }
-    const g = new Ghost(this.scene, data);
+    const g = new Ghost(this.scene, data, { worldTime: this.crewTime });
     const res = g.validate(this.world);
     this.ghosts.push(g);
     this.stats.ghostsRecorded++;
     this.sfx.goal();
     this.hud.toast(`${g.name} joined the crew — ${data.duration.toFixed(1)}s loop`);
-    this.hud.ghostMgrDirty?.();
-    if (res.nowBroken) this.hud.toast(`${g.name}'s line clips something — check it in build mode`, 'warn');
+    this.hud.factoryDirty();
+    if (res.nowBroken) this.hud.toast(`${g.name}'s line clips something — check it in Factory`, 'warn');
     this.onGhostsChanged();
+  }
+
+  /** Ghost slots in use: every recorded line (Shift Cloning twins ride free on their root's slot). */
+  ghostSlotsUsed() { return this.ghosts.filter((g) => g.cloneOf == null).length; }
+
+  /** Slot cap gate for a NEW recording (retakes replace a line, so they never need a slot). */
+  canRecordGhost() {
+    const used = this.ghostSlotsUsed(), max = this.maxGhosts ?? 3;
+    if (used < max) return true;
+    this.sfx.bump();
+    this.hud.toast(`GHOST SLOTS FULL (${used}/${max}) — complete Jobs to level up +1 Ghost Slot, or delete a Ghost in M`, 'warn');
+    return false;
+  }
+
+  /** Grind spark tint from the equipped Spark Trail (Prismatic cycles hue). */
+  sparkColor() {
+    const t = this.sparkTrail;
+    if (!t) return 0xffd23b;
+    if (t.prism) return (this._prismCol ??= new THREE.Color()).setHSL((this.time * 0.6) % 1, 1, 0.6).getHex();
+    return t.hex ?? 0xffd23b;
+  }
+
+  // ---------------- Jobs → XP → Level-Ups ----------------
+  /** Jobs (contracts) are the only XP source. Queues Level-Ups; the modal waits for a calm landing. */
+  awardXp(n, contract = null) {
+    const up = this.upgrades;
+    if (!up || !(n > 0)) return 0;
+    up.ghostCount = this.ghostSlotsUsed();
+    const ups = up.gainXp(n);
+    const p = this.skater.pos;
+    this.hud.popEvent?.(`+${n} XP`, '#ffd23b');
+    if (!this.hud.popEvent) this.fx.pop(p.x, p.y + 2.4, p.z, `+${n} XP`, '#ffd23b', false);
+    this.hud.toast(`+${n} XP${contract?.title ? ` · ${contract.title}` : ''}`, 'info');
+    this.hud.xpGain?.(n, ups);
+    if (ups) {
+      this.sfx.chime?.(4);
+      this.hud.toast(ups > 1 ? `LEVEL UP ×${ups}! LVL ${up.level} — pick when you land` : `LEVEL UP! LVL ${up.level} — pick when you land`);
+    }
+    this._levelUpCalm = 0;
+    this.saveSoon();
+    return ups;
+  }
+
+  /** True when a queued Level-Up may open: grounded, no combo, not recording, nothing else on screen. */
+  levelUpReady() {
+    if (!this.upgrades?.pending.length || this._levelUpOpen) return false;
+    if (!this.started || this.paused || this.mode !== 'skate' || this.broadcast?.active) return false;
+    if (this.recorder.active || this._pendingRetake || this.modalOpen()) return false;
+    if (this.hud.shopOpen || this.hud.bookOpen) return false;
+    const sk = this.skater;
+    return sk.mode === 'ground' && !sk.combo?.active;
+  }
+
+  openLevelUp() {
+    const cur = this.upgrades?.current();
+    if (!cur) return false;
+    if (!cur.choices.length) { // everything maxed: bonus CRED instead of an empty modal
+      const res = this.upgrades.choose(0, this);
+      this.hud.toast(`LVL ${res.level} · ALL UPGRADES MAXED · +${res.bonusCred} CRED`);
+      this.saveSoon();
+      return false;
+    }
+    this._levelUpOpen = true;
+    this.skater.endCombo?.(false);
+    this.hud.levelUpModal?.({ level: cur.level, choices: cur.choices.map((id) => this._levelUpCard(id)), queued: this.upgrades.pending.length - 1 });
+    this.sfx.goal?.();
+    return true;
+  }
+
+  _levelUpCard(id) {
+    const u = UPGRADE_POOL[id], rank = this.upgrades.rank(id), ranks = u.values.length - 1;
+    return { id, name: u.name, tier: u.tier, icon: u.icon, color: u.color, rank, ranks, desc: u.desc(u.values[Math.min(ranks, rank + 1)]) };
+  }
+
+  /** Resolve the open Level-Up with choice index `i` (0..2). */
+  pickLevelUp(i) {
+    if (!this._levelUpOpen || this.hud._luLocked?.()) return false;
+    const res = this.upgrades.choose(i, this);
+    if (!res.ok) return false;
+    this._levelUpOpen = false;
+    this.hud.levelUpModal?.(null);
+    this.hud.consumeUntilRelease?.();
+    this.input.suppress?.(['ollie', 'grab', 'flip', 'grind', 'record', 'menu']);
+    this.clock.getDelta();
+    const u = UPGRADE_POOL[res.id];
+    this.hud.toast(`${u?.name ?? 'UPGRADE'} ${res.rank > 1 || (u && u.values.length > 2) ? `RANK ${res.rank}` : 'UNLOCKED'}!`);
+    if (res.id === 'ghostSlots') this.hud.factoryDirty();
+    this.sfx.chime?.(3);
+    this._levelUpCalm = 0;
+    this.saveSoon();
+    return true;
   }
 
   cancelRecord() {
@@ -534,12 +640,12 @@ class Game {
     this.hud.retakeModal?.(null);
     const g = p.ghost;
     if (keepNew && this.ghosts.includes(g)) {
-      g.replaceRecording(p.data);
       g.pacerMode = false;
+      g.replaceRecording(p.data);
       const res = g.validate(this.world);
       this.onGhostsChanged();
       this.hud.toast('UPDATED ' + g.name + '!');
-      if (res.nowBroken) this.hud.toast(`${g.name}'s line clips something — check it in build mode`, 'warn');
+      if (res.nowBroken) this.hud.toast(`${g.name}'s line clips something — check it in Factory`, 'warn');
     } else {
       this.endPacer(g);
       this.hud.toast(`Kept ${g.name}'s old take`, 'info');
@@ -551,7 +657,7 @@ class Game {
     const g = this.ghosts.find((x) => x.id === ghostId);
     if (!g) return;
     const maxClones = window.game?.maxClonesPerGhost ?? 0;
-    if (maxClones === 0) { this.hud.toast('Unlock Shift Cloning in the Skate Shop (G)', 'info'); return; }
+    if (maxClones === 0) { this.hud.toast('Unlock Shift Cloning with a Level-Up (complete Jobs for XP)', 'info'); return; }
     const rootId = g.cloneOf ?? g.id;
     const root = this.ghosts.find((x) => x.id === rootId) ?? g;
     if (this.clonesOf(rootId) >= maxClones) { this.hud.toast(`${root.name} is at the clone cap (${maxClones})`, 'warn'); return; }
@@ -579,7 +685,7 @@ class Game {
 
   // predicted ghost-vs-ghost collisions, shown as markers while planning in build mode
   refreshGhostConflicts() {
-    const list = this.mode === 'build' ? (Ghosts.ghostConflicts?.(this.ghosts) ?? null) : null;
+    const list = this.mode !== 'skate' ? (Ghosts.ghostConflicts?.(this.ghosts) ?? null) : null;
     Ghosts.showGhostConflicts?.(this.scene, list);
   }
 
@@ -601,7 +707,7 @@ class Game {
       const r = g.validate(this.world);
       if (r.changed && r.nowBroken) this.hud.toast(`${g.name}'s line is broken!`, 'warn');
       else if (r.changed && r.wasBroken) this.hud.toast(`${g.name} is back on the line`);
-      if (this.mode === 'build') g.pathLine.visible = true;
+      if (this.mode !== 'skate') g.pathLine.visible = true;
     }
   }
 
@@ -621,6 +727,10 @@ class Game {
     const input = this.input;
     input.poll();
     this.touch.update(this);
+    if (this.started && !this.paused && !document.hidden && input.padButtons.some((v, i) => v && !input.prevPadButtons[i])) {
+      this.sfx.wake();
+      this.bgm.kick();
+    }
 
     if (!this.started) {
       // title: pad / arrow-key focus is routed through menuPad() and the menu keydown handler (modals first)
@@ -630,6 +740,11 @@ class Game {
       return;
     }
     if (this.broadcast.active) { this.cutsceneFrame(dt, input); return; }
+    if (this._levelUpOpen) {
+      // gameplay is frozen while the player picks an upgrade (click / 1-2-3 / pad handled by the HUD)
+      this.renderScene();
+      return;
+    }
     if (this._pendingRetake) {
       // gameplay is frozen while the player picks a take
       if (input.pressed('ollie')) this.resolveRetake(true);
@@ -637,20 +752,24 @@ class Game {
       this.renderScene();
       return;
     }
-    if (input.pressed('menu') && !this.hud.shopOpen && !this.hud.bookOpen && !this.hud.ghostMgrOpen) { // Esc closes overlays first
+    if (input.pressed('menu') && !this.hud.shopOpen && !this.hud.bookOpen) { // Esc closes overlays first
       if (this.modalOpen()) this.backOut();
+      else if (this.mode !== 'skate' && input.framePressed.has('Escape')) this.setMode('skate');
       else this.toggleMenu();
     }
     if (this.paused) { this.renderScene(); return; }
     if (this._pumpBroadcasts(dt)) { this.cutsceneFrame(0, input); return; }
 
-    const overlay = this.hud.shopOpen || this.hud.bookOpen || this.hud.ghostMgrOpen;
+    const overlay = this.hud.shopOpen || this.hud.bookOpen;
     if (overlay || this.mode !== 'skate') { this._recLbT0 = 0; this._recLbFill = 0; }
     if (!overlay && input.pressed('mode')) this.setMode(this.mode === 'skate' ? 'build' : 'skate');
+    else if (!overlay && input.pressed('factory') && !input.padButtons[10]) {
+      this.setMode(this.mode === 'factory' ? 'build' : 'factory');
+    }
 
     if (!overlay && this.mode === 'skate') {
       if (input.pressed('record')) {
-        input.suppress(['rush', 'goals']); // LS+RS chord must not also fire Freight Rush or Ghost Manager
+        input.suppress(['rush', 'factory']); // LS+RS chord must not also fire Freight Rush or Factory
         this.toggleRecord();
       }
       if (input.pressed('cancel')) this.cancelRecord();
@@ -665,20 +784,23 @@ class Game {
       this.skater.update(dt, cruise ? this.cruise.frame(dt, this.skater, this.world) : input, this.camYaw);
       if (this.recorder.active) {
         this.recorder.update(dt, this.skater.snapshot(), this.skater.captureState());
-        if (this.recorder.tooLong) { this.cancelRecord(); this.hud.toast('Loop too long (max 2 min)', 'warn'); }
+        if (this.recorder.tooLong) { this.cancelRecord(); this.hud.toast(`Loop too long (max ${this.recorder.maxDuration}s — upgrade Ghost Tape for longer runs)`, 'warn'); }
         else if (this.recorder.checkAutoClose(this.skater.pos)) this.toggleRecord(true);
       }
       const snap = this.skater.snapshot();
       const wasInside = this.actor.inside;
       this.actor.interact(this.world, snap.x, snap.y, snap.z, this.skater.trickState(), this.stats, this.fx);
       for (const id of this.actor.inside) if (!wasInside.has(id)) this.stats.gateCombo(this.actor.mult);
-      if (this.skater.mode === 'grind' || this.skater.mode === 'natas') this.fx.sparks(snap.x, snap.y + 0.05, snap.z, this.skater.mode === 'natas' ? 0xff4fd8 : 0xffd23b, 2, 3.5);
+      if (this.skater.mode === 'grind') this.fx.sparks(snap.x, snap.y + 0.05, snap.z, this.sparkColor(), 2, 3.5);
       const sk = this.skater;
       const crew = interactPlayerWithCrew(sk.pos, sk.heading, sk.speed, this.ghosts, this.fx, this.time);
       sk.applyCrewDraft(crew.drafting, dt);
       if (crew.highFive) { sk.onHighFive(crew.highFive); this.sfx.chime(2); }
     } else if (!overlay && this.mode === 'build') {
       this.build.update(dt, input);
+    } else if (!overlay && this.mode === 'factory') {
+      this.hud.factoryInput(input);
+      if (this.mode === 'factory') this.build.updateFactory(dt, input);
     }
 
     // world + ghosts keep running in both modes (the factory never stops)
@@ -690,18 +812,27 @@ class Game {
       this.sfx.goal();
       this.hud.toast('⚡ RUSH JACKPOT! +' + rRes.jackpot + ' CRED + SPECIAL!');
     } else if (rRes?.ended && !rRes?.won) this.hud.toast('Freight Rush ended', 'info');
+    this.crewTime += dt; // Only advance the common cycle clock while the yard is running.
     this.world.update(dt, this.stats, this.craftSink);
     this.skater.followDynamicRail?.();
     for (const g of this.ghosts) {
       g.actor.bagCap = this.actor.bagCap; // Bigger Bag upgrades the whole crew
-      g.update(dt, this.world, this.stats, this.fx, this.time);
-      if (g.broken < 0 && g.glitch <= 0 && g.model.root.visible && g.sample(g.t).flags & FLAG.grinding && Math.random() < 0.5) {
+      g.update(dt, this.world, this.stats, this.fx, this.crewTime);
+      if (!g.waiting && g.broken < 0 && g.glitch <= 0 && g.model.root.visible && g.sample(g.t).flags & FLAG.grinding && Math.random() < 0.5) {
         const p = g.model.root.position;
         this.fx.sparks(p.x, p.y + 0.05, p.z, g.color, 1, 3);
       }
     }
     collideGhosts(this.ghosts, this.fx, this.time);
     this.stats.maxGhosts = Math.max(this.stats.maxGhosts, this.ghosts.filter((g) => g.broken < 0).length);
+    // queued Level-Up: open on the first calm, grounded moment (never mid-combo / mid-air / while recording)
+    if (this.upgrades?.pending.length) {
+      // wall clock, so a slow frame rate (dt is capped) never stretches the 0.35 s landing beat
+      const now = performance.now();
+      if (!this.levelUpReady()) this._levelUpCalm = 0;
+      else if (!this._levelUpCalm) this._levelUpCalm = now;
+      else if (now - this._levelUpCalm > 350) { this._levelUpCalm = 0; this.openLevelUp(); }
+    }
     if (this.validateTimer >= 0) { this.validateTimer -= dt; if (this.validateTimer < 0) this.validateGhosts(); }
     this.fx.update(dt);
     this.env.update?.(dt);
@@ -727,11 +858,11 @@ class Game {
     updateCargo(this.model, this.actor.bag, this.time);
     if (this.ring.visible) { this.ring.children[0].scale.setScalar(1 + Math.sin(this.time * 6) * 0.08); this.ring.rotation.y += dt; }
 
-    // audio loops
-    this.sfx.updateAmbience(dt, this.camera.position);
+    // audio loops (updateWorld owns the listener; updateSkate owns roll/grind/foley)
+    this.sfx.updateAmbience(dt);
     this.env.setListener?.(this.camera.position);
     this.sfx.updateWorld(this.world, this.skater.pos, this.camYaw, dt);
-    this.bgm.setMuffled?.(this.hud.bookOpen || this.hud.shopOpen || this.hud.ghostMgrOpen);
+    this.bgm.setMuffled?.(this.hud.bookOpen || this.hud.shopOpen);
     if (this.mode === 'skate') {
       this.sfx.updateSkate?.({
         mode: sk.mode,
@@ -743,13 +874,12 @@ class Game {
         airTime: sk.airTime,
         grindKind: sk.grind?.kind || 'rail',
       }, dt);
-      this.sfx.setLoops(sk.mode === 'ground' || sk.mode === 'drum' ? Math.min(1, sk.speed / 15) : 0, sk.mode === 'grind' ? 1 : 0);
     } else {
       this.sfx.updateSkate?.({ mode: 'ground', speed: 0, steer: 0, manual: false, braking: false, pushing: false, airTime: 0 }, dt);
-      this.sfx.setLoops(0, 0);
     }
 
     this.updateCamera(dt);
+    this.hud.popTick(dt, this.skaterHeadScreen());
     this.updateGoals(dt);
     this._guideT -= dt;
     if (this._guideT <= 0) {
@@ -769,8 +899,7 @@ class Game {
         snapMode: this.build.effectiveSnapMode?.() ?? 'smart',
         snapDeg: this.build.snapAngleDeg?.() ?? 0,
       });
-      if (this.mode === 'build') this.hud.ghostPanel(this.ghosts, this.ghostHandlers());
-      this.hud.ghostMgrTick?.(this.ghosts, this.ghostHandlers());
+      this.hud.factoryTick(this.ghosts);
       if (device !== this._lastDev) { this._lastDev = device; this.hud.setMode(this.mode, device); }
     } catch (hudErr) {
       this._hudErrors = (this._hudErrors ?? 0) + 1;
@@ -794,7 +923,7 @@ class Game {
   /**
    * One cutscene frame: the yard keeps living (world, crew, conveyors, ocean, monorail, resource glow) while the
    * skater is frozen and The Automator flies the camera. Space / Enter / Esc or pad A / B / Start skip after the
-   * debounce; Build / Pause / Shop / Ghost Manager toggles are swallowed.
+   * debounce; Build / Pause / Shop / Factory toggles are swallowed.
    */
   cutsceneFrame(dt, input) {
     const bc = this.broadcast;
@@ -809,10 +938,11 @@ class Game {
       }
     }
     this.stats.now = this.time;
+    this.crewTime += dt; // Only advance the common cycle clock while the yard is running.
     this.world.update(dt, this.stats, this.craftSink);
     for (const g of this.ghosts) {
       g.actor.bagCap = this.actor.bagCap;
-      g.update(dt, this.world, this.stats, this.fx, this.time);
+      g.update(dt, this.world, this.stats, this.fx, this.crewTime);
     }
     collideGhosts(this.ghosts, this.fx, this.time);
     this.fx.update(dt);
@@ -825,7 +955,6 @@ class Game {
     this.sfx.updateAmbience(dt, this.camera.position);
     this.env.setListener?.(this.camera.position);
     this.sfx.updateSkate?.({ mode: 'ground', speed: 0, steer: 0, manual: false, braking: false, pushing: false, airTime: 0 }, dt);
-    this.sfx.setLoops(0, 0);
     if (bc.active) bc.update(dt);
     else this.updateCamera(dt); // skipped this frame: start blending back to the chase cam right away
     this.renderScene();
@@ -862,7 +991,7 @@ class Game {
     void dt;
     const late = (performance.now() - (this._bcAt || 0)) / 1000; // wall clock: slow frames never stretch the beat
     if (late < 0) return false;
-    if (this.recorder.active || this._pendingRetake || this.modalOpen() || this.hud.shopOpen || this.hud.bookOpen || this.hud.ghostMgrOpen) return false;
+    if (this.mode === 'factory' || this.recorder.active || this._pendingRetake || this.modalOpen() || this.hud.shopOpen || this.hud.bookOpen) return false;
     if (this.skater.mode === 'air' && late < 4) return false; // let a trick land first (max 4 s)
     const id = this._bcQueue.shift();
     if (this.mode !== 'skate') this.setMode('skate');
@@ -885,7 +1014,7 @@ class Game {
   // this frame; otherwise the HUD continues ticking while the canvas retains its last image.
   renderScene() {
     this.minimap.setActive(this.started && !this.paused && !this._pendingRetake && !this.broadcast?.active && this.mode === 'skate'
-      && !this.hud.shopOpen && !this.hud.bookOpen && !this.hud.ghostMgrOpen);
+      && !this.hud.shopOpen && !this.hud.bookOpen);
     this.minimap.update(this.camera, this.skater.pos, this.skater.heading);
     try {
       this.quality.render(this.scene, this.camera);
@@ -917,7 +1046,6 @@ class Game {
       del: (id) => this.deleteGhost(id),
       focus: (id) => this.focusGhost(id),
       retake: (id) => this.startRetake(id),
-      rename: (id, name) => this.renameGhost(id, name),
       toggle: (id) => this.toggleGhostEnabled(id),
       teleport: (id) => this.teleportToGhost(id),
       record: () => this.recordNewGhost(),
@@ -930,15 +1058,7 @@ class Game {
     };
   }
 
-  // ---------------- ghost manager actions ----------------
-  renameGhost(id, name) {
-    const g = this.ghosts.find((x) => x.id === id);
-    const clean = String(name ?? '').replace(/[<>&"]/g, '').trim().slice(0, 18);
-    if (!g || !clean) return false;
-    g.name = clean; this.onGhostsChanged();
-    return true;
-  }
-
+  // ---------------- factory crew actions ----------------
   toggleGhostEnabled(id) {
     const g = this.ghosts.find((x) => x.id === id);
     if (!g) return;
@@ -967,7 +1087,17 @@ class Game {
 
   focusGhost(id) {
     const g = this.ghosts.find((x) => x.id === id);
-    if (g) { const sp = g.startPoint?.() ?? g.model.root.position; this.build.target.set(sp.x, 0, sp.z); }
+    if (g && this.mode === 'factory') this.build.follow = g;
+    else if (g) { const sp = g.startPoint(); this.build.target.set(sp.x, 0, sp.z); }
+  }
+
+  /** Skater's head (pos + 2.3 m) in viewport px for the player event stickers; null when behind the camera. */
+  skaterHeadScreen() {
+    const p = this.skater?.pos;
+    if (!p) return null;
+    const v = this._popHead.set(p.x, p.y + 2.3, p.z).project(this.camera);
+    if (!Number.isFinite(v.x) || !Number.isFinite(v.y) || v.z > 1) return null;
+    return { x: (v.x + 1) * 0.5 * window.innerWidth, y: (1 - v.y) * 0.5 * window.innerHeight, visible: Math.abs(v.x) <= 1 && Math.abs(v.y) <= 1 };
   }
 
   updateCamera(dt) {
@@ -1017,7 +1147,7 @@ class Game {
       sl.lerp(new THREE.Vector3(sk.predictedLanding.x, sk.predictedLanding.y + 0.9, sk.predictedLanding.z), lookWeight);
     }
 
-    const target = this.mode === 'build' ? 1 : 0;
+    const target = this.mode !== 'skate' ? 1 : 0;
     this.modeBlend += (target - this.modeBlend) * Math.min(1, dt * 5);
     const e = this.modeBlend;
     let pos = sp, look = sl;
@@ -1027,7 +1157,7 @@ class Game {
       look = sl.clone().lerp(bp.look, e);
     }
     if (!this._camInit) { this.camPos.copy(pos); this.camLook.copy(look); this._camInit = true; }
-    const k = this.mode === 'build' || e > 0.02 ? 1 : Math.min(1, dt * 10);
+    const k = this.mode !== 'skate' || e > 0.02 ? 1 : Math.min(1, dt * 10);
     if (pos.toArray().every(Number.isFinite) && look.toArray().every(Number.isFinite)) {
       this.camPos.lerp(pos, k);
       this.camLook.lerp(look, k);
@@ -1042,8 +1172,9 @@ class Game {
     const a = this.time * 0.08;
     this.camera.position.set(Math.sin(a) * 60, 32, Math.cos(a) * 60);
     this.camera.lookAt(0, 0, 0);
+    this.crewTime += dt;
     this.world.update(dt, this.stats, null);
-    for (const g of this.ghosts) g.update(dt, this.world, this.stats, null, this.time);
+    for (const g of this.ghosts) g.update(dt, this.world, this.stats, null, this.crewTime);
     collideGhosts(this.ghosts, null, this.time);
     this.fx.update(dt);
     const s = this.skater.snapshot();
@@ -1096,6 +1227,7 @@ class Game {
       if (pulse) { this.toggleMenu(false); this.input.virtualPulse(pulse); return; }
       if (act === 't-bag') { document.body.classList.toggle('touch-bag'); this.toggleMenu(false); return; }
       if (act === 'controls') this.openControls();
+      if (act === 'tree') this.openTree();
       if (act === 'replay-intro') { this.replayIntro(); return; }
       if (act === 'mainmenu') this.toMainMenu();
       this.refreshPauseMenu(); // HUD's own listener (shop / skip / replay tutorial) has already run
@@ -1225,7 +1357,6 @@ class Game {
     this.paused = next;
     document.getElementById('menu').classList.toggle('hidden', !this.paused);
     this.sfx.updateSkate?.({ mode: 'ground', speed: 0, steer: 0, manual: false, braking: false, pushing: false, airTime: 0 }, 0.05);
-    this.sfx.setLoops(0, 0);
     if (this.paused) { this.bgm.pause(); this.radio?.pause(); this.refreshPauseMenu(); this._navEl = null; }
     else { this.bgm.resume(); this.radio?.resume(); }
   }
@@ -1252,12 +1383,12 @@ class Game {
     if (this.broadcast.active) this.broadcast.skip();
     if (this.recorder.active) { this.recorder.cancel(); this.ring.visible = false; }
     if (this._pendingRetake) { this._pendingRetake = null; this.hud.retakeModal?.(null); }
+    this._closeLevelUp(); // the pick stays pending in the save and re-opens on the next calm landing
     for (const g of this.ghosts) if (g.pacerMode) this.endPacer(g);
     this.skater.endCombo(false);
     this.saveToSlot(Saves.AUTO_SLOT, undefined, { silent: true });
     this.toggleMenu(false);
     if (this.mode !== 'skate') this.setMode('skate');
-    this.hud.toggleGhostMgr?.(false);
     if (this.hud.shopOpen) this.hud.toggleShop(false);
     if (this.hud.bookOpen) this.hud.toggleBook(false);
     this.started = false;
@@ -1374,7 +1505,7 @@ class Game {
   // ---------------- modals: save / load + confirm ----------------
   modalOpen() {
     const open = (id) => { const el = document.getElementById(id); return !!el && !el.classList.contains('hidden'); };
-    return open('confirm-modal') || open('rider-modal') || open('save-modal') || open('controls-modal') || open('settings-modal');
+    return open('confirm-modal') || open('rider-modal') || open('save-modal') || open('controls-modal') || open('tree-modal') || open('settings-modal');
   }
 
   /** Esc / pad B: close the top-most layer only (confirm → rider/save/load → pause menu). */
@@ -1383,11 +1514,12 @@ class Game {
     if (!document.getElementById('rider-modal')?.classList.contains('hidden')) { this.closeRiderModal(); return; }
     if (!document.getElementById('save-modal').classList.contains('hidden')) { this.closeSaveModal(); return; }
     if (!document.getElementById('controls-modal').classList.contains('hidden')) { this.closeControls(); return; }
+    if (!document.getElementById('tree-modal')?.classList.contains('hidden')) { this.closeTree(); return; }
     if (this.settingsUi?.isOpen) { this.settingsUi.close(); return; }
     if (this.paused) this.toggleMenu(false);
   }
 
-  closeModals() { this.closeConfirm(false); this.closeRiderModal(); this.closeSaveModal(); this.closeControls(); this.settingsUi?.close(); }
+  closeModals() { this.closeConfirm(false); this.closeRiderModal(); this.closeSaveModal(); this.closeControls(); this.closeTree(); this.settingsUi?.close(); }
 
   /** Full controls reference, opened from the pause menu (the title screen stays clean). */
   openControls() {
@@ -1399,6 +1531,22 @@ class Game {
 
   closeControls() {
     const modal = document.getElementById('controls-modal');
+    if (!modal || modal.classList.contains('hidden')) return;
+    modal.classList.add('hidden');
+    this._navEl = null;
+  }
+
+  /** Static crafting production tree reference, opened from the pause menu. */
+  openTree() {
+    const modal = document.getElementById('tree-modal');
+    if (!modal) return;
+    modal.classList.remove('hidden');
+    document.getElementById('tree-body')?.scrollTo?.(0, 0);
+    this._navEl = null;
+  }
+
+  closeTree() {
+    const modal = document.getElementById('tree-modal');
     if (!modal || modal.classList.contains('hidden')) return;
     modal.classList.add('hidden');
     this._navEl = null;
@@ -1447,6 +1595,11 @@ class Game {
     ctl.addEventListener('click', (e) => {
       e.stopPropagation();
       if (e.target === ctl || e.target.closest?.('[data-ctl="close"]')) this.closeControls();
+    });
+    const tree = document.getElementById('tree-modal');
+    tree?.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (e.target === tree || e.target.closest?.('[data-tree="close"]')) this.closeTree();
     });
     const cf = document.getElementById('confirm-modal');
     cf.addEventListener('click', (e) => {
@@ -1693,7 +1846,7 @@ class Game {
   // ---------------- layered menu focus (pad + arrow keys) ----------------
   _navLayer() {
     const vis = (id) => { const el = document.getElementById(id); return el && !el.classList.contains('hidden') ? el : null; };
-    return vis('confirm-modal') || vis('rider-modal') || vis('save-modal') || vis('controls-modal') || vis('settings-modal') || (vis('title') && document.getElementById('title-actions')) || (this.paused && vis('menu')) || null;
+    return vis('confirm-modal') || vis('rider-modal') || vis('save-modal') || vis('controls-modal') || vis('tree-modal') || vis('settings-modal') || (vis('title') && document.getElementById('title-actions')) || (this.paused && vis('menu')) || null;
   }
 
   _navButtons(layer) {
@@ -1714,7 +1867,7 @@ class Game {
       this._navIdx = Math.max(0, i);
     }
     if (this._navIdx >= btns.length) this._navIdx = Math.max(0, btns.length - 1);
-    document.querySelectorAll('#title-actions .pad-focus, #menu .pad-focus, #rider-modal .pad-focus, #save-modal .pad-focus, #controls-modal .pad-focus, #confirm-modal .pad-focus, #settings-modal .pad-focus')
+    document.querySelectorAll('#title-actions .pad-focus, #menu .pad-focus, #rider-modal .pad-focus, #save-modal .pad-focus, #controls-modal .pad-focus, #tree-modal .pad-focus, #confirm-modal .pad-focus, #settings-modal .pad-focus')
       .forEach((b) => b.classList.remove('pad-focus'));
     btns[this._navIdx]?.classList.add('pad-focus');
     btns[this._navIdx]?.scrollIntoView?.({ block: 'nearest' });
@@ -1775,14 +1928,15 @@ class Game {
     if (this.recorder.active) this.recorder.cancel();
     this.ring.visible = false;
     if (this._pendingRetake) { this._pendingRetake = null; this.hud.retakeModal?.(null); }
+    this._closeLevelUp();
     this._recLbT0 = 0; this._recLbFill = 0;
     if (this.mode !== 'skate') this.setMode('skate');
-    this.hud.toggleGhostMgr?.(false);
     if (this.hud.shopOpen) this.hud.toggleShop(false);
     if (this.hud.bookOpen) this.hud.toggleBook(false);
     this.skater.endCombo(true);
     for (const g of this.ghosts) g.dispose();
     this.ghosts = [];
+    this.crewTime = 0;
     Ghosts.resetGhostSeq?.();
     Ghosts.showGhostConflicts?.(this.scene, null);
     this.stats.reset();
@@ -1804,16 +1958,23 @@ class Game {
    * Each call receives fresh instances and attachProgression is idempotent per instance, so no
    * listener is ever registered twice (stats → tutorial forwarding is hooked once for the Game).
    */
-  _installSystems(progression, shop, bounties, tutorial) {
+  _closeLevelUp() {
+    this._levelUpOpen = false;
+    this._levelUpCalm = 0;
+    this.hud.levelUpModal?.(null);
+  }
+
+  _installSystems(progression, shop, bounties, tutorial, upgrades = new Upgrades()) {
     this.progression = progression;
+    this.upgrades = upgrades;
     this.shop = shop;
     this.bounties = bounties;
     this.tutorial = tutorial;
     attachProgression(this, progression);
-    attachShop(this, shop);
+    attachShop(this, shop); // applies cosmetics + this.upgrades (stats, perks, Ghost slots)
     attachTutorial(this, tutorial); // HUD ticks it and polls the pad on its own loop
     this.build.refreshPalette?.();
-    this.hud.ghostMgrDirty?.();
+    this.hud.factoryDirty();
     this.hud.renderCoach?.(this);
   }
 
@@ -1858,6 +2019,8 @@ class Game {
   newGame({ skipIntro = false, riderId = null } = {}) {
     if (riderId) this.setRider(riderId);
     this._freshRun();
+    // the starting skater picked in #rider-modal is owned for free; the other riders unlock in the Skate Shop
+    if (this.shop) this.shop.ownedRiders = new Set([this.riderId || DEFAULT_RIDER_ID]);
     this._introMusicNext = !skipIntro && !NO_AUTO_BROADCAST;
     try { this._enterGameplay(); } finally { this._introMusicNext = false; }
     // fresh run replaces the autosave; manual slots are untouched
@@ -1879,9 +2042,11 @@ class Game {
       world: this.world.serialize(),
       progression: this.progression?.serialize?.(),
       shop: this.shop?.serialize?.(),
+      upgrades: this.upgrades?.serialize?.(),
       bounties: this.bounties?.serialize?.(),
       tutorial: this.tutorial?.serialize?.(),
       seenBroadcasts: [...this.seenBroadcasts],
+      crewTime: this.crewTime,
       ghosts: this.ghosts.map((g) => g.serialize()),
       stats: this.stats.serialize(),
       score: this.skater.score,
@@ -1971,14 +2136,25 @@ class Game {
     const zones = [...(world.zones ?? [])];
     for (const id of progression.unlockedZones) zones.push({ id, unlocked: true });
     this.world.load({ ...world, zones });
+    this.crewTime = Number.isFinite(d.crewTime) ? d.crewTime : 0;
     for (const gd of d.ghosts ?? []) {
-      const g = new Ghost(this.scene, { frames: f32FromB64(gd.frames), events: gd.events, duration: gd.duration }, { id: gd.id, name: gd.name, color: gd.color, offset: gd.offset, enabled: gd.enabled, bag: gd.bag, cloneOf: gd.cloneOf });
+      const g = new Ghost(this.scene, { frames: f32FromB64(gd.frames), events: gd.events, duration: gd.duration }, { id: gd.id, name: gd.name, color: gd.color, ...Saves.ghostTiming(gd), worldTime: this.crewTime, enabled: gd.enabled, bag: gd.bag, cloneOf: gd.cloneOf });
       g.validate(this.world);
       this.ghosts.push(g);
     }
     if (d.stats) this.stats.load(d.stats);
     progression.ensureBaselines?.(this.stats); // backfill per-tier baselines missing from older saves
-    this._installSystems(progression, new Shop().load(d.shop), new BountyBoard().load(d.bounties), new Tutorial().load(d.tutorial));
+    const shop = new Shop().load(d.shop, { rider: d.player?.rider || DEFAULT_RIDER_ID });
+    const upgrades = new Upgrades().load(d.upgrades);
+    if (!d.upgrades) {
+      // pre-split save: carry bought stat ranks + the equipped deck's old perk over, and back-pay Job XP
+      upgrades.migrateLegacyShop(d.shop);
+      const xp = CONTRACTS.filter((c) => progression.done.has(c.id)).reduce((a, c) => a + (c.xp || 0), 0);
+      upgrades.ghostCount = this.ghostSlotsUsed();
+      if (xp > 0) upgrades.gainXp(xp);
+    }
+    upgrades.ensureGhostSlots(this.ghostSlotsUsed()); // never strand Ghosts an older save already had
+    this._installSystems(progression, shop, new BountyBoard().load(d.bounties), new Tutorial().load(d.tutorial), upgrades);
     this.skater.score = Number(d.score) || 0;
     this.seenBroadcasts = new Set((Array.isArray(d.seenBroadcasts) ? d.seenBroadcasts : []).filter((x) => typeof x === 'string'));
     const sp = this.world.cellCenter(MAP.spawn.i, MAP.spawn.j);
@@ -2000,7 +2176,7 @@ class Game {
     }
     this.camYaw = this.skater.heading;
     this._camInit = false;
-    this.hud.ghostMgrDirty?.();
+    this.hud.factoryDirty();
     this.refreshGhostConflicts();
   }
 }

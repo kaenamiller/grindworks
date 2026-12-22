@@ -1109,9 +1109,14 @@ export class Skater {
     this.release = null;
     const isBackstop = this.backstopFace();
     const holdingForward = !!(input?.held?.('up'));
+    const { x: dx, z: dz } = this.dir();
+    const { nx, nz, wallSlope } = this.vertWallNormal(dx, dz);
+    const cosA = dx * nx + dz * nz;
+    const tx = dx - cosA * nx, tz = dz - cosA * nz;
+    const sinA = Math.hypot(tx, tz);
+    const isVertSlope = sb > 1.6 || (wallSlope > 1.6 && cosA > 0.35);
     // Quarter-Pipe Air-Out: W + Ollie at the lip of a non-backstop steep ramp launches up and forward over the coping.
-    if (sb > 1.6 && !isBackstop && holdingForward && (hadRelease || input?.pressed?.('ollie'))) {
-      const { x: dx, z: dz } = this.dir();
+    if (isVertSlope && !isBackstop && holdingForward && (hadRelease || input?.pressed?.('ollie'))) {
       const hs = Math.max(this.speed * AIR_OUT.speedFrac, AIR_OUT.minSpeed);
       const vy = (this.speed * sin * AIR_OUT.vyFrac + extra) * this.mod('pop');
       this.pos.x += dx * AIR_OUT.nudge; this.pos.z += dz * AIR_OUT.nudge;
@@ -1119,14 +1124,9 @@ export class Skater {
       this.addTrick('Air Out', AIR_OUT.points);
       this.gain('lift', 1);
       this.hooks.onLaunch?.(false);
-    } else if (sb > 1.6 || isBackstop) {
+    } else if (isVertSlope || isBackstop) {
       // Vert launch: decompose approach velocity into wall-normal (upward vy) and coping-tangent (lateral arc).
       const oldHeading = this.heading;
-      const { x: dx, z: dz } = this.dir();
-      const { nx, nz } = this.vertWallNormal(dx, dz);
-      const cosA = dx * nx + dz * nz;
-      const tx = dx - cosA * nx, tz = dz - cosA * nz;
-      const sinA = Math.hypot(tx, tz);
       let vx = 0, vz = 0;
       if (sinA >= 0.08) {
         const vLat = Math.min(this.speed * sinA, this.speed * 0.78);
@@ -1138,9 +1138,14 @@ export class Skater {
       const rx = dx - 2 * cosA * nx, rz = dz - 2 * cosA * nz;
       const exitHeading = Math.hypot(rx, rz) > 1e-4 ? Math.atan2(rx, rz) : oldHeading + Math.PI;
       const turn = wrap(exitHeading - oldHeading);
+      // Forgiving arcade vert lift: use true wall steepness + modest angle compensation for longer angled climbs
+      // (0% change at 0° head-on; keeps 30°–55° angled launches fun and punchy).
+      const effSlope = Math.max(sb, wallSlope);
+      const vertSin = effSlope / Math.sqrt(1 + effSlope * effSlope);
+      const angleLift = 1 + 0.14 * Math.min(1, sinA);
       this.vert = { speed: this.speed, heading: wallHeading, approachHeading: oldHeading, vx, vz };
       this.pos.x -= nx * 0.32; this.pos.z -= nz * 0.32;
-      this.startAir((this.speed * sin * 1.12 + extra) * this.mod('pop'), 0);
+      this.startAir((this.speed * vertSin * 1.12 * angleLift + extra) * this.mod('pop'), 0);
       this.heading = exitHeading;
       this.bodyYaw += turn;
       this.yawOffset -= turn;
@@ -1151,14 +1156,8 @@ export class Skater {
     }
   }
 
-  /** Unit horizontal vector pointing straight up the ramp face at the skater's launch point. */
+  /** Unit horizontal vector pointing straight up the ramp face + its true steepest slope magnitude. */
   vertWallNormal(dx, dz) {
-    const q = this.world.terrain?.backstopAt?.(this.pos.x, this.pos.z);
-    if (q) {
-      const s = q.rise[0] === '-' ? -1 : 1;
-      const nx = q.rise[1] === 'x' ? s : 0, nz = q.rise[1] === 'z' ? s : 0;
-      if (nx * dx + nz * dz > 0.05) return { nx, nz };
-    }
     const w = this.world, yRef = this.pos.y;
     const sx = this.pos.x - dx * 0.45, sz = this.pos.z - dz * 0.45, e = 0.2;
     const hxp = w.heightAt(sx + e, sz, yRef), hxm = w.heightAt(sx - e, sz, yRef);
@@ -1166,8 +1165,14 @@ export class Skater {
     const gx = Math.abs(hxp - hxm) < 2.2 ? (hxp - hxm) / (2 * e) : 0;
     const gz = Math.abs(hzp - hzm) < 2.2 ? (hzp - hzm) / (2 * e) : 0;
     const mag = Math.hypot(gx, gz);
-    if (mag > 0.3 && (gx * dx + gz * dz) > 0.05 * mag) return { nx: gx / mag, nz: gz / mag };
-    return { nx: dx, nz: dz };
+    const q = this.world.terrain?.backstopAt?.(this.pos.x, this.pos.z);
+    if (q) {
+      const s = q.rise[0] === '-' ? -1 : 1;
+      const nx = q.rise[1] === 'x' ? s : 0, nz = q.rise[1] === 'z' ? s : 0;
+      if (nx * dx + nz * dz > 0.05) return { nx, nz, wallSlope: Math.max(mag, 2.5) };
+    }
+    if (mag > 0.3 && (gx * dx + gz * dz) > 0.05 * mag) return { nx: gx / mag, nz: gz / mag, wallSlope: mag };
+    return { nx: dx, nz: dz, wallSlope: 0 };
   }
 
   popOllie(charge, slope = null, boneless = false) {
